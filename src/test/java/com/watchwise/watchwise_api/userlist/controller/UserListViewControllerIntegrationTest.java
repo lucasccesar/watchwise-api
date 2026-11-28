@@ -345,6 +345,60 @@ class UserListViewControllerIntegrationTest {
                 .andExpect(jsonPath("$.content[0].previewCards[0].title").value("Known title"));
     }
 
+
+    @Test
+    @DisplayName("[getUserListView] Uses creation order by default and reserves manual order for owned lists")
+    void shouldDefaultToCreationOrderAndRejectOwnedOnlySortsOnPublicProfile() throws Exception {
+        RegisteredUser viewer = register("viewprofileviewer");
+        RegisteredUser owner = register("viewprofileowner");
+        User ownerEntity = users.findById(owner.id()).orElseThrow();
+        LocalDateTime newest = LocalDateTime.of(2025, 11, 21, 12, 0);
+        UserList olderList = lists.save(UserList.builder().user(ownerEntity).name("Alpha").rank(1)
+                .visibility(UserListVisibility.PUBLIC).createdAt(newest.minusDays(1)).updatedAt(newest).build());
+        UserList newerList = lists.save(UserList.builder().user(ownerEntity).name("Zeta").rank(2)
+                .visibility(UserListVisibility.PUBLIC).createdAt(newest).updatedAt(newest).build());
+
+        mockMvc.perform(userView(viewer, owner.id()).param("size", "20"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.size").value(10))
+                .andExpect(jsonPath("$.content[0].id").value(newerList.getId().toString()))
+                .andExpect(jsonPath("$.content[1].id").value(olderList.getId().toString()));
+        mockMvc.perform(userView(viewer, owner.id()).param("sortBy", "name").param("sortDirection", "asc"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.content[0].id").value(olderList.getId().toString()));
+        for (String sort : List.of("rank", "updatedAt")) {
+            mockMvc.perform(userView(viewer, owner.id()).param("sortBy", sort))
+                    .andExpect(status().isBadRequest());
+        }
+        mockMvc.perform(myView(owner).param("source", "OWNED").param("sortBy", "rank").param("sortDirection", "asc"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.content[0].id").value(olderList.getId().toString()));
+    }
+
+    @Test
+    void likedListsRemainPrivateToTheAuthenticatedOwnersCollection() throws Exception {
+        RegisteredUser viewer = register("viewlikespurpose");
+        RegisteredUser other = register("viewotherlikelist");
+        User viewerEntity = users.findById(viewer.id()).orElseThrow();
+        User otherEntity = users.findById(other.id()).orElseThrow();
+        UserList owned = persistList(viewerEntity, "Authored", UserListVisibility.PUBLIC);
+        UserList liked = persistList(otherEntity, "Someone else's list", UserListVisibility.PUBLIC);
+        persistList(otherEntity, "Private list", UserListVisibility.PRIVATE);
+        likes.save(Like.builder().user(viewerEntity).list(liked).createdAt(LocalDateTime.now()).build());
+
+        mockMvc.perform(myView(viewer).param("source", "LIKED"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalElements").value(1))
+                .andExpect(jsonPath("$.content[0].id").value(liked.getId().toString()));
+        mockMvc.perform(userView(other, viewer.id()).param("source", "LIKED"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalElements").value(1))
+                .andExpect(jsonPath("$.content[0].id").value(owned.getId().toString()));
+        mockMvc.perform(discoverView(viewer).param("sortBy", "likesCount"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalElements").value(2));
+    }
+
     private record RegisteredUser(UUID id, Cookie accessToken, Cookie csrfToken) {}
 
     private RegisteredUser register(String username) throws Exception {

@@ -21,6 +21,9 @@ import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -69,6 +72,63 @@ class UserActionExecutorIntegrationTest {
             throw new IllegalStateException("action failed");
         }))).isInstanceOf(IllegalStateException.class);
         assertThat(jdbc.queryForObject("select count(*) from user_action_receipts where user_id = ?", Integer.class, owner)).isZero();
+    }
+
+    @Test void concurrentPublicationsResolveToOneDurableReceipt() throws Exception {
+        UUID owner = user();
+        var committed = new UserActionExecutor.ActionResult(List.of(UUID.randomUUID()), 0);
+        var tx = new TransactionTemplate(transactions);
+        var firstEntered = new CountDownLatch(1);
+        var secondStarted = new CountDownLatch(1);
+        var releaseFirst = new CountDownLatch(1);
+        try (var pool = Executors.newFixedThreadPool(2)) {
+            var first = pool.submit(() -> tx.execute(s -> executor.execute(owner,
+                    UserActionOperation.USER_LIST_PUBLICATION, "pending", "same", () -> {
+                        firstEntered.countDown();
+                        await(releaseFirst);
+                        return committed;
+                    })));
+            try {
+                await(firstEntered);
+                var second = pool.submit(() -> tx.execute(s -> {
+                    secondStarted.countDown();
+                    return executor.execute(owner, UserActionOperation.USER_LIST_PUBLICATION, "pending", "same",
+                            () -> { throw new AssertionError("A concurrent retry must not publish again"); });
+                }));
+                await(secondStarted);
+                releaseFirst.countDown();
+                assertThat(first.get(10, TimeUnit.SECONDS)).isEqualTo(committed);
+                assertThat(second.get(10, TimeUnit.SECONDS)).isEqualTo(committed);
+            } finally {
+                releaseFirst.countDown();
+            }
+        }
+        assertThat(jdbc.queryForObject("select count(*) from user_action_receipts where user_id = ?",
+                Integer.class, owner)).isEqualTo(1);
+    }
+
+    @Test void transactionRollsBackBothReceiptAndPublicationWrite() {
+        UUID owner = user();
+        var tx = new TransactionTemplate(transactions);
+        tx.executeWithoutResult(status -> {
+            executor.execute(owner, UserActionOperation.PICKS_TEMPLATE_PUBLICATION, "atomic", "hash", () -> {
+                jdbc.update("update users set name = 'Changed' where id = ?", owner);
+                return new UserActionExecutor.ActionResult(List.of(UUID.randomUUID()), 0);
+            });
+            status.setRollbackOnly();
+        });
+        assertThat(jdbc.queryForObject("select name from users where id = ?", String.class, owner)).isEqualTo("Test");
+        assertThat(jdbc.queryForObject("select count(*) from user_action_receipts where user_id = ?",
+                Integer.class, owner)).isZero();
+    }
+
+    private static void await(CountDownLatch latch) {
+        try {
+            if (!latch.await(10, TimeUnit.SECONDS)) throw new AssertionError("Publication barrier timed out");
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
+            throw new AssertionError(ex);
+        }
     }
 
     @Test void replaysSerializedResponsePayloadAndKeepsTheLegacyTwoArgumentResultConstructor() {

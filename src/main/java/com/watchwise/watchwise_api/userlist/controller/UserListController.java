@@ -2,6 +2,8 @@ package com.watchwise.watchwise_api.userlist.controller;
 
 import com.watchwise.watchwise_api.common.dto.PageResponseDTO;
 import com.watchwise.watchwise_api.common.dto.PageWithBackdropResponseDTO;
+import com.watchwise.watchwise_api.common.idempotency.IdempotentPublication;
+import com.watchwise.watchwise_api.common.idempotency.UserActionOperation;
 import com.watchwise.watchwise_api.content.dto.WatchStatus;
 import com.watchwise.watchwise_api.content.entity.ContentType;
 import com.watchwise.watchwise_api.userlist.dto.UserListBulkCreationDTO;
@@ -12,6 +14,7 @@ import com.watchwise.watchwise_api.userlist.dto.UserListItemPageMode;
 import com.watchwise.watchwise_api.userlist.dto.UserListItemPageRequest;
 import com.watchwise.watchwise_api.userlist.dto.UserListPatchDTO;
 import com.watchwise.watchwise_api.userlist.dto.UserListProgressResponseDTO;
+import com.watchwise.watchwise_api.userlist.dto.UserListProgressScreenDTO;
 import com.watchwise.watchwise_api.userlist.dto.UserListResponseDTO;
 import com.watchwise.watchwise_api.userlist.dto.UserListCardDTO;
 import com.watchwise.watchwise_api.userlist.dto.UserListViewItemType;
@@ -43,6 +46,7 @@ public class UserListController {
     private final UserListViewService userListViewService;
     private final UserListDetailViewService userListDetailViewService;
     private final UserListOrderService userListOrderService;
+    private final IdempotentPublication publication;
 
     @GetMapping("/users/me/lists/order")
     public ResponseEntity<UserListOrderPageDTO> getMyListOrder(
@@ -147,16 +151,27 @@ public class UserListController {
     }
 
     @PostMapping("/users/me/lists")
-    public ResponseEntity<UserListResponseDTO> createUserList(@Valid @RequestBody UserListCreationDTO userListCreationDTO) {
-        UserListResponseDTO created = userListService.createUserList(getCurrentUserId(), userListCreationDTO);
+    public ResponseEntity<UserListResponseDTO> createUserList(
+            @Valid @RequestBody UserListCreationDTO userListCreationDTO,
+            @RequestHeader(name = "Idempotency-Key", required = false) String key) {
+        UUID actor = getCurrentUserId();
+        UserListResponseDTO created = key == null ? userListService.createUserList(actor, userListCreationDTO)
+                : publication.publish(actor, UserActionOperation.USER_LIST_PUBLICATION, key, userListCreationDTO,
+                UserListResponseDTO.class, () -> userListService.createUserList(actor, userListCreationDTO),
+                UserListResponseDTO::id);
         return ResponseEntity.status(HttpStatus.CREATED).body(created);
     }
 
     @PostMapping("/users/me/lists/bulk")
     public ResponseEntity<UserListDetailedResponseDTO> createUserListWithItems(
-            @Valid @RequestBody UserListBulkCreationDTO userListBulkCreationDTO
+            @Valid @RequestBody UserListBulkCreationDTO userListBulkCreationDTO,
+            @RequestHeader(name = "Idempotency-Key", required = false) String key
     ) {
-        UserListDetailedResponseDTO created = userListService.createUserListWithItems(getCurrentUserId(), userListBulkCreationDTO);
+        UUID actor = getCurrentUserId();
+        UserListDetailedResponseDTO created = key == null ? userListService.createUserListWithItems(actor, userListBulkCreationDTO)
+                : publication.publish(actor, UserActionOperation.USER_LIST_BULK_PUBLICATION, key, userListBulkCreationDTO,
+                UserListDetailedResponseDTO.class, () -> userListService.createUserListWithItems(actor, userListBulkCreationDTO),
+                UserListDetailedResponseDTO::id);
         return ResponseEntity.status(HttpStatus.CREATED).body(created);
     }
 
@@ -196,6 +211,11 @@ public class UserListController {
     public ResponseEntity<UserListProgressResponseDTO> getUserListProgress(@PathVariable UUID listId) {
         UserListProgressResponseDTO progress = userListService.getUserListProgress(getCurrentUserId(), listId);
         return ResponseEntity.ok(progress);
+    }
+
+    @GetMapping(value = "/lists/{listId}/progress", params = "view=screen")
+    public ResponseEntity<UserListProgressScreenDTO> getUserListProgressScreen(@PathVariable UUID listId) {
+        return ResponseEntity.ok(userListService.getUserListProgressScreen(getCurrentUserId(), listId));
     }
 
     @PatchMapping("/lists/{listId}")

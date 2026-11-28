@@ -22,6 +22,28 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 class PicksTemplateControllerIntegrationTest extends PicksDomainIntegrationSupport {
 
     @Test
+    void shouldRecoverTheSamePublicationAndKeepIntentionalDuplicates() throws Exception {
+        String body = """
+                {"name":"Idempotent awards","categories":[
+                  {"name":"Movie","group":"PRIMARY","displayOrder":1,"allowedType":"MOVIE","optionMode":"OPEN"}]}
+                """;
+        String key = UUID.randomUUID().toString();
+        var first = mvc.perform(authenticated(owner, HttpMethod.POST, "/picks-templates", body)
+                        .header("Idempotency-Key", key)).andExpect(status().isCreated()).andReturn();
+        mvc.perform(authenticated(owner, HttpMethod.POST, "/picks-templates", body)
+                        .header("Idempotency-Key", key)).andExpect(status().isCreated())
+                .andExpect(content().json(first.getResponse().getContentAsString()));
+        mvc.perform(authenticated(owner, HttpMethod.POST, "/picks-templates", body.replace("awards", "other"))
+                        .header("Idempotency-Key", key)).andExpect(status().isConflict());
+        mvc.perform(authenticated(owner, HttpMethod.POST, "/picks-templates", body)
+                        .header("Idempotency-Key", UUID.randomUUID())).andExpect(status().isCreated());
+        mvc.perform(authenticated(other, HttpMethod.POST, "/picks-templates", body)
+                        .header("Idempotency-Key", key)).andExpect(status().isCreated())
+                .andExpect(jsonPath("$.creator.id").value(other.getId().toString()));
+        assertThat(templates.count()).isEqualTo(3);
+    }
+
+    @Test
     @DisplayName("[listTemplates] Should Return Filtered Page Metadata - When Origin Name And Pagination Are Supplied")
     void shouldReturnFilteredPageMetadataWhenOriginNameAndPaginationAreSupplied() throws Exception {
         template();

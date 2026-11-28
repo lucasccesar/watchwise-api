@@ -42,6 +42,7 @@ import com.watchwise.watchwise_api.userlist.dto.UserListPatchDTO;
 import com.watchwise.watchwise_api.userlist.dto.UserListProgressItemDTO;
 import com.watchwise.watchwise_api.userlist.dto.UserListProgressAggregateDTO;
 import com.watchwise.watchwise_api.userlist.dto.UserListProgressResponseDTO;
+import com.watchwise.watchwise_api.userlist.dto.UserListProgressScreenDTO;
 import com.watchwise.watchwise_api.userlist.dto.UserListResponseDTO;
 import com.watchwise.watchwise_api.userlist.entity.UserList;
 import com.watchwise.watchwise_api.userlist.entity.UserListItem;
@@ -306,6 +307,47 @@ public class UserListServiceImpl implements UserListService {
 
     @Override
     public UserListProgressResponseDTO getUserListProgress(UUID viewerId, UUID listId) {
+        ListProgress progress = calculateListProgress(viewerId, listId, false);
+        UserList userList = progress.list();
+        List<UserListProgressItemDTO> items = progress.items().stream().map(row -> {
+            UserListItem item = row.item();
+            return new UserListProgressItemDTO(
+                    item.getId(), contentMapper.contentToContentRefDto(item.getContent()), item.getPosition(),
+                    item.getDescription(), item.getCreatedAt(), item.getUpdatedAt(),
+                    row.poster(), row.series(), row.season());
+        }).toList();
+        long commentsCount = commentsCountByListIds(List.of(listId), viewerId).getOrDefault(listId, 0L);
+        long totalRuntimeMinutes = userListItemService.getTotalRuntimeMinutes(listId);
+        boolean likedByMe = likeService.getLikedListIds(viewerId, List.of(listId)).contains(listId);
+        UserListItemScope itemScope = userListItemService.getItemScope(listId);
+
+        return new UserListProgressResponseDTO(
+                userList.getId(), userList.getName(), userList.getDescription(), userList.getVisibility(),
+                userList.getCreatedAt(), userList.getUpdatedAt(), userList.getLikesCount(), likedByMe,
+                progress.originalItemCount(), commentsCount, totalRuntimeMinutes, userList.getRank(), itemScope,
+                items.size(), progress.watchedItems(), progress.watchedPercentage(),
+                items, progress.movies(), progress.series(),
+                1, items.size(), items.size(), items.isEmpty() ? 0 : 1, false, progress.backdrop());
+    }
+
+    @Override
+    public UserListProgressScreenDTO getUserListProgressScreen(UUID viewerId, UUID listId) {
+        ListProgress progress = calculateListProgress(viewerId, listId, true);
+        UserList list = progress.list();
+        List<UserListProgressScreenDTO.Item> items = progress.items().stream().map(row -> {
+            UserListItem item = row.item();
+            return new UserListProgressScreenDTO.Item(
+                    item.getId(), UserListProgressScreenDTO.ContentIdentity.from(item.getContent()),
+                    item.getPosition(), item.getDescription(), row.poster(),
+                    UserListProgressScreenDTO.Series.from(row.series()),
+                    UserListProgressScreenDTO.Season.from(row.season()));
+        }).toList();
+        return new UserListProgressScreenDTO(
+                list.getId(), list.getName(), list.getDescription(), items.size(),
+                progress.watchedItems(), progress.watchedPercentage(), items, progress.movies(), progress.series());
+    }
+
+    private ListProgress calculateListProgress(UUID viewerId, UUID listId, boolean screen) {
         UserList userList = userListRepository.findById(listId)
                 .orElseThrow(() -> new NotFoundException("List not found"));
 
@@ -320,7 +362,10 @@ public class UserListServiceImpl implements UserListService {
         List<UserListItem> contentItems = items.stream()
                 .filter(item -> item.getContent() != null)
                 .toList();
-        Map<UUID, String> customPosterByContentId = loadPostersForOwner(userList.getUser().getId(), contentItems);
+        List<UserListItem> posterItems = screen
+                ? contentItems.stream().filter(item -> item.getContent().getType() == ContentType.SERIES).toList()
+                : contentItems;
+        Map<UUID, String> customPosterByContentId = loadPostersForOwner(userList.getUser().getId(), posterItems);
         Set<UUID> directContentIds = contentItems.stream()
                 .filter(item -> item.getContent().getType() == ContentType.MOVIE
                         || item.getContent().getType() == ContentType.EPISODE)
@@ -339,13 +384,11 @@ public class UserListServiceImpl implements UserListService {
                 .filter(Objects::nonNull)
                 .distinct()
                 .toList();
-        SeriesProgressReadResult seriesProgressResult = seriesTmdbIds.isEmpty()
-                ? SeriesProgressReadResult.empty()
-                : seriesProgressReader.readForSeriesIds(viewerId, seriesTmdbIds);
+        SeriesProgressReadResult seriesProgressResult = readListSeriesProgress(viewerId, seriesTmdbIds, posterItems, screen);
         Map<String, SeriesInProgressResponseDTO> seriesProgressById =
                 seriesProgressResult.progressBySeriesId();
 
-        List<UserListProgressItemDTO> progressItems = new ArrayList<>();
+        List<ListProgressItem> progressItems = new ArrayList<>();
         long watchedItems = 0L;
         for (UserListItem item : contentItems) {
             Content content = item.getContent();
@@ -367,16 +410,11 @@ public class UserListServiceImpl implements UserListService {
             if (watched) {
                 watchedItems++;
             }
-            progressItems.add(new UserListProgressItemDTO(
-                    item.getId(),
-                    contentMapper.contentToContentRefDto(content),
-                    item.getPosition(),
-                    item.getDescription(),
-                    item.getCreatedAt(),
-                    item.getUpdatedAt(),
+            progressItems.add(new ListProgressItem(
+                    item,
                     customPosterByContentId.get(content.getId()),
                     content.getType() == ContentType.SERIES ? seriesProgress : null,
-                    content.getType() == ContentType.SEASON ? seasonProgress : null));
+                    seasonProgress));
         }
 
         long totalItems = contentItems.size();
@@ -407,37 +445,31 @@ public class UserListServiceImpl implements UserListService {
                 watchedMovieRuntimeMinutes,
                 movieRuntimeMinutes - watchedMovieRuntimeMinutes);
         SeriesInProgressAggregateDTO seriesProgressAggregate = aggregateSeriesProgress(seriesProgressById);
-        long commentsCount = commentsCountByListIds(List.of(listId), viewerId).getOrDefault(listId, 0L);
-        long totalRuntimeMinutes = userListItemService.getTotalRuntimeMinutes(listId);
-        boolean likedByMe = likeService.getLikedListIds(viewerId, List.of(listId)).contains(listId);
-        UserListItemScope itemScope = userListItemService.getItemScope(listId);
+        return new ListProgress(userList, items.size(), progressItems, watchedItems, watchedPercentage,
+                movieProgress, seriesProgressAggregate, seriesProgressResult.backdropPath());
+    }
 
-        return new UserListProgressResponseDTO(
-                userList.getId(),
-                userList.getName(),
-                userList.getDescription(),
-                userList.getVisibility(),
-                userList.getCreatedAt(),
-                userList.getUpdatedAt(),
-                userList.getLikesCount(),
-                likedByMe,
-                items.size(),
-                commentsCount,
-                totalRuntimeMinutes,
-                userList.getRank(),
-                itemScope,
-                totalItems,
-                watchedItems,
-                watchedPercentage,
-                progressItems,
-                movieProgress,
-                seriesProgressAggregate,
-                1,
-                progressItems.size(),
-                totalItems,
-                totalItems == 0 ? 0 : 1,
-                false,
-                seriesProgressResult.backdropPath());
+    private SeriesProgressReadResult readListSeriesProgress(
+            UUID viewerId, List<String> seriesIds, List<UserListItem> posterItems, boolean screen) {
+        if (seriesIds.isEmpty()) {
+            return SeriesProgressReadResult.empty();
+        }
+        if (!screen) {
+            return seriesProgressReader.readForSeriesIds(viewerId, seriesIds);
+        }
+        Set<String> cardSeriesIds = posterItems.stream().map(UserListItem::getContent)
+                .map(Content::getTmdbId).filter(Objects::nonNull).collect(Collectors.toSet());
+        return seriesProgressReader.readForListScreen(viewerId, seriesIds, cardSeriesIds);
+    }
+
+    private record ListProgress(
+            UserList list, int originalItemCount, List<ListProgressItem> items,
+            long watchedItems, double watchedPercentage, UserListProgressAggregateDTO movies,
+            SeriesInProgressAggregateDTO series, String backdrop) {
+    }
+
+    private record ListProgressItem(
+            UserListItem item, String poster, SeriesInProgressResponseDTO series, SeasonProgressDTO season) {
     }
 
     private SeriesInProgressAggregateDTO aggregateSeriesProgress(

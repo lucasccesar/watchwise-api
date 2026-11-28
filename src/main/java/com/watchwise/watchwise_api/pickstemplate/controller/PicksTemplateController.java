@@ -1,6 +1,8 @@
 package com.watchwise.watchwise_api.pickstemplate.controller;
 
 import com.watchwise.watchwise_api.common.dto.PageResponseDTO;
+import com.watchwise.watchwise_api.common.idempotency.IdempotentPublication;
+import com.watchwise.watchwise_api.common.idempotency.UserActionOperation;
 import com.watchwise.watchwise_api.pickstemplate.dto.PicksTemplateCreationDTO;
 import com.watchwise.watchwise_api.pickstemplate.dto.PicksTemplatePatchDTO;
 import com.watchwise.watchwise_api.pickstemplate.dto.PicksTemplatePreviewDTO;
@@ -22,10 +24,17 @@ import java.util.UUID;
 @RequiredArgsConstructor
 public class PicksTemplateController {
     private final PicksTemplateService picksTemplateService;
+    private final IdempotentPublication publication;
 
     @PostMapping("/picks-templates")
-    public ResponseEntity<PicksTemplateResponseDTO> createTemplate(@Valid @RequestBody PicksTemplateCreationDTO dto) {
-        return ResponseEntity.status(HttpStatus.CREATED).body(picksTemplateService.createTemplate(currentUserId(), dto));
+    public ResponseEntity<PicksTemplateResponseDTO> createTemplate(@Valid @RequestBody PicksTemplateCreationDTO dto,
+            @RequestHeader(name = "Idempotency-Key", required = false) String key) {
+        UUID actor = currentUserId();
+        PicksTemplateResponseDTO created = key == null ? picksTemplateService.createTemplate(actor, dto)
+                : publication.publish(actor, UserActionOperation.PICKS_TEMPLATE_PUBLICATION, key, dto,
+                PicksTemplateResponseDTO.class, () -> picksTemplateService.createTemplate(actor, dto),
+                PicksTemplateResponseDTO::id);
+        return ResponseEntity.status(HttpStatus.CREATED).body(created);
     }
 
     @GetMapping("/picks-templates")

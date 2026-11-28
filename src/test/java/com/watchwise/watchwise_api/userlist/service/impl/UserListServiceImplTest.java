@@ -21,6 +21,7 @@ import com.watchwise.watchwise_api.content.service.impl.TmdbCardMetadataResolver
 import com.watchwise.watchwise_api.contentrating.repository.ContentRatingRepository;
 import com.watchwise.watchwise_api.contentposter.service.UserContentPosterService;
 import com.watchwise.watchwise_api.diaryentry.entity.DiaryEntry;
+import com.watchwise.watchwise_api.diaryentry.dto.SeasonProgressDTO;
 import com.watchwise.watchwise_api.diaryentry.dto.SeriesInProgressResponseDTO;
 import com.watchwise.watchwise_api.diaryentry.repository.DiaryEntryRepository;
 import com.watchwise.watchwise_api.follower.entity.FollowStatus;
@@ -1604,6 +1605,31 @@ class UserListServiceImplTest {
                 eq(UserListItemScope.MOVIE_OR_SERIES), anyInt(), anyInt(), anyLong(), anyInt(), anyBoolean());
     }
 
+    @Test
+    void shouldReadOnlyScreenFieldsWithoutSocialOrListMetadataQueries() {
+        UserList list = buildList(lucas, "Movies", null, UserListVisibility.PUBLIC);
+        Content movie = buildContent(ContentType.MOVIE, "100", null, null, null);
+        movie.setRuntimeMinutes(120);
+        var item = buildContentItem(list, movie, 1);
+        when(userListRepository.findById(list.getId())).thenReturn(Optional.of(list));
+        when(userListItemRepository.findByUserListIdWithContentAndChildListOrderByPositionAsc(list.getId()))
+                .thenReturn(List.of(item));
+        when(diaryEntryRepository.findWatchedDirectContentIds(marinaId, Set.of(movie.getId())))
+                .thenReturn(Set.of(movie.getId()));
+
+        var response = userListService.getUserListProgressScreen(marinaId, list.getId());
+
+        assertThat(response.watchedItems()).isEqualTo(1);
+        assertThat(response.watchedPercentage()).isEqualTo(100);
+        assertThat(response.movieProgress().watchedRuntimeMinutes()).isEqualTo(120);
+        assertThat(response.items()).singleElement().satisfies(row -> {
+            assertThat(row.id()).isEqualTo(item.getId());
+            assertThat(row.content().id()).isEqualTo(movie.getId());
+            assertThat(row.seriesProgress()).isNull();
+        });
+        org.mockito.Mockito.verifyNoInteractions(commentRepository, likeService, userListItemService,
+                userContentPosterService, seriesProgressReader, contentMapper);
+    }
     // ---------- getUserListProgress ----------
 
     @Test
@@ -1738,6 +1764,46 @@ class UserListServiceImplTest {
         assertThat(result.seriesProgressAggregate().remainingEpisodeCount()).isEqualTo(11);
         assertThat(result.seriesProgressAggregate().remainingRuntimeMinutes()).isNull();
         verify(seriesProgressReader).readForSeriesIds(marinaId, List.of("1396", "94605"));
+    }
+
+    @Test
+    void shouldPreserveCompletedSeasonAndSpecialEpisodeWithoutCountingTheParentTwice() {
+        UserList list = buildList(lucas, "Hierarchy", null, UserListVisibility.PUBLIC);
+        Content series = buildContent(ContentType.SERIES, "1396", null, null, null);
+        Content season = buildContent(ContentType.SEASON, null, "1396", 1, null);
+        Content special = buildContent(ContentType.EPISODE, null, "1396", 0, 1);
+        SeasonProgressDTO completed = new SeasonProgressDTO(1, 3L, 3, 100.0);
+        SeasonProgressDTO partial = new SeasonProgressDTO(2, 1L, 3, 100.0 / 3);
+        SeriesInProgressResponseDTO progress = new SeriesInProgressResponseDTO(
+                "1396", 2, 1, null, 4L, 6, 400.0 / 6, List.of(partial),
+                2, 1, 80L, 6, 120, null, 2L, 40L)
+                .withCompletedSeasonProgress(List.of(completed));
+
+        when(userListRepository.findById(list.getId())).thenReturn(Optional.of(list));
+        when(userListItemRepository.findByUserListIdWithContentAndChildListOrderByPositionAsc(list.getId()))
+                .thenReturn(List.of(buildContentItem(list, season, 1),
+                        buildContentItem(list, special, 2), buildContentItem(list, series, 3)));
+        when(seriesProgressReader.readForSeriesIds(marinaId, List.of("1396")))
+                .thenReturn(new SeriesProgressReadResult(Map.of("1396", progress), null));
+        when(diaryEntryRepository.findWatchedDirectContentIds(marinaId, Set.of(special.getId())))
+                .thenReturn(Set.of(special.getId()));
+        when(userListItemService.getItemScope(list.getId())).thenReturn(UserListItemScope.MIXED);
+
+        UserListProgressResponseDTO result = userListService.getUserListProgress(marinaId, list.getId());
+
+        assertThat(result.items()).extracting(UserListProgressItemDTO::position).containsExactly(1, 2, 3);
+        assertThat(result.items().get(0).seasonProgress()).isEqualTo(completed);
+        assertThat(result.items().get(1).seriesProgress()).isNull();
+        assertThat(result.items().get(1).seasonProgress()).isNull();
+        assertThat(result.items().get(2).seriesProgress().completedSeasonProgress()).containsExactly(completed);
+        assertThat(result.items().get(2).seriesProgress().seasonProgress()).containsExactly(partial);
+        assertThat(result.watchedItems()).isEqualTo(2);
+        assertThat(result.totalItems()).isEqualTo(3);
+        assertThat(result.movieProgress().totalItems()).isZero();
+        assertThat(result.seriesProgressAggregate().totalSeriesCount()).isEqualTo(1);
+        assertThat(result.seriesProgressAggregate().totalReleasedEpisodeCount()).isEqualTo(6);
+        assertThat(result.seriesProgressAggregate().watchedEpisodeCount()).isEqualTo(4);
+        verify(seriesProgressReader).readForSeriesIds(marinaId, List.of("1396"));
     }
 
     @Test

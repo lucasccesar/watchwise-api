@@ -1309,6 +1309,18 @@ class UserListControllerIntegrationTest {
                 .andExpect(jsonPath("$.items[0].seriesProgress").doesNotExist())
                 .andExpect(jsonPath("$.items[0].seasonProgress").doesNotExist());
 
+        mockMvc.perform(get("/lists/{listId}/progress", list.getId())
+                        .param("view", "screen")
+                        .cookie(user.accessToken()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalItems").value(1))
+                .andExpect(jsonPath("$.movieProgress.remainingItems").value(1))
+                .andExpect(jsonPath("$.items[0].content.tmdbId").value("550"))
+                .andExpect(jsonPath("$.items[0].content.id").isNotEmpty())
+                .andExpect(jsonPath("$.items[0].createdAt").doesNotHaveJsonPath())
+                .andExpect(jsonPath("$.items[0].content.genres").doesNotHaveJsonPath())
+                .andExpect(jsonPath("$.commentsCount").doesNotHaveJsonPath())
+                .andExpect(jsonPath("$.hasNext").doesNotHaveJsonPath());
         verifyNoInteractions(tmdbClient);
     }
 
@@ -1728,6 +1740,35 @@ class UserListControllerIntegrationTest {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(creationBody("My list", null, null)))
                 .andExpect(status().isForbidden());
+    }
+
+    @Test
+    void shouldRecoverListPublicationsByActorEndpointAndRequest() throws Exception {
+        RegisteredUser owner = registerUser("listkeyowner");
+        RegisteredUser other = registerUser("listkeyother");
+        String key = UUID.randomUUID().toString();
+        String empty = creationBody("Private idempotent list", null, UserListVisibility.PRIVATE);
+        String bulk = bulkCreationBody("Private idempotent list", null, UserListVisibility.PRIVATE,
+                "[" + contentRefJson("100", "MOVIE") + "]");
+        MvcResult emptyCreation = mockMvc.perform(createRequest(owner, empty).header("Idempotency-Key", key))
+                .andExpect(status().isCreated()).andReturn();
+        String id = com.jayway.jsonpath.JsonPath.read(emptyCreation.getResponse().getContentAsString(), "$.id");
+        mockMvc.perform(createRequest(owner, empty).header("Idempotency-Key", key))
+                .andExpect(status().isCreated()).andExpect(jsonPath("$.id").value(id));
+        mockMvc.perform(createRequest(owner, empty.replace("Private", "Changed")).header("Idempotency-Key", key))
+                .andExpect(status().isConflict());
+        mockMvc.perform(createRequest(other, empty).header("Idempotency-Key", key))
+                .andExpect(status().isCreated());
+        assertThat(userListRepository.findByUserId(other.id())).hasSize(1);
+        assertThat(userListRepository.findByUserId(other.id()).getFirst().getId().toString()).isNotEqualTo(id);
+        MvcResult bulkCreation = mockMvc.perform(createBulkRequest(owner, bulk).header("Idempotency-Key", key))
+                .andExpect(status().isCreated()).andExpect(jsonPath("$.items.length()").value(1)).andReturn();
+        String bulkId = com.jayway.jsonpath.JsonPath.read(bulkCreation.getResponse().getContentAsString(), "$.id");
+        mockMvc.perform(createBulkRequest(owner, bulk).header("Idempotency-Key", key))
+                .andExpect(status().isCreated()).andExpect(jsonPath("$.id").value(bulkId))
+                .andExpect(jsonPath("$.items.length()").value(1));
+        assertThat(userListRepository.findByUserId(owner.id())).hasSize(2);
+        assertThat(userListItemRepository.findByUserListIdOrderByPositionAsc(UUID.fromString(bulkId))).hasSize(1);
     }
 
     // ---------- POST /users/me/lists/bulk ----------
