@@ -154,18 +154,16 @@ public interface SeriesProgressReadRepository extends Repository<DiaryEntry, UUI
                                       AND mp.max_season_number = dec.season_number
                 GROUP BY dec.series_tmdb_id
             ),
-            last_watched_ranked AS (
-                SELECT ee.series_tmdb_id,
+            last_watched_ranked AS MATERIALIZED (
+                SELECT DISTINCT ON (ee.series_tmdb_id)
+                       ee.series_tmdb_id,
                        ee.season_number,
                        ee.episode_number,
                        ee.effective_date,
-                       ee.created_at,
-                       ROW_NUMBER() OVER (
-                           PARTITION BY ee.series_tmdb_id
-                           ORDER BY ee.effective_date DESC, ee.created_at DESC, ee.diary_entry_id DESC
-                       ) AS row_number
+                       ee.created_at
                 FROM episode_entries ee
                 JOIN candidate_series cs ON cs.series_tmdb_id = ee.series_tmdb_id
+                ORDER BY ee.series_tmdb_id, ee.effective_date DESC, ee.created_at DESC, ee.diary_entry_id DESC
             ),
             candidate_rows AS (
                 SELECT sa.series_tmdb_id,
@@ -198,7 +196,6 @@ public interface SeriesProgressReadRepository extends Repository<DiaryEntry, UUI
                 JOIN max_progress mp ON mp.series_tmdb_id = sa.series_tmdb_id
                 JOIN max_progress_episode mpe ON mpe.series_tmdb_id = sa.series_tmdb_id
                 JOIN last_watched_ranked lw ON lw.series_tmdb_id = sa.series_tmdb_id
-                                            AND lw.row_number = 1
                 LEFT JOIN series_progress_metadata metadata
                     ON metadata.series_tmdb_id = sa.series_tmdb_id
             )

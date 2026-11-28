@@ -28,6 +28,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.Predicate;
 import java.util.stream.Collectors;
 
 @Service
@@ -45,6 +46,18 @@ public class SeriesProgressReaderImpl implements SeriesProgressReader {
     @Override
     public SeriesProgressReadResult readForSeriesIds(
             UUID viewerId, Collection<String> seriesTmdbIds) {
+        return readProgress(viewerId, seriesTmdbIds, ignored -> true, true);
+    }
+
+    @Override
+    public SeriesProgressReadResult readForListScreen(
+            UUID viewerId, Collection<String> seriesTmdbIds, Set<String> cardSeriesIds) {
+        Set<String> normalizedCardIds = Set.copyOf(normalizeSeriesIds(cardSeriesIds));
+        return readProgress(viewerId, seriesTmdbIds, normalizedCardIds::contains, false);
+    }
+
+    private SeriesProgressReadResult readProgress(
+            UUID viewerId, Collection<String> seriesTmdbIds, Predicate<String> hasCard, boolean includeBackdrop) {
         List<String> distinctSeriesIds = normalizeSeriesIds(seriesTmdbIds);
         if (distinctSeriesIds.isEmpty()) {
             return SeriesProgressReadResult.empty();
@@ -75,20 +88,13 @@ public class SeriesProgressReaderImpl implements SeriesProgressReader {
                     watchedProgress.getOrDefault(row.getSeriesTmdbId(), Map.of())));
         }
 
-        Set<WatchedEpisodeCoordinate> watchedCoordinates = diaryEntryRepository
-                .findWatchedEpisodeCoordinates(viewerId, distinctSeriesIds);
-        Map<String, List<SeasonProgressDTO>> seasonProgressBySeries = baseProgress.values().stream()
-                .collect(Collectors.toMap(
-                        SeriesInProgressResponseDTO::seriesTmdbId,
-                        SeriesInProgressResponseDTO::seasonProgress,
-                        (first, ignored) -> first,
-                        LinkedHashMap::new));
-        Map<String, Enrichment> presentation = presentationEnricher.enrich(
-                viewer,
-                orderedRows,
-                seasonProgressBySeries,
-                watchedCoordinates == null ? Set.of() : watchedCoordinates,
-                Map.of());
+        List<SeriesProgressReadRepository.SeriesProgressCandidate> presentationRows = orderedRows.stream()
+                .filter(row -> hasCard.test(row.getSeriesTmdbId()))
+                .toList();
+        Map<String, Enrichment> presentation = presentationRows.isEmpty() && !includeBackdrop
+                ? Map.of()
+                : enrichCards(viewer, viewerId, presentationRows, baseProgress,
+                        includeBackdrop ? distinctSeriesIds : distinctSeriesIds.stream().filter(hasCard).toList());
 
         Map<String, SeriesInProgressResponseDTO> result = new LinkedHashMap<>();
         baseProgress.forEach((seriesId, progress) -> {
@@ -102,11 +108,27 @@ public class SeriesProgressReaderImpl implements SeriesProgressReader {
                             enrichment.nextEpisode());
             result.put(seriesId, seriesProgressAssembler.splitCompletedSeasonProgress(enriched));
         });
-        String firstSeriesId = orderedRows.isEmpty() ? null : orderedRows.getFirst().getSeriesTmdbId();
+        String firstSeriesId = !includeBackdrop || orderedRows.isEmpty() ? null : orderedRows.getFirst().getSeriesTmdbId();
         Enrichment firstPresentation = firstSeriesId == null ? null : presentation.get(firstSeriesId);
         return new SeriesProgressReadResult(
                 result,
                 firstPresentation == null ? null : firstPresentation.seriesBackdropPath());
+    }
+
+    private Map<String, Enrichment> enrichCards(
+            User viewer, UUID viewerId, List<SeriesProgressReadRepository.SeriesProgressCandidate> rows,
+            Map<String, SeriesInProgressResponseDTO> baseProgress, List<String> coordinateSeriesIds) {
+        Set<WatchedEpisodeCoordinate> watchedCoordinates = diaryEntryRepository
+                .findWatchedEpisodeCoordinates(viewerId, coordinateSeriesIds);
+        Map<String, List<SeasonProgressDTO>> seasonProgressBySeries = rows.stream()
+                .collect(Collectors.toMap(
+                        SeriesProgressReadRepository.SeriesProgressCandidate::getSeriesTmdbId,
+                        row -> baseProgress.get(row.getSeriesTmdbId()).seasonProgress(),
+                        (first, ignored) -> first,
+                        LinkedHashMap::new));
+        return presentationEnricher.enrich(
+                viewer, rows, seasonProgressBySeries,
+                watchedCoordinates == null ? Set.of() : watchedCoordinates, Map.of());
     }
 
     @Override

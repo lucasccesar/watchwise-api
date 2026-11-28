@@ -153,8 +153,7 @@ class SeriesProgressMetadataRefreshServiceImplTest {
                 .thenReturn(new TmdbLookupResult.Found<>(tv("different", summary(1))));
 
         assertThatThrownBy(() -> service.refreshIfMissingOrExpired(SERIES_ID, TODAY))
-                .isInstanceOf(IllegalArgumentException.class)
-                .hasMessageContaining("does not match");
+                .isInstanceOf(TmdbUnavailableException.class);
         verifyNoSeasonFetches();
         verify(metadataRepository, never()).save(any(SeriesProgressMetadata.class));
     }
@@ -655,6 +654,79 @@ class SeriesProgressMetadataRefreshServiceImplTest {
         return new TmdbTvFullDetails(
                 SERIES_ID, null, null, null, null, null, null, null, null, null, null,
                 null, null, null, null, null, null, null, null, null, null, null);
+    }
+
+    @Test
+    void shouldRejectSeasonReturnedForDifferentNumber() {
+        assertInvalidSeason(season(2, episode(1, "2026-09-01", 40)));
+    }
+
+    @Test
+    void shouldRejectDuplicateEpisodeCoordinate() {
+        assertInvalidSeason(season(1,
+                episode(1, "2026-09-01", 40), episode(1, "2026-09-01", 40)));
+    }
+
+    @Test
+    void shouldRejectAbsentOrInvalidEpisodeCoordinate() {
+        assertInvalidSeason(season(1, episode(-1, "2026-09-01", 40)));
+    }
+
+    @Test
+    void shouldRejectNullEpisodeEntry() {
+        assertInvalidSeason(season(1, (TmdbEpisodeSummary) null));
+    }
+
+    @Test
+    void shouldRejectWrongEpisodeParentFromJson() {
+        assertInvalidSeason(season(1, episodeJson(1, 123, 2, Integer.parseInt(SERIES_ID))));
+    }
+
+    @Test
+    void shouldRejectWrongEpisodeShowFromJson() {
+        assertInvalidSeason(season(1, episodeJson(1, 123, 1, Integer.parseInt(SERIES_ID) + 1)));
+    }
+
+    @Test
+    void shouldRejectEpisodeIdReusedAtTwoCoordinatesFromJson() {
+        int show = Integer.parseInt(SERIES_ID);
+        assertInvalidSeason(season(1, episodeJson(1, 123, 1, show), episodeJson(3, 123, 1, show)));
+    }
+
+    @Test
+    void shouldRejectNonPositiveEpisodeIdFromJson() {
+        assertInvalidSeason(season(1, episodeJson(1, -123, 1, Integer.parseInt(SERIES_ID))));
+    }
+
+    @Test
+    void shouldAcceptGapsAndAbsentOptionalIdentityFields() {
+        when(tmdbClient.getTvFullDetails(SERIES_ID, "en-US"))
+                .thenReturn(new TmdbLookupResult.Found<>(tv(summary(0), summary(1))));
+        when(tmdbClient.getSeasonFullDetails(SERIES_ID, 1, "en-US")).thenReturn(found(season(1,
+                episode(1, "2026-09-01", null), episodeJson(8, 123, 1, Integer.parseInt(SERIES_ID)))));
+
+        var snapshot = service.refreshIfMissingOrExpired(SERIES_ID, TODAY);
+
+        assertThat(snapshot.series().regularReleasedEpisodeCount()).isEqualTo(2);
+        assertThat(snapshot.series().totalKnownRuntime()).isNull();
+        verify(tmdbClient, never()).getSeasonFullDetails(SERIES_ID, 0, "en-US");
+    }
+
+    private void assertInvalidSeason(TmdbSeasonFullDetails details) {
+        when(tmdbClient.getTvFullDetails(SERIES_ID, "en-US"))
+                .thenReturn(new TmdbLookupResult.Found<>(tv(summary(1))));
+        when(tmdbClient.getSeasonFullDetails(SERIES_ID, 1, "en-US")).thenReturn(found(details));
+
+        assertThatThrownBy(() -> service.refreshIfMissingOrExpired(SERIES_ID, TODAY))
+                .isInstanceOf(TmdbUnavailableException.class);
+        verify(metadataRepository, never()).save(any(SeriesProgressMetadata.class));
+        verify(seasonMetadataRepository, never()).deleteAllBySeriesTmdbIdIn(any());
+    }
+
+    private static TmdbEpisodeSummary episodeJson(int number, int id, int season, int show) {
+        return new tools.jackson.databind.ObjectMapper().readValue("""
+                {"episode_number":%d,"id":%d,"season_number":%d,"show_id":%d,"air_date":"2026-09-01"}
+                """.formatted(number, id, season, show), TmdbEpisodeSummary.class);
     }
 
     private static TmdbSeasonSummary summary(int seasonNumber) {

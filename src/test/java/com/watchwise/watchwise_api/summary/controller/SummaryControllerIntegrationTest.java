@@ -6,6 +6,10 @@ import com.watchwise.watchwise_api.calendar.dto.CalendarEventDTO;
 import com.watchwise.watchwise_api.calendar.dto.CalendarEventType;
 import com.watchwise.watchwise_api.calendar.dto.CalendarSource;
 import com.watchwise.watchwise_api.calendar.dto.MovieCalendarContentDTO;
+import com.watchwise.watchwise_api.calendar.entity.CalendarScheduleCompleteness;
+import com.watchwise.watchwise_api.calendar.entity.CalendarScheduleSnapshot;
+import com.watchwise.watchwise_api.calendar.repository.CalendarScheduleCompletenessRepository;
+import com.watchwise.watchwise_api.calendar.repository.CalendarScheduleSnapshotRepository;
 import com.watchwise.watchwise_api.calendar.service.CalendarService;
 import com.watchwise.watchwise_api.common.tmdb.TmdbClient;
 import com.watchwise.watchwise_api.common.tmdb.TmdbLookupResult;
@@ -21,6 +25,7 @@ import com.watchwise.watchwise_api.content.repository.ContentRepository;
 import com.watchwise.watchwise_api.contentrating.entity.ContentRating;
 import com.watchwise.watchwise_api.contentrating.repository.ContentRatingRepository;
 import com.watchwise.watchwise_api.contentposter.service.UserContentPosterService;
+import com.watchwise.watchwise_api.diarycompletion.repository.DiaryCompletionProjectionRepository;
 import com.watchwise.watchwise_api.diaryentry.entity.DiaryEntry;
 import com.watchwise.watchwise_api.diaryentry.repository.DiaryEntryRepository;
 import com.watchwise.watchwise_api.follower.entity.FollowStatus;
@@ -60,6 +65,7 @@ import java.util.Map;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.nullValue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -82,7 +88,10 @@ class SummaryControllerIntegrationTest {
 
     @DynamicPropertySource
     static void configureProperties(DynamicPropertyRegistry registry) {
-        registry.add("spring.datasource.url", postgres::getJdbcUrl);
+        registry.add("spring.datasource.url", () -> {
+            assertThat(postgres.getMappedPort(5432)).isNotIn(15432, 15433);
+            return postgres.getJdbcUrl();
+        });
         registry.add("spring.datasource.username", postgres::getUsername);
         registry.add("spring.datasource.password", postgres::getPassword);
         registry.add("spring.docker.compose.enabled", () -> "false");
@@ -102,6 +111,15 @@ class SummaryControllerIntegrationTest {
 
     @Autowired
     private DiaryEntryRepository diaryEntryRepository;
+
+    @Autowired
+    private CalendarScheduleCompletenessRepository scheduleCompletenessRepository;
+
+    @Autowired
+    private CalendarScheduleSnapshotRepository scheduleSnapshotRepository;
+
+    @Autowired
+    private DiaryCompletionProjectionRepository completionProjectionRepository;
 
     @Autowired
     private ContentRatingRepository contentRatingRepository;
@@ -138,6 +156,7 @@ class SummaryControllerIntegrationTest {
 
     @BeforeEach
     void setUp() {
+        completionProjectionRepository.deleteAllInBatch();
         diaryEntryRepository.deleteAll();
         contentRatingRepository.deleteAll();
         top5EntryRepository.deleteAll();
@@ -445,6 +464,61 @@ class SummaryControllerIntegrationTest {
                 .andExpect(jsonPath("$.top5[0].score").value(nullValue()))
                 .andExpect(jsonPath("$.top5[0].card").isMap())
                 .andExpect(jsonPath("$.top5[0].card.contentId").value(movie.getId().toString()));
+    }
+
+    @Test
+    void shouldReturnMovieAndSeriesSummaryWithoutDroppingSpecialsFromTheDiary() throws Exception {
+        RegisteredUser owner = registerUser("summaryspecialowner");
+        RegisteredUser visitor = registerUser("summaryspecialvisitor");
+        User ownerEntity = userRepository.findById(owner.id()).orElseThrow();
+        String seriesId = "199309910";
+        Content series = persistSeries(seriesId);
+        LocalDateTime now = LocalDateTime.now();
+        Content regularSeason = contentRepository.save(Content.builder()
+                .type(ContentType.SEASON).seriesTmdbId(seriesId).seasonNumber(1)
+                .createdAt(now).updatedAt(now).build());
+        var seriesMarker = CalendarScheduleCompleteness.builder()
+                .groupType(CalendarScheduleCompleteness.GroupType.SERIES)
+                .seriesTmdbId(seriesId).region(ownerEntity.getPreferredRegion())
+                .language(ownerEntity.getPreferredLanguage()).expectedEpisodeCount(1)
+                .complete(true).lastCheckedAt(now).build();
+        scheduleCompletenessRepository.saveAllAndFlush(List.of(seriesMarker, seriesMarker.toBuilder()
+                .groupType(CalendarScheduleCompleteness.GroupType.SEASON).seasonNumber(1).build()));
+        scheduleSnapshotRepository.saveAndFlush(CalendarScheduleSnapshot.builder()
+                .eventType(CalendarScheduleSnapshot.EventType.EPISODE)
+                .seriesTmdbId(seriesId).seasonNumber(1).episodeNumber(1)
+                .region(ownerEntity.getPreferredRegion()).language(ownerEntity.getPreferredLanguage())
+                .title("Regular episode").releaseDate(now.toLocalDate().minusDays(1))
+                .lastCheckedAt(now).nextCheckAt(now.plusDays(1)).presentInLastTmdbSnapshot(true).build());
+        persistEntry(ownerEntity, persistEpisode(seriesId, 0, 1, 20));
+        persistEntry(ownerEntity, persistEpisode(seriesId, 0, 2, 25));
+        persistEntry(ownerEntity, persistEpisode(seriesId, 1, 1, 45));
+
+        for (RegisteredUser viewer : List.of(owner, visitor)) {
+            mockMvc.perform(getSummaryRequest(viewer, owner.id()).param("type", "MOVIE"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.watchTime.totalWatchedCount").value(0));
+            mockMvc.perform(getSummaryRequest(viewer, owner.id()).param("type", "SERIES"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.watchTime.totalWatchedCount").value(3))
+                    .andExpect(jsonPath("$.watchTime.totalMinutesWatched").value(90))
+                    .andExpect(jsonPath("$.recentEpisodes[?(@.content.seasonNumber == 0)]").value(hasSize(2)));
+        }
+
+        assertThat(completionProjectionRepository
+                .findByUserIdAndContentIdOrderByWatchNumber(owner.id(), regularSeason.getId())).hasSize(1);
+        assertThat(completionProjectionRepository
+                .findByUserIdAndContentIdOrderByWatchNumber(owner.id(), series.getId())).hasSize(1);
+
+        mockMvc.perform(get("/users/" + owner.id() + "/diary")
+                        .cookie(owner.accessToken())
+                        .param("page", "1")
+                        .param("size", "10")
+                        .param("type", "EPISODE")
+                        .param("includeCompletions", "false"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalElements").value(3))
+                .andExpect(jsonPath("$.content[?(@.content.seasonNumber == 0)]").value(hasSize(2)));
     }
 
     @Test

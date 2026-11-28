@@ -107,6 +107,9 @@ class SeriesProgressReadRepositoryTest {
     @Autowired
     private CalendarScheduleCompletenessRepository completenessRepository;
 
+    @Autowired
+    private org.springframework.jdbc.core.JdbcTemplate jdbcTemplate;
+
     @PersistenceContext
     private EntityManager entityManager;
 
@@ -525,6 +528,73 @@ class SeriesProgressReadRepositoryTest {
                 .singleElement().satisfies(row -> assertThat(row.getWatchedEpisodeCount()).isZero());
     }
 
+    @Test
+    void shouldPlanOneMaterializedLastWatchPerSeries() {
+        var repositoryMethod = java.util.Arrays.stream(SeriesProgressReadRepository.class.getMethods())
+                .filter(method -> method.getName().equals("findCandidateRowsByUserIdAndSort"))
+                .findFirst().orElseThrow();
+        String sql = repositoryMethod.getAnnotation(org.springframework.data.jpa.repository.Query.class).value()
+                .replace(":userId", "'" + lucas.getId() + "'::uuid")
+                .replace(":sort", "'LAST_WATCHED'")
+                .replace(":direction", "'DESC'")
+                .replace(":includeCompletedOrDropped", "true");
+
+        String plan = jdbcTemplate.queryForObject("EXPLAIN (FORMAT JSON) " + sql, String.class);
+
+        assertThat(plan).contains("CTE last_watched_ranked", "\"Node Type\": \"Unique\"")
+                .doesNotContain("\"Node Type\": \"WindowAgg\"");
+    }
+
+
+    @Test
+    void shouldKeepLastWatchTimestampAndUuidTieBreakForBothConsumers() {
+        LocalDate watched = LocalDate.of(2026, 1, 2);
+        LocalDateTime created = watched.atTime(12, 0);
+        saveEntry(saveEpisode("93001", 1, 1, 20), 1, watched, created.minusHours(1));
+        DiaryEntry first = saveEntry(saveEpisode("93001", 1, 2, 20), 1, watched, created);
+        DiaryEntry second = saveEntry(saveEpisode("93001", 2, 1, 20), 1, watched, created);
+        saveEntry(saveEpisode("93001", 0, 1, 20), 1, watched.plusDays(1), created.plusDays(1));
+        DiaryEntry winner = first.getId().toString().compareTo(second.getId().toString()) > 0 ? first : second;
+        var sort = SeriesProgressReadRepository.SeriesProgressSort.LAST_WATCHED;
+        var pageable = PageRequest.of(0, 6);
+
+        for (var page : List.of(seriesProgressReadRepository.findStartedCandidatesByUserId(lucas.getId(), sort, pageable),
+                seriesProgressReadRepository.findCandidatesByUserId(lucas.getId(), sort, pageable))) {
+            assertThat(page.getContent()).singleElement().satisfies(row -> {
+                assertThat(row.getLastWatchedDate()).isEqualTo(watched);
+                assertThat(row.getLastWatchedSeasonNumber()).isEqualTo(winner.getContent().getSeasonNumber());
+                assertThat(row.getLastWatchedEpisodeNumber()).isEqualTo(winner.getContent().getEpisodeNumber());
+                assertThat(row.getWatchedEpisodeCount()).isEqualTo(3L);
+            });
+        }
+    }
+
+    @Test
+    void shouldPreservePageOrderAndTotalFor115StartedSeries() {
+        LocalDate date = LocalDate.of(2026, 1, 2);
+        for (int id = 93001; id <= 93115; id++) {
+            saveProgressSeries(Integer.toString(id), 1, 4, 80, date);
+        }
+        var sort = SeriesProgressReadRepository.SeriesProgressSort.REMAINING_EPISODES;
+        var global = seriesProgressReadRepository.findStartedCandidatesByUserId(
+                lucas.getId(), sort, org.springframework.data.domain.Pageable.unpaged());
+        assertThat(global.getTotalElements()).isEqualTo(115);
+        assertThat(global.stream().map(SeriesProgressReadRepository.SeriesProgressCandidate::getSeriesTmdbId))
+                .containsExactlyElementsOf(java.util.stream.IntStream.rangeClosed(93001, 93115)
+                        .mapToObj(Integer::toString).toList());
+
+        for (int pageIndex : List.of(0, 9, 19, 20)) {
+            var page = seriesProgressReadRepository.findStartedCandidatesByUserId(
+                    lucas.getId(), sort, PageRequest.of(pageIndex, 6));
+            assertThat(page.getTotalElements()).isEqualTo(115);
+            assertThat(page.getTotalPages()).isEqualTo(20);
+            assertThat(page.stream().map(SeriesProgressReadRepository.SeriesProgressCandidate::getSeriesTmdbId))
+                    .containsExactlyElementsOf(global.stream().skip(pageIndex * 6L).limit(6)
+                            .map(SeriesProgressReadRepository.SeriesProgressCandidate::getSeriesTmdbId).toList());
+        }
+    }
+
+
     private Content saveEpisode(String seriesTmdbId, int seasonNumber, int episodeNumber, Integer runtimeMinutes) {
         return contentRepository.saveAndFlush(Content.builder()
                 .seriesTmdbId(seriesTmdbId)
@@ -556,12 +626,12 @@ class SeriesProgressReadRepositoryTest {
                 .build());
     }
 
-    private void saveEntry(Content content, int watchNumber, LocalDate watchedDate, LocalDateTime createdAt) {
-        saveEntry(lucas, content, watchNumber, watchedDate, createdAt);
+    private DiaryEntry saveEntry(Content content, int watchNumber, LocalDate watchedDate, LocalDateTime createdAt) {
+        return saveEntry(lucas, content, watchNumber, watchedDate, createdAt);
     }
 
-    private void saveEntry(User user, Content content, int watchNumber, LocalDate watchedDate, LocalDateTime createdAt) {
-        diaryEntryRepository.saveAndFlush(DiaryEntry.builder()
+    private DiaryEntry saveEntry(User user, Content content, int watchNumber, LocalDate watchedDate, LocalDateTime createdAt) {
+        return diaryEntryRepository.saveAndFlush(DiaryEntry.builder()
                 .user(user)
                 .content(content)
                 .watchNumber(watchNumber)

@@ -2,6 +2,7 @@ package com.watchwise.watchwise_api.seriesprogress.service.impl;
 
 import com.watchwise.watchwise_api.common.exception.TmdbUnavailableException;
 import com.watchwise.watchwise_api.common.tmdb.TmdbClient;
+import com.watchwise.watchwise_api.common.tmdb.TmdbEpisodeSummary;
 import com.watchwise.watchwise_api.common.tmdb.TmdbLookupResult;
 import com.watchwise.watchwise_api.common.tmdb.TmdbSeasonFullDetails;
 import com.watchwise.watchwise_api.common.tmdb.TmdbTvFullDetails;
@@ -22,11 +23,13 @@ import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.Collection;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
@@ -133,6 +136,10 @@ public class SeriesProgressMetadataRefreshServiceImpl implements SeriesProgressM
             LocalDate today,
             Snapshot previous,
             long refreshGeneration) {
+        if (tvDetails.seasons() == null || tvDetails.seasons().stream().anyMatch(
+                season -> season == null || season.seasonNumber() == null || season.seasonNumber() < 0)) {
+            return previous == null ? unavailable() : previous;
+        }
         List<Integer> seasonNumbers = regularSeasonNumbers(tvDetails);
         List<CompletableFuture<Optional<LoadedSeason>>> seasonLoads = seasonNumbers.stream()
                 .map(seasonNumber -> CompletableFuture.supplyAsync(
@@ -142,26 +149,44 @@ public class SeriesProgressMetadataRefreshServiceImpl implements SeriesProgressM
                 .map(CompletableFuture::join)
                 .flatMap(Optional::stream)
                 .toList();
-        boolean completeLoad = tvDetails.seasons() != null
-                && loadedSeasons.size() == seasonNumbers.size()
-                && loadedSeasons.stream().allMatch(loaded -> loaded.details().episodes() != null);
+        if (loadedSeasons.size() != seasonNumbers.size()) {
+            return previous == null ? unavailable() : previous;
+        }
         SeriesProgressMetadataCalculator.CalculatedSnapshot calculated = calculator.calculate(
                 seriesTmdbId,
                 loadedSeasons.stream().map(LoadedSeason::details).toList(),
                 today);
-        if (!completeLoad) {
-            return previous == null ? unavailable() : previous;
-        }
         return persist(seriesTmdbId, calculated, refreshGeneration);
     }
 
     private Optional<LoadedSeason> loadSeason(String seriesTmdbId, Integer seasonNumber) {
         TmdbLookupResult<TmdbSeasonFullDetails> lookup = tmdbClient.getSeasonFullDetails(
                 seriesTmdbId, seasonNumber, LANGUAGE);
-        if (lookup instanceof TmdbLookupResult.Found<TmdbSeasonFullDetails> found) {
+        if (lookup instanceof TmdbLookupResult.Found<TmdbSeasonFullDetails> found
+                && hasValidSeasonCoordinates(seriesTmdbId, seasonNumber, found.value())) {
             return Optional.of(new LoadedSeason(found.value()));
         }
         return Optional.empty();
+    }
+
+    private boolean hasValidSeasonCoordinates(String seriesTmdbId, Integer seasonNumber, TmdbSeasonFullDetails details) {
+        if (details == null || !seasonNumber.equals(details.seasonNumber()) || details.episodes() == null
+                || (details.id() != null && details.id() <= 0)) {
+            return false;
+        }
+
+        Set<Integer> episodeNumbers = new HashSet<>();
+        Set<Integer> episodeIds = new HashSet<>();
+        for (TmdbEpisodeSummary episode : details.episodes()) {
+            if (episode == null || episode.episodeNumber() == null || episode.episodeNumber() < 0
+                    || !episodeNumbers.add(episode.episodeNumber())
+                    || (episode.seasonNumber() != null && !seasonNumber.equals(episode.seasonNumber()))
+                    || (episode.showId() != null && !seriesTmdbId.equals(episode.showId().toString()))
+                    || (episode.id() != null && (episode.id() <= 0 || !episodeIds.add(episode.id())))) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private Snapshot persist(
@@ -301,13 +326,9 @@ public class SeriesProgressMetadataRefreshServiceImpl implements SeriesProgressM
     }
 
     private List<Integer> regularSeasonNumbers(TmdbTvFullDetails tvDetails) {
-        if (tvDetails.seasons() == null) {
-            return List.of();
-        }
         return tvDetails.seasons().stream()
-                .filter(Objects::nonNull)
                 .map(season -> season.seasonNumber())
-                .filter(number -> number != null && number > 0)
+                .filter(number -> number > 0)
                 .distinct()
                 .sorted()
                 .toList();
@@ -331,10 +352,10 @@ public class SeriesProgressMetadataRefreshServiceImpl implements SeriesProgressM
     private Snapshot refreshFromTmdb(String seriesTmdbId, LocalDate today, Snapshot previous) {
         long refreshGeneration = refreshGenerationSequence.next();
         TmdbLookupResult<TmdbTvFullDetails> lookup = tmdbClient.getTvFullDetails(seriesTmdbId, LANGUAGE);
-        if (!(lookup instanceof TmdbLookupResult.Found<TmdbTvFullDetails> found)) {
+        if (!(lookup instanceof TmdbLookupResult.Found<TmdbTvFullDetails> found)
+                || found.value() == null || !seriesTmdbId.equals(found.value().id())) {
             return previous == null ? unavailable() : previous;
         }
-        validateTvDetailsId(seriesTmdbId, found.value());
         Snapshot refreshed = refreshLoaded(seriesTmdbId, found.value(), today, previous, refreshGeneration);
         if (refreshed != previous) {
             retryAfter.remove(seriesTmdbId);

@@ -14,7 +14,23 @@ public record TmdbEpisodeSummary(
         Integer runtime,
         @JsonProperty("still_path") String stillPath,
         @JsonProperty("guest_stars") List<TmdbGuestStar> guestStars,
-        @JsonProperty("vote_average") Double voteAverage) {
+        @JsonProperty("vote_average") Double voteAverage,
+        Integer id,
+        @JsonProperty("season_number") Integer seasonNumber,
+        @JsonProperty("show_id") Integer showId) {
+
+    public TmdbEpisodeSummary(
+            Integer episodeNumber,
+            String name,
+            String overview,
+            String airDate,
+            Integer runtime,
+            String stillPath,
+            List<TmdbGuestStar> guestStars,
+            Double voteAverage) {
+        this(episodeNumber, name, overview, airDate, runtime, stillPath, guestStars, voteAverage,
+                null, null, null);
+    }
 
     public TmdbEpisodeSummary(
             Integer episodeNumber,
@@ -24,6 +40,6 @@ public record TmdbEpisodeSummary(
             Integer runtime,
             String stillPath,
             List<TmdbGuestStar> guestStars) {
-        this(episodeNumber, name, overview, airDate, runtime, stillPath, guestStars, null);
+        this(episodeNumber, name, overview, airDate, runtime, stillPath, guestStars, null, null, null, null);
     }
 }

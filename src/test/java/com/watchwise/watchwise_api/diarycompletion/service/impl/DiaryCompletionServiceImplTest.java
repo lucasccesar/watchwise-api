@@ -26,6 +26,8 @@ import com.watchwise.watchwise_api.user.entity.User;
 import com.watchwise.watchwise_api.user.repository.UserRepository;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
@@ -139,8 +141,9 @@ class DiaryCompletionServiceImplTest {
                 anyString(), eq(1), eq("US"), eq("en-US"));
     }
 
-    @Test
-    void shouldUseRevisionZeroForMissingStateAndReloadWatchesAfterAConcurrentFirstWrite() {
+    @ParameterizedTest(name = "regular={0}, specials={1}")
+    @CsvSource({"true, 0", "false, 1", "false, 2", "true, 1", "true, 2"})
+    void shouldRebuildRegularCompletionAfterAConcurrentFirstWrite(boolean regular, int specialCount) {
         User owner = User.builder()
                 .id(OWNER_ID)
                 .preferredRegion("US")
@@ -155,10 +158,16 @@ class DiaryCompletionServiceImplTest {
                 .scheduleVersion(0L)
                 .version(0L)
                 .build();
-        DiaryEntryRepository.EpisodeCompletionWatch firstWatch = watch(UUID.randomUUID());
-        DiaryEntryRepository.EpisodeCompletionWatch secondWatch = watch(UUID.randomUUID());
+        DiaryEntryRepository.EpisodeCompletionWatch firstWatch = regular ? watch(UUID.randomUUID()) : null;
+        DiaryEntryRepository.EpisodeCompletionWatch secondWatch = regular ? watch(UUID.randomUUID()) : null;
         List<List<EpisodeWatch>> calculatorInputs = new ArrayList<>();
         AtomicInteger watchCalls = new AtomicInteger();
+        List<DiaryEntryRepository.EpisodeCompletionWatch> specials = new ArrayList<>();
+        for (int episode = 1; episode <= specialCount; episode++) {
+            var special = mock(DiaryEntryRepository.EpisodeCompletionWatch.class);
+            when(special.getSeasonNumber()).thenReturn(0);
+            specials.add(special);
+        }
 
         when(userRepository.findById(OWNER_ID)).thenReturn(Optional.of(owner));
         when(diaryEntryRepository.findSeriesTmdbIdsForDiaryView(OWNER_ID)).thenReturn(List.of(SERIES_ID));
@@ -172,8 +181,14 @@ class DiaryCompletionServiceImplTest {
                 .thenReturn(Optional.empty());
         when(projectionRepository.findSeasonProjectionVersions(OWNER_ID)).thenReturn(List.of());
         when(diaryEntryRepository.findEpisodeCompletionWatches(OWNER_ID, List.of(SERIES_ID)))
-                .thenAnswer(invocation -> watchCalls.getAndIncrement() == 0
-                        ? List.of(firstWatch) : List.of(secondWatch));
+                .thenAnswer(invocation -> {
+                    int call = watchCalls.getAndIncrement();
+                    List<DiaryEntryRepository.EpisodeCompletionWatch> rows = new ArrayList<>(specials);
+                    if (regular) {
+                        rows.add(call == 0 ? firstWatch : secondWatch);
+                    }
+                    return rows;
+                });
         when(contentRepository.findByTmdbIdAndType(SERIES_ID, ContentType.SERIES))
                 .thenReturn(Optional.of(series));
         when(contentRepository.findByTypeAndSeriesTmdbIdIn(ContentType.SEASON, List.of(SERIES_ID)))
@@ -188,6 +203,11 @@ class DiaryCompletionServiceImplTest {
         when(scopeLoader.loadPersistedSeasons(eq(SERIES_ID), anyCollection(), anyString(), anyString(), any()))
                 .thenAnswer(invocation -> {
                     var reference = com.watchwise.watchwise_api.content.dto.MediaReference.season(SERIES_ID, 1);
+                    assertThat(invocation.<List<Integer>>getArgument(1))
+                            .containsExactlyElementsOf(regular ? List.of(1) : List.of());
+                    if (!regular) {
+                        return CompletionScopeLoader.PersistedSeasonScopes.supported(java.util.Map.of());
+                    }
                     return CompletionScopeLoader.PersistedSeasonScopes.supported(java.util.Map.of(1, new VersionedCompletionScope(
                             new CompletionScope(reference, java.util.Set.of(new EpisodeCoordinate(1, 1)), true),
                             "season-marker-v1", Instant.parse("2099-01-01T00:00:00Z"))));
@@ -202,10 +222,10 @@ class DiaryCompletionServiceImplTest {
         service.refreshStaleScopes(OWNER_ID, Instant.parse("2026-10-23T00:00:00Z"));
 
         assertThat(watchCalls).hasValue(2);
-        assertThat(calculatorInputs).hasSize(3);
+        assertThat(calculatorInputs).hasSize(regular ? 3 : 1);
         assertThat(calculatorInputs.getLast())
                 .extracting(EpisodeWatch::diaryEntryId)
-                .containsExactly(secondWatch.getDiaryEntryId());
+                .containsExactlyElementsOf(regular ? List.of(secondWatch.getDiaryEntryId()) : List.of());
         ArgumentCaptor<UserSeriesHistoryState> savedState = ArgumentCaptor.forClass(UserSeriesHistoryState.class);
         org.mockito.Mockito.verify(historyStateRepository, org.mockito.Mockito.atLeastOnce())
                 .saveAndFlush(savedState.capture());

@@ -96,6 +96,29 @@ class SeriesProgressReaderImplTest {
     }
 
     @Test
+    void keepsSeasonParentInSnapshotCalculationWithoutLoadingItsCard() {
+        var ids = List.of("1396", "94605");
+        var card = row("1396", 0L);
+        var seasonParent = row("94605", 2L);
+        when(userRepository.findById(viewerId())).thenReturn(Optional.of(viewer));
+        when(seriesProgressReadRepository.findProgressByUserIdAndSeriesTmdbIds(viewerId(), ids))
+                .thenReturn(List.of(card, seasonParent));
+        when(metadataRefreshService.getSnapshotsForRead(ids, LocalDate.of(2026, 9, 25)))
+                .thenReturn(Map.of("1396", snapshot("1396", 2), "94605", snapshot("94605", 2)));
+        when(diaryEntryRepository.findWatchedEpisodeProgressByUserIdAndSeriesTmdbIds(viewerId(), ids))
+                .thenReturn(List.of());
+
+        var outcome = reader.readForListScreen(viewerId(), ids, java.util.Set.of("1396"));
+
+        assertThat(outcome.progressBySeriesId()).containsOnlyKeys("1396", "94605");
+        var parent = outcome.progressBySeriesId().get("94605");
+        assertThat(parent.watchedPercentage()).isEqualTo(100.0);
+        assertThat(parent.totalReleasedEpisodeCount()).isEqualTo(2);
+        assertThat(outcome.backdropPath()).isNull();
+        verify(diaryEntryRepository).findWatchedEpisodeCoordinates(viewerId(), List.of("1396"));
+        verify(presentationEnricher).enrich(eq(viewer), eq(List.of(card)), anyMap(), anySet(), anyMap());
+    }
+    @Test
     void returnsEmptyMapWithoutRepositoryCallsWhenThereAreNoUsableSeriesIds() {
         SeriesProgressReadResult result = reader.readForSeriesIds(
                 viewerId(), java.util.Arrays.asList(null, "", "  "));
