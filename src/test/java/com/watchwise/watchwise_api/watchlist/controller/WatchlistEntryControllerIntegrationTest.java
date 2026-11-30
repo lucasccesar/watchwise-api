@@ -519,6 +519,51 @@ class WatchlistEntryControllerIntegrationTest {
     }
 
     @Test
+    void shouldClassifyOnlyStartedSeriesWithRegularEpisodesRemaining() throws Exception {
+        RegisteredUser owner = registerUser("watchstatusowner");
+        RegisteredUser visitor = registerUser("watchstatusviewer");
+        User entity = userRepository.findById(owner.id()).orElseThrow();
+        persistEntry(entity, persistContent("900001", ContentType.SERIES), ContentType.SERIES, 1);
+        persistEntry(entity, persistContent("900002", ContentType.SERIES), ContentType.SERIES, 2);
+        persistEntry(entity, persistContent("900003", ContentType.SERIES), ContentType.SERIES, 3);
+        persistEntry(entity, persistContent("900004", ContentType.SERIES), ContentType.SERIES, 4);
+        persistWatch(entity, persistEpisode("900001"), false);
+        persistWatch(entity, persistEpisode("900003"), false);
+        persistWatch(entity, contentRepository.save(Content.builder().type(ContentType.EPISODE)
+                .seriesTmdbId("900004").seasonNumber(0).episodeNumber(1)
+                .createdAt(LocalDateTime.now()).updatedAt(LocalDateTime.now()).build()), false);
+        jdbcTemplate.update("""
+                INSERT INTO series_progress_metadata
+                  (series_tmdb_id, regular_released_episode_count, total_known_runtime,
+                   known_runtime_episode_count, refreshed_at)
+                VALUES ('900001', 2, 40, 2, now()), ('900003', 1, 20, 1, now())
+                """);
+
+        mockMvc.perform(getWatchlistViewRequest(visitor, owner.id())
+                        .param("type", "SERIES").param("status", "IN_PROGRESS"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalElements").value(1))
+                .andExpect(jsonPath("$.aggregate.totalCount").value(1))
+                .andExpect(jsonPath("$.content[0].card.tmdbId").value("900001"))
+                .andExpect(jsonPath("$.content[0].status").value("IN_PROGRESS"));
+
+        jdbcTemplate.update("""
+                UPDATE series_progress_metadata SET regular_released_episode_count = 2
+                WHERE series_tmdb_id = '900003'
+                """);
+        mockMvc.perform(getWatchlistViewRequest(owner, owner.id())
+                        .param("type", "SERIES").param("status", "IN_PROGRESS")
+                        .param("sort", "DATE_ADDED").param("direction", "ASC")
+                        .param("size", "1").param("page", "2"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalElements").value(2))
+                .andExpect(jsonPath("$.totalPages").value(2))
+                .andExpect(jsonPath("$.content[0].status").value("IN_PROGRESS"));
+
+        jdbcTemplate.update("DELETE FROM series_progress_metadata WHERE series_tmdb_id IN ('900001','900003')");
+    }
+
+    @Test
     @DisplayName("[getWatchlistView] Should Return BadRequest - When Sort Or Status Is Invalid")
     void shouldReturnBadRequestWhenSortOrStatusIsInvalid() throws Exception {
         RegisteredUser user = registerUser("getwatchlistviewinvalid");

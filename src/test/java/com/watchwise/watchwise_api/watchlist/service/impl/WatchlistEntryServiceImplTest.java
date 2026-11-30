@@ -57,6 +57,8 @@ import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.PageRequest;
 import com.watchwise.watchwise_api.seriesprogress.repository.SeriesProgressReadRepository;
 
+import com.watchwise.watchwise_api.content.dto.ContentCardFieldSet;
+
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
@@ -65,6 +67,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -495,30 +498,64 @@ class WatchlistEntryServiceImplTest {
 
     @Test
     void shouldFilterInProgressSeriesUsingEpisodeDiaryProgress() {
-        WatchlistEntry inProgress = entry(content("1396", ContentType.SERIES, null, List.of("Drama"), 480), ContentType.SERIES, 1);
-        WatchlistEntry newSeries = entry(content("1399", ContentType.SERIES, null, List.of("Drama"), 360), ContentType.SERIES, 2);
-        List<WatchlistEntry> candidates = List.of(inProgress, newSeries);
+        List<WatchlistEntry> candidates = List.of(
+                entry(content("1396", ContentType.SERIES, null, List.of("Drama"), 480), ContentType.SERIES, 1),
+                entry(content("1399", ContentType.SERIES, null, List.of("Drama"), 360), ContentType.SERIES, 2),
+                entry(content("2001", ContentType.SERIES, null, List.of("Drama"), 360), ContentType.SERIES, 3),
+                entry(content("2002", ContentType.SERIES, null, List.of("Drama"), 360), ContentType.SERIES, 4),
+                entry(content("2003", ContentType.SERIES, null, List.of("Drama"), 360), ContentType.SERIES, 5),
+                entry(content("2004", ContentType.SERIES, null, List.of("Action"), 360), ContentType.SERIES, 6),
+                entry(content("2005", ContentType.SERIES, null, List.of("Drama"), 360), ContentType.SERIES, 7),
+                entry(content("550", ContentType.MOVIE, 90, List.of("Drama")), ContentType.MOVIE, 8));
+        LocalDateTime addedAt = LocalDateTime.of(2025, 1, 1, 12, 0);
+        for (int index = 0; index < candidates.size(); index++) {
+            candidates.get(index).setCreatedAt(addedAt.plusMinutes(index));
+        }
         stubViewCandidates(candidates);
-        stubViewDates(candidates, Map.of(
-                inProgress.getId(), LocalDate.now().minusDays(5),
-                newSeries.getId(), LocalDate.now().minusDays(4)));
-        SeriesProgressReadRepository.SeriesProgressCandidate progress = org.mockito.Mockito.mock(
-                SeriesProgressReadRepository.SeriesProgressCandidate.class);
-        when(progress.getSeriesTmdbId()).thenReturn("1396");
+        when(releaseDateSnapshotService.resolve(eq(user), anyList()))
+                .thenReturn(new ContentReleaseDateSnapshotService.WatchlistDateResolution(
+                        Map.of(candidates.get(6).getId(), LocalDate.now().plusDays(5))));
         when(seriesProgressReadRepository.findProgressByUserIdAndSeriesTmdbIds(
-                eq(userId), anyCollection())).thenReturn(List.of(progress));
+                eq(userId), anyCollection())).thenAnswer(invocation -> {
+                    java.util.Collection<String> ids = invocation.getArgument(1);
+                    return List.of(
+                            progressRow("1396", 2L, 4L),       // Regular episodes watched
+                            progressRow("1399", 0L, 6L),       // Not started
+                            progressRow("2001", 0L, 6L),       // Specials excluded by projection
+                            progressRow("2002", 6L, 0L),       // Complete at current release horizon
+                            progressRow("2003", 6L, 1L),       // Newly released regular episode
+                            progressRow("2004", 1L, null),     // Started with unverified denominator
+                            progressRow("2005", 1L, 5L))       // Upcoming takes priority
+                            .stream().filter(row -> ids.contains(row.getSeriesTmdbId())).toList();
+                });
         stubCards(candidates);
 
-        WatchlistViewResponseDTO result = watchlistEntryService.getWatchlistView(
-                userId, userId, null, null, WatchlistStatus.IN_PROGRESS,
-                WatchlistSort.DATE_ADDED, "ASC", 1, 10);
+        WatchlistViewResponseDTO first = watchlistEntryService.getWatchlistView(
+                userId, userId, ContentType.SERIES, "Drama", WatchlistStatus.IN_PROGRESS,
+                WatchlistSort.DATE_ADDED, "ASC", 1, 1);
+        WatchlistViewResponseDTO second = watchlistEntryService.getWatchlistView(
+                userId, userId, ContentType.SERIES, "Drama", WatchlistStatus.IN_PROGRESS,
+                WatchlistSort.DATE_ADDED, "ASC", 2, 1);
+        WatchlistViewResponseDTO all = watchlistEntryService.getWatchlistView(
+                userId, userId, null, null, WatchlistStatus.ALL, WatchlistSort.DATE_ADDED, "ASC", 1, 10);
 
-        assertThat(result.content()).extracting(card -> card.card().tmdbId()).containsExactly("1396");
-        assertThat(result.content()).singleElement().extracting(WatchlistCardDTO::status)
-                .isEqualTo(WatchlistStatus.IN_PROGRESS);
-        verify(seriesProgressReadRepository).findProgressByUserIdAndSeriesTmdbIds(
-                eq(userId), org.mockito.ArgumentMatchers.argThat(ids ->
-                        ids.size() == 2 && ids.containsAll(List.of("1396", "1399"))));
+        assertThat(first.totalElements()).isEqualTo(2);
+        assertThat(first.aggregate().totalCount()).isEqualTo(2);
+        assertThat(first.content()).extracting(row -> row.card().tmdbId()).containsExactly("1396");
+        assertThat(second.content()).extracting(row -> row.card().tmdbId()).containsExactly("2003");
+        assertThat(all.content()).extracting(WatchlistCardDTO::status).containsExactly(
+                WatchlistStatus.IN_PROGRESS, WatchlistStatus.NEW, WatchlistStatus.NEW,
+                WatchlistStatus.NEW, WatchlistStatus.IN_PROGRESS, WatchlistStatus.IN_PROGRESS,
+                WatchlistStatus.UPCOMING, WatchlistStatus.NEW);
+    }
+
+    private SeriesProgressReadRepository.SeriesProgressCandidate progressRow(
+            String id, long watched, Long remaining) {
+        var row = org.mockito.Mockito.mock(SeriesProgressReadRepository.SeriesProgressCandidate.class);
+        org.mockito.Mockito.lenient().when(row.getSeriesTmdbId()).thenReturn(id);
+        org.mockito.Mockito.lenient().when(row.getWatchedEpisodeCount()).thenReturn(watched);
+        org.mockito.Mockito.lenient().when(row.getRemainingEpisodeCount()).thenReturn(remaining);
+        return row;
     }
 
     @Test
@@ -596,6 +633,52 @@ class WatchlistEntryServiceImplTest {
     }
 
     @Test
+    void shouldResolveOnlyMissingMovieRuntimesBeforeSortingAndPaging() {
+        WatchlistEntry known = entry(content("680", ContentType.MOVIE, 90, List.of("Drama")), ContentType.MOVIE, 1);
+        WatchlistEntry resolved = entry(content("550", ContentType.MOVIE, null, List.of("Drama")), ContentType.MOVIE, 2);
+        WatchlistEntry unavailable = entry(content("105", ContentType.MOVIE, null, List.of("Drama")), ContentType.MOVIE, 3);
+        WatchlistEntry series = entry(content("1396", ContentType.SERIES, null, List.of("Drama"), null), ContentType.SERIES, 4);
+        List<WatchlistEntry> candidates = List.of(known, resolved, unavailable, series);
+        LocalDateTime addedAt = LocalDateTime.of(2025, 1, 1, 12, 0);
+        for (int index = 0; index < candidates.size(); index++) {
+            candidates.get(index).setCreatedAt(addedAt.plusMinutes(index));
+        }
+        stubViewCandidates(candidates);
+        stubViewDates(candidates, Map.of());
+        stubSeriesProgress(candidates);
+        ContentCardDTO resolvedCard = new ContentCardDTO(
+                resolved.getContent().getId(), ContentType.MOVIE, "550", null, null, null,
+                "Fight Club", null, null, null, null,
+                139, null, null, null, List.of("Drama"), null, null, ContentPreviewStatus.AVAILABLE);
+        ContentCardDTO knownCard = card(known.getContent(), "680", "Heat", ContentPreviewStatus.AVAILABLE, null);
+        when(contentCardAssembler.assemble(anyCollection(), any(ContentCardContext.class), anySet()))
+                .thenReturn(Map.of(ContentCoordinate.from(resolved.getContent()), resolvedCard,
+                        ContentCoordinate.from(known.getContent()), knownCard));
+
+        WatchlistViewResponseDTO datePage = watchlistEntryService.getWatchlistView(
+                userId, userId, null, "Drama", WatchlistStatus.ALL, WatchlistSort.DATE_ADDED, "ASC", 1, 1);
+        WatchlistViewResponseDTO longestPage = watchlistEntryService.getWatchlistView(
+                userId, userId, null, "Drama", WatchlistStatus.ALL, WatchlistSort.RUNTIME, "DESC", 1, 1);
+        WatchlistViewResponseDTO shortestPage = watchlistEntryService.getWatchlistView(
+                userId, userId, null, "Drama", WatchlistStatus.ALL, WatchlistSort.RUNTIME, "ASC", 1, 1);
+
+        assertThat(datePage.content()).extracting(row -> row.card().tmdbId()).containsExactly("680");
+        assertThat(longestPage.content()).extracting(row -> row.card().tmdbId()).containsExactly("550");
+        assertThat(shortestPage.content()).extracting(row -> row.card().tmdbId()).containsExactly("680");
+        assertThat(longestPage.totalPages()).isEqualTo(4);
+        assertThat(longestPage.aggregate()).isEqualTo(datePage.aggregate());
+        assertThat(shortestPage.aggregate().totalRuntimeMinutes()).isEqualTo(229L);
+        verify(contentCardAssembler, times(3)).assemble(
+                org.mockito.ArgumentMatchers.argThat((java.util.Collection<ContentCardSpec> specs) ->
+                        specs.stream().map(ContentCardSpec::coordinate).toList().equals(List.of(
+                                ContentCoordinate.from(resolved.getContent()), ContentCoordinate.from(unavailable.getContent())))),
+                any(ContentCardContext.class), eq(Set.of(ContentCardFieldSet.BASIC_METADATA)));
+        verify(contentCardAssembler, never()).assemble(
+                org.mockito.ArgumentMatchers.argThat((java.util.Collection<ContentCardSpec> specs) -> specs.size() > 2),
+                any(ContentCardContext.class), anySet());
+    }
+
+    @Test
     void shouldKeepUnknownSeriesTotalRuntimeOutOfSortAndAggregateWhenCanonicalAverageExists() {
         WatchlistEntry seriesEntry = entry(
                 content("1396", ContentType.SERIES, null, List.of("Drama"), null), ContentType.SERIES, 1);
@@ -661,6 +744,46 @@ class WatchlistEntryServiceImplTest {
                 WatchlistSort.DATE_ADDED, "DESC", 1, 10))
                 .isInstanceOf(ForbiddenException.class);
         verify(watchlistEntryRepository, never()).findByUserIdWithContentForView(userId);
+    }
+
+    @Test
+    void shouldUseResolvedGenresBeforeRankingAndPagingWithoutGuessingUnknownGenres() {
+        var persisted = entry(content("1", ContentType.MOVIE, 80, List.of("Drama")), ContentType.MOVIE, 1);
+        var resolved = entry(content("2", ContentType.MOVIE, 125, null), ContentType.MOVIE, 2);
+        var unavailable = entry(content("3", ContentType.MOVIE, 160, null), ContentType.MOVIE, 3);
+        var wrongType = entry(content("4", ContentType.SERIES, 180, null), ContentType.SERIES, 4);
+        var candidates = List.of(persisted, resolved, unavailable, wrongType);
+        stubViewCandidates(candidates);
+        stubViewDates(List.of(persisted), Map.of());
+        lenient().when(releaseDateSnapshotService.resolve(user, List.of(persisted, resolved)))
+                .thenReturn(new ContentReleaseDateSnapshotService.WatchlistDateResolution(Map.of()));
+        stubCards(candidates);
+        var resolvedKey = ContentCoordinate.from(resolved.getContent());
+        var unavailableKey = ContentCoordinate.from(unavailable.getContent());
+        when(contentCardAssembler.resolveGenres(List.of(resolvedKey, unavailableKey), user.getPreferredLanguage()))
+                .thenReturn(Map.of())
+                .thenReturn(Map.of(resolvedKey, List.of("Drama")));
+
+        var withoutMetadata = watchlistEntryService.getWatchlistView(
+                userId, userId, ContentType.MOVIE, "Drama", WatchlistStatus.NEW,
+                WatchlistSort.RUNTIME, "DESC", 1, 1);
+        assertThat(withoutMetadata.totalElements()).isEqualTo(1);
+
+        var firstPage = watchlistEntryService.getWatchlistView(
+                userId, userId, ContentType.MOVIE, "drama", WatchlistStatus.NEW,
+                WatchlistSort.RUNTIME, "DESC", 1, 1);
+        var secondPage = watchlistEntryService.getWatchlistView(
+                userId, userId, ContentType.MOVIE, "Drama", WatchlistStatus.NEW,
+                WatchlistSort.RUNTIME, "DESC", 2, 1);
+
+        assertThat(firstPage.totalElements()).isEqualTo(2);
+        assertThat(firstPage.aggregate().totalRuntimeMinutes()).isEqualTo(205);
+        assertThat(firstPage.content()).extracting(WatchlistCardDTO::id).containsExactly(resolved.getId());
+        assertThat(secondPage.content()).extracting(WatchlistCardDTO::id).containsExactly(persisted.getId());
+        assertThat(resolved.getContent().getGenres()).isNull();
+        verify(contentCardAssembler, times(3))
+                .resolveGenres(List.of(resolvedKey, unavailableKey), user.getPreferredLanguage());
+        verify(watchlistEntryRepository, never()).save(any(WatchlistEntry.class));
     }
 
     @Test

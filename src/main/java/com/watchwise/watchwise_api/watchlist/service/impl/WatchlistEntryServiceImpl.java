@@ -59,7 +59,6 @@ import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Comparator;
-import java.util.EnumSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -162,9 +161,14 @@ public class WatchlistEntryServiceImpl implements WatchlistEntryService {
         List<WatchlistEntry> allEntries = watchlistEntryRepository.findByUserIdWithContentForView(userId).stream()
                 .filter(entry -> entry != null && entry.getContent() != null)
                 .toList();
-        List<WatchlistEntry> candidates = allEntries.stream()
+        List<WatchlistEntry> candidatesByType = allEntries.stream()
                 .filter(entry -> type == null || entry.getType() == type)
-                .filter(entry -> matchesGenre(entry.getContent(), normalizedGenre))
+                .toList();
+        Map<ContentCoordinate, List<String>> filterGenres = normalizedGenre == null
+                ? Map.of()
+                : resolveFilterGenres(target, candidatesByType);
+        List<WatchlistEntry> candidates = normalizedGenre == null ? candidatesByType : candidatesByType.stream()
+                .filter(entry -> matchesGenre(entry.getContent(), normalizedGenre, filterGenres))
                 .toList();
 
         if (requiresMaterializedSort(effectiveSort)
@@ -214,7 +218,7 @@ public class WatchlistEntryServiceImpl implements WatchlistEntryService {
                 aggregate,
                 cards.isEmpty() || cards.get(0).card() == null ? null : cards.get(0).card().backdropPath(),
                 includeGenreOptions
-                        ? genreOptions(target, allEntries, pageCards, sortCards)
+                        ? genreOptions(target, allEntries, pageCards, sortCards, filterGenres)
                         : availableGenres(allEntries));
     }
 
@@ -222,12 +226,14 @@ public class WatchlistEntryServiceImpl implements WatchlistEntryService {
             User target,
             List<WatchlistEntry> entries,
             Map<ContentCoordinate, ContentCardDTO> pageCards,
-            Map<ContentCoordinate, ContentCardDTO> sortCards) {
+            Map<ContentCoordinate, ContentCardDTO> sortCards,
+            Map<ContentCoordinate, List<String>> filterGenres) {
         List<ContentCoordinate> missingGenres = entries.stream()
                 .map(WatchlistEntry::getContent)
                 .filter(content -> content.getGenres() == null)
                 .map(ContentCoordinate::from)
-                .filter(coordinate -> !pageCards.containsKey(coordinate) && !sortCards.containsKey(coordinate))
+                .filter(coordinate -> !filterGenres.containsKey(coordinate)
+                        && !pageCards.containsKey(coordinate) && !sortCards.containsKey(coordinate))
                 .distinct()
                 .toList();
         Map<ContentCoordinate, List<String>> fallback = missingGenres.isEmpty()
@@ -248,7 +254,10 @@ public class WatchlistEntryServiceImpl implements WatchlistEntryService {
                 if (card == null) {
                     card = sortCards.get(coordinate);
                 }
-                names = card == null ? fallback.get(coordinate) : card.genres();
+                names = filterGenres.get(coordinate);
+                if (names == null) {
+                    names = card == null ? fallback.get(coordinate) : card.genres();
+                }
             }
             if (names != null) {
                 names.stream().filter(Objects::nonNull).forEach(genres::add);
@@ -302,10 +311,30 @@ public class WatchlistEntryServiceImpl implements WatchlistEntryService {
                 pageSize == null ? VIEW_DEFAULT_PAGE_SIZE : pageSize);
     }
 
-    private boolean matchesGenre(Content content, String genre) {
-        return genre == null || content.getGenres() != null && content.getGenres().stream()
-                .filter(Objects::nonNull)
-                .anyMatch(value -> value.equalsIgnoreCase(genre));
+    private Map<ContentCoordinate, List<String>> resolveFilterGenres(User target, List<WatchlistEntry> candidates) {
+        List<ContentCoordinate> missingGenres = candidates.stream()
+                .map(WatchlistEntry::getContent)
+                .filter(content -> content.getGenres() == null)
+                .map(ContentCoordinate::from)
+                .distinct()
+                .toList();
+        if (missingGenres.isEmpty()) {
+            return Map.of();
+        }
+        Map<ContentCoordinate, List<String>> resolved =
+                contentCardAssembler.resolveGenres(missingGenres, target.getPreferredLanguage());
+        Map<ContentCoordinate, List<String>> filterGenres = new LinkedHashMap<>();
+        // Retain unsuccessful lookups locally to keep the options and the filter consistent in this response.
+        missingGenres.forEach(coordinate -> filterGenres.put(coordinate, resolved.getOrDefault(coordinate, List.of())));
+        return filterGenres;
+    }
+
+    private boolean matchesGenre(Content content, String genre, Map<ContentCoordinate, List<String>> filterGenres) {
+        List<String> genres = content.getGenres();
+        if (genres == null) {
+            genres = filterGenres.getOrDefault(ContentCoordinate.from(content), List.of());
+        }
+        return genres.stream().anyMatch(genre::equalsIgnoreCase);
     }
 
     private Map<UUID, LocalDate> safeReleaseDates(User target, List<WatchlistEntry> candidates) {
@@ -327,6 +356,8 @@ public class WatchlistEntryServiceImpl implements WatchlistEntryService {
             return Set.of();
         }
         return seriesProgressReadRepository.findProgressByUserIdAndSeriesTmdbIds(ownerId, seriesIds).stream()
+                .filter(row -> row.getWatchedEpisodeCount() != null && row.getWatchedEpisodeCount() > 0)
+                .filter(row -> row.getRemainingEpisodeCount() == null || row.getRemainingEpisodeCount() > 0)
                 .map(SeriesProgressReadRepository.SeriesProgressCandidate::getSeriesTmdbId)
                 .filter(Objects::nonNull)
                 .collect(Collectors.toUnmodifiableSet());
@@ -359,28 +390,22 @@ public class WatchlistEntryServiceImpl implements WatchlistEntryService {
 
     private Map<ContentCoordinate, ContentCardDTO> materializedSortCards(
             User target, UUID ownerId, List<ViewCandidate> candidates, WatchlistSort sort) {
-        if (candidates.isEmpty()) {
-            return Map.of();
-        }
-        EnumSet<ContentCardFieldSet> fields = EnumSet.noneOf(ContentCardFieldSet.class);
-        if (sort == WatchlistSort.TITLE || sort == WatchlistSort.RATING || hasMissingRuntime(candidates)) {
-            fields.add(ContentCardFieldSet.BASIC_METADATA);
-        }
         if (sort == WatchlistSort.RATING) {
-            fields.add(ContentCardFieldSet.STATS);
-            fields.add(ContentCardFieldSet.TMDB_VOTE_AVERAGE);
+            return assembleCards(target, ownerId, null, candidates, Set.of(
+                    ContentCardFieldSet.BASIC_METADATA, ContentCardFieldSet.STATS,
+                    ContentCardFieldSet.TMDB_VOTE_AVERAGE));
         }
-        if (fields.isEmpty()) {
-            return Map.of();
+        if (sort == WatchlistSort.TITLE) {
+            return assembleCards(target, ownerId, null, candidates, Set.of(ContentCardFieldSet.BASIC_METADATA));
         }
-        return assembleCards(target, ownerId, null, candidates, fields);
-    }
 
-    private boolean hasMissingRuntime(List<ViewCandidate> candidates) {
-        return candidates.stream()
-                .map(ViewCandidate::entry)
-                .map(WatchlistEntry::getContent)
-                .anyMatch(content -> runtimeMinutes(content) == null);
+        // Ordering and totals can fall back to metadata for a movie runtime.
+        // A series' average episode duration cannot substitute for its total duration.
+        List<ViewCandidate> moviesWithoutRuntime = candidates.stream()
+                .filter(candidate -> candidate.entry().getContent().getType() == ContentType.MOVIE
+                        && candidate.entry().getContent().getRuntimeMinutes() == null)
+                .toList();
+        return assembleCards(target, ownerId, null, moviesWithoutRuntime, Set.of(ContentCardFieldSet.BASIC_METADATA));
     }
 
     private List<ViewCandidate> sortCandidates(
