@@ -45,6 +45,7 @@ import com.watchwise.watchwise_api.like.repository.LikeRepository;
 import com.watchwise.watchwise_api.dropped.entity.DroppedEntry;
 import com.watchwise.watchwise_api.dropped.repository.DroppedEntryRepository;
 import com.watchwise.watchwise_api.diaryentry.dto.ContentReviewResponseDTO;
+import com.watchwise.watchwise_api.diaryentry.dto.DiaryReviewFilter;
 import com.watchwise.watchwise_api.diaryentry.dto.ContentReviewSource;
 import com.watchwise.watchwise_api.diaryentry.dto.DiaryEntryBulkCreationDTO;
 import com.watchwise.watchwise_api.diaryentry.dto.DiaryDaySummaryDTO;
@@ -913,13 +914,30 @@ public class DiaryEntryServiceImpl implements DiaryEntryService {
     @Override
     public Page<ContentReviewResponseDTO> getUserReviews(
             UUID viewerId, UUID userId, Integer pageNumber, Integer pageSize) {
+        return getUserReviews(viewerId, userId, pageNumber, pageSize, null);
+    }
+
+    @Override
+    public Page<ContentReviewResponseDTO> getUserReviews(
+            UUID viewerId, UUID userId, Integer pageNumber, Integer pageSize, DiaryReviewFilter filter) {
         User target = userRepository.findById(userId)
                 .orElseThrow(() -> new NotFoundException("User not found"));
         assertCanViewDiary(viewerId, userId, target);
 
         PageRequest pageRequest = pageRequestFactory.build(pageNumber, pageSize);
-        Page<DiaryEntryRepository.ContentReviewKey> reviewKeys = diaryEntryRepository.findUserReviewKeys(
-                userId, pageRequest);
+        if (filter == null || filter.isEmpty()) {
+            return mapReviewKeys(viewerId, pageRequest,
+                    diaryEntryRepository.findUserReviewKeys(userId, pageRequest), true);
+        }
+        validateScoreRange(null, filter.scoreFrom(), filter.scoreTo());
+        if (filter.dateFrom() != null && filter.dateTo() != null && filter.dateFrom().isAfter(filter.dateTo())) {
+            throw new BadRequestException("dateFrom cannot be greater than dateTo");
+        }
+        DiaryEntrySort sort = filter.sortBy() == null ? DiaryEntrySort.NEWEST : filter.sortBy();
+        String type = filter.type() == null ? null : filter.type().name();
+        Page<DiaryEntryRepository.ContentReviewKey> reviewKeys = diaryEntryRepository.findFilteredUserReviewKeys(
+                userId, type, filter.dateFrom(), filter.dateTo(), filter.scoreFrom(), filter.scoreTo(),
+                filter.theaterOnly(), sort.name(), pageRequest);
         return mapReviewKeys(viewerId, pageRequest, reviewKeys, true);
     }
 

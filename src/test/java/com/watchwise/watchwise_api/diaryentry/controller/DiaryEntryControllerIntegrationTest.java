@@ -879,6 +879,97 @@ class DiaryEntryControllerIntegrationTest {
                 .andExpect(status().isUnauthorized());
     }
 
+    @Test
+    void shouldSelectFirstPageAfterColdSnapshotMovesRecentlyWatchedSeriesToCompleted() throws Exception {
+        RegisteredUser user = registerUser("progresscoldpageorder");
+        User entity = userRepository.findById(user.id()).orElseThrow();
+        DiaryEntry older = persistEntry(entity, persistEpisodeWithRuntime("progress-still-open", 1, 1, 20));
+        older.setWatchedDate(LocalDate.now().minusDays(1));
+        diaryEntryRepository.saveAndFlush(older);
+        persistEntry(entity, persistEpisodeWithRuntime("progress-completed", 1, 1, 20));
+        persistFreshSnapshot("progress-still-open", 3, 60, 1, 20);
+        when(tmdbClient.getTvFullDetails("progress-completed", TmdbClient.LANGUAGE_INDEPENDENT_LOOKUP_LANGUAGE))
+                .thenReturn(foundTv("progress-completed", 1, 1));
+        when(tmdbClient.getSeasonFullDetails("progress-completed", 1, TmdbClient.LANGUAGE_INDEPENDENT_LOOKUP_LANGUAGE))
+                .thenReturn(foundSeason(1, new TmdbEpisodeSummary(1, null, null,
+                        LocalDate.now().minusDays(1).toString(), 20, null, null)));
+
+        mockMvc.perform(getSeriesInProgressRequest(user, user.id()).param("size", "1"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.content[0].seriesTmdbId").value("progress-still-open"))
+                .andExpect(jsonPath("$.totalElements").value(2))
+                .andExpect(jsonPath("$.aggregate.totalReleasedEpisodeCount").value(4))
+                .andExpect(jsonPath("$.aggregate.watchedEpisodeCount").value(2));
+        assertThat(seriesProgressMetadataRepository.findById("progress-completed"))
+                .hasValueSatisfying(snapshot -> assertThat(snapshot.getRegularReleasedEpisodeCount()).isEqualTo(1));
+        mockMvc.perform(getSeriesInProgressRequest(user, user.id()).param("size", "1").param("page", "2"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.content[0].seriesTmdbId").value("progress-completed"))
+                .andExpect(jsonPath("$.totalElements").value(2))
+                .andExpect(jsonPath("$.aggregate.totalReleasedEpisodeCount").value(4));
+    }
+
+    @Test
+    void shouldKeepHomeNextEpisodeOrderAndUpdateProgressAfterAnotherWatch() throws Exception {
+        RegisteredUser user = registerUser("homeprogresscandidates");
+        User entity = userRepository.findById(user.id()).orElseThrow();
+        var home = get("/users/" + user.id() + "/summary/home").cookie(user.accessToken());
+        mockMvc.perform(home).andExpect(status().isOk())
+                .andExpect(jsonPath("$.nextEpisodes.length()").value(0));
+
+        when(tmdbClient.getCardMetadata(any(), any())).thenReturn(new TmdbLookupResult.NotFound<>());
+        LocalDate available = LocalDate.now().minusDays(2);
+        for (String series : List.of("home-progress-older", "home-progress-recent")) {
+            when(tmdbClient.getTvFullDetails(eq(series), any())).thenReturn(foundTv(series, 1, 3));
+            when(tmdbClient.getSeasonFullDetails(eq(series), eq(1), any()))
+                    .thenReturn(foundSeason(1, IntStream.rangeClosed(1, 3)
+                            .mapToObj(n -> new TmdbEpisodeSummary(n, null, "Episode " + n,
+                                    available.toString(), 20, null, null))
+                            .toArray(TmdbEpisodeSummary[]::new)));
+            persistFreshSnapshot(series, 3, 60, 1, 20);
+        }
+        DiaryEntry older = persistEntry(entity, persistEpisodeWithRuntime("home-progress-older", 1, 1, 20));
+        older.setWatchedDate(LocalDate.now().minusDays(1));
+        diaryEntryRepository.saveAndFlush(older);
+        persistEntry(entity, persistEpisodeWithRuntime("home-progress-recent", 1, 1, 20));
+
+        mockMvc.perform(home).andExpect(status().isOk())
+                .andExpect(jsonPath("$.nextEpisodes.length()").value(2))
+                .andExpect(jsonPath("$.nextEpisodes[0].seriesTmdbId").value("home-progress-recent"))
+                .andExpect(jsonPath("$.nextEpisodes[0].maxEpisodeNumber").value(2))
+                .andExpect(jsonPath("$.nextEpisodes[0].watchedPercentage").value(100.0 / 3))
+                .andExpect(jsonPath("$.nextEpisodes[1].seriesTmdbId").value("home-progress-older"));
+
+        persistEntry(entity, persistEpisodeWithRuntime("home-progress-older", 1, 2, 20));
+        mockMvc.perform(home).andExpect(status().isOk())
+                .andExpect(jsonPath("$.nextEpisodes.length()").value(2))
+                .andExpect(jsonPath("$.nextEpisodes[0].seriesTmdbId").value("home-progress-older"))
+                .andExpect(jsonPath("$.nextEpisodes[0].maxEpisodeNumber").value(3))
+                .andExpect(jsonPath("$.nextEpisodes[0].watchedEpisodeCount").value(2))
+                .andExpect(jsonPath("$.nextEpisodes[0].watchedPercentage").value(200.0 / 3))
+                .andExpect(jsonPath("$.nextEpisodes[1].seriesTmdbId").value("home-progress-recent"));
+    }
+
+
+    @Test
+    void shouldHideProgressAndHomeSummaryAcrossABlock() throws Exception {
+        RegisteredUser owner = registerUser("progressblockowner");
+        RegisteredUser visitor = registerUser("progressblockvisitor");
+
+        mockMvc.perform(getSeriesInProgressRequest(visitor, owner.id()))
+                .andExpect(status().isOk());
+        mockMvc.perform(post("/users/me/blocked/" + visitor.id())
+                        .cookie(owner.accessToken(), owner.csrfToken())
+                        .header("X-XSRF-TOKEN", owner.csrfToken().getValue()))
+                .andExpect(status().isNoContent());
+
+        mockMvc.perform(getSeriesInProgressRequest(visitor, owner.id()))
+                .andExpect(status().isNotFound());
+        mockMvc.perform(get("/users/" + owner.id() + "/summary/home").cookie(visitor.accessToken()))
+                .andExpect(status().isNotFound());
+    }
+
+
     // ---------- GET /users/{userId}/series-in-progress ----------
 
     @Test
@@ -1213,6 +1304,90 @@ class DiaryEntryControllerIntegrationTest {
                 .containsExactlyElementsOf(List.of(expected));
     }
 
+    @Test
+    void shouldFilterUserReviewsBeforeGlobalSortAndPagination() throws Exception {
+        RegisteredUser owner = registerUser("globalreviewowner");
+        User entity = userRepository.findById(owner.id()).orElseThrow();
+        Content film = persistContent("550", ContentType.MOVIE);
+        Content episode = persistEpisode("1399", 1, 1, null, null);
+        Content special = persistEpisode("1399", 0, 1, null, null);
+        Content series = persistContent("1399", ContentType.SERIES);
+        for (int pass = 1; pass <= 6; pass++) {
+            DiaryEntry entry = persistEntry(entity, film, 9, pass, "Newer film " + pass);
+            entry.setWatchedDate(LocalDate.of(2025, 12, pass));
+            diaryEntryRepository.save(entry);
+        }
+        var episodes = new java.util.ArrayList<DiaryEntry>();
+        for (int pass = 1; pass <= 5; pass++) {
+            DiaryEntry entry = persistEntry(entity, pass == 5 ? special : episode,
+                    pass == 5 ? null : 8, pass, "Episode " + pass);
+            entry.setWatchedDate(LocalDate.of(2025, 11, 1));
+            entry.setWatchedInTheater(pass == 1);
+            episodes.add(diaryEntryRepository.save(entry));
+        }
+        persistEntry(entity, episode, 10, 6, "   ");
+        persistEntry(entity, episode, 10, 7, null);
+        Instant now = Instant.parse("2025-11-02T11:20:00Z");
+        ContentReview written = contentReviewRepository.saveAndFlush(ContentReview.builder()
+                .userId(owner.id()).contentId(series.getId()).contentType(ContentType.SERIES)
+                .publicationKind(ReviewPublicationKind.WRITTEN_REVIEW)
+                .contextKind(ReviewContextKind.MANUAL).watchNumber(1).comment("Written review")
+                .scoreAtPublication(7).createdAt(now).updatedAt(now).build());
+
+        String route = "/users/" + owner.id() + "/reviews";
+        mockMvc.perform(get(route).param("size", "2").cookie(owner.accessToken()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.content[0].content.type").value("MOVIE"))
+                .andExpect(jsonPath("$.totalElements").value(12));
+
+        List<String> expected = episodes.stream()
+                .sorted(java.util.Comparator.comparing((DiaryEntry e) -> e.getScore() == null)
+                        .thenComparing(e -> e.getId().toString()))
+                .map(e -> e.getId().toString()).toList();
+        for (int page = 1; page <= 3; page++) {
+            var response = mockMvc.perform(get(route).cookie(owner.accessToken())
+                            .param("type", "EPISODE").param("sortBy", "RATING_DESC")
+                            .param("page", Integer.toString(page)).param("size", "2"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.totalElements").value(5))
+                    .andExpect(jsonPath("$.totalPages").value(3))
+                    .andExpect(jsonPath("$.page").value(page))
+                    .andReturn();
+            List<String> ids = JsonPath.read(response.getResponse().getContentAsString(), "$.content[*].id");
+            assertThat(ids).containsExactlyElementsOf(expected.subList((page - 1) * 2, Math.min(page * 2, 5)));
+        }
+        mockMvc.perform(get(route).cookie(owner.accessToken())
+                        .param("type", "EPISODE").param("scoreFrom", "8")
+                        .param("dateFrom", "2025-11-01").param("dateTo", "2025-11-01")
+                        .param("theaterOnly", "true").param("sortBy", "OLDEST"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalElements").value(1))
+                .andExpect(jsonPath("$.content[0].id").value(episodes.getFirst().getId().toString()));
+        mockMvc.perform(get(route).cookie(owner.accessToken()).param("type", "SERIES").param("scoreTo", "7"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalElements").value(1))
+                .andExpect(jsonPath("$.content[0].source").value("CONTENT_REVIEW"))
+                .andExpect(jsonPath("$.content[0].id").value(written.getId().toString()));
+        mockMvc.perform(get(route).cookie(owner.accessToken()).param("type", "SEASON"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalElements").value(0));
+    }
+
+    @Test
+    void shouldKeepReviewVisibilityAndRejectInvalidFilterRanges() throws Exception {
+        RegisteredUser owner = registerUser("privateglobalreviews", false);
+        RegisteredUser viewer = registerUser("globalreviewsvisitor");
+        String route = "/users/" + owner.id() + "/reviews";
+        mockMvc.perform(get(route).cookie(viewer.accessToken()).param("type", "EPISODE"))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(get(route).cookie(owner.accessToken()).param("type", "EPISODE"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalElements").value(0));
+        mockMvc.perform(get(route).cookie(owner.accessToken()).param("scoreFrom", "9").param("scoreTo", "2"))
+                .andExpect(status().isBadRequest());
+        mockMvc.perform(get(route).cookie(owner.accessToken()).param("dateFrom", "2025-11-02").param("dateTo", "2025-11-01"))
+                .andExpect(status().isBadRequest());
+    }
     // ---------- GET /contents/{contentId}/reviews ----------
 
     @Test

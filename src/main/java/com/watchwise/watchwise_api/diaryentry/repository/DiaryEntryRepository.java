@@ -137,11 +137,11 @@ public interface DiaryEntryRepository extends JpaRepository<DiaryEntry, UUID>, D
         String getSource();
     }
 
-    @Query(value = """
-            SELECT review_id, source
+    String USER_REVIEW_KEYS = """
             FROM (
                 SELECT d.id AS review_id, 'DIARY' AS source,
-                       COALESCE(d.watched_date::timestamp, d.created_at AT TIME ZONE 'UTC') AS activity_at
+                       COALESCE(d.watched_date::timestamp, d.created_at AT TIME ZONE 'UTC') AS activity_at,
+                       c.type AS content_type, d.score AS score, d.watched_in_theater AS in_theater
                 FROM diary_entries d
                 JOIN contents c ON c.id = d.content_id
                 WHERE d.user_id = :userId
@@ -151,34 +151,46 @@ public interface DiaryEntryRepository extends JpaRepository<DiaryEntry, UUID>, D
                 SELECT r.id AS review_id, 'CONTENT_REVIEW' AS source,
                        COALESCE(r.source_published_at AT TIME ZONE 'UTC',
                                 r.source_published_on::timestamp,
-                                r.created_at AT TIME ZONE 'UTC') AS activity_at
+                                r.created_at AT TIME ZONE 'UTC') AS activity_at,
+                       r.content_type, r.score_at_publication, false
                 FROM content_reviews r
                 WHERE r.user_id = :userId
                   AND r.content_type IN ('SERIES', 'SEASON')
                   AND r.publication_kind = 'WRITTEN_REVIEW'
                   AND r.comment IS NOT NULL AND btrim(r.comment) <> ''
             ) reviews
-            ORDER BY activity_at DESC, review_id DESC
-            """, countQuery = """
-            SELECT COUNT(*)
-            FROM (
-                SELECT d.id
-                FROM diary_entries d
-                JOIN contents c ON c.id = d.content_id
-                WHERE d.user_id = :userId
-                  AND c.type IN ('MOVIE', 'EPISODE')
-                  AND d.comment IS NOT NULL AND btrim(d.comment) <> ''
-                UNION ALL
-                SELECT r.id
-                FROM content_reviews r
-                WHERE r.user_id = :userId
-                  AND r.content_type IN ('SERIES', 'SEASON')
-                  AND r.publication_kind = 'WRITTEN_REVIEW'
-                  AND r.comment IS NOT NULL AND btrim(r.comment) <> ''
-            ) reviews
-            """, nativeQuery = true)
+            """;
+
+    String USER_REVIEW_FILTERS = """
+            WHERE (CAST(:type AS text) IS NULL OR content_type = :type)
+              AND (CAST(:dateFrom AS date) IS NULL OR activity_at::date >= :dateFrom)
+              AND (CAST(:dateTo AS date) IS NULL OR activity_at::date <= :dateTo)
+              AND (CAST(:scoreFrom AS integer) IS NULL OR score >= :scoreFrom)
+              AND (CAST(:scoreTo AS integer) IS NULL OR score <= :scoreTo)
+              AND (NOT :theaterOnly OR in_theater)
+            """;
+
+    @Query(value = "SELECT review_id, source " + USER_REVIEW_KEYS + " ORDER BY activity_at DESC, review_id DESC",
+            countQuery = "SELECT COUNT(*) " + USER_REVIEW_KEYS, nativeQuery = true)
     Page<ContentReviewKey> findUserReviewKeys(@Param("userId") UUID userId, Pageable pageable);
 
+    @Query(value = "SELECT review_id, source " + USER_REVIEW_KEYS + USER_REVIEW_FILTERS + """
+            ORDER BY CASE WHEN :sortBy = 'RATING_DESC' THEN score END DESC NULLS LAST,
+                     CASE WHEN :sortBy = 'RATING_ASC' THEN score END ASC NULLS LAST,
+                     CASE WHEN :sortBy = 'OLDEST' THEN activity_at::date END ASC,
+                     CASE WHEN :sortBy <> 'OLDEST' THEN activity_at::date END DESC,
+                     review_id ASC, source ASC
+            """, countQuery = "SELECT COUNT(*) " + USER_REVIEW_KEYS + USER_REVIEW_FILTERS, nativeQuery = true)
+    Page<ContentReviewKey> findFilteredUserReviewKeys(
+            @Param("userId") UUID userId,
+            @Param("type") String type,
+            @Param("dateFrom") LocalDate dateFrom,
+            @Param("dateTo") LocalDate dateTo,
+            @Param("scoreFrom") Integer scoreFrom,
+            @Param("scoreTo") Integer scoreTo,
+            @Param("theaterOnly") boolean theaterOnly,
+            @Param("sortBy") String sortBy,
+            Pageable pageable);
     default Page<ContentReviewKey> findContentReviewKeys(
             UUID contentId, UUID viewerId, Pageable pageable) {
         return findContentReviewKeys(contentId, viewerId, ContentReviewSort.RECENT.name(), pageable);
