@@ -265,7 +265,7 @@ class UserListControllerTest {
         UserListResponseDTO dto = buildResponseDto();
         when(userListService.createUserList(currentUserId, creationDTO)).thenReturn(dto);
 
-        ResponseEntity<UserListResponseDTO> result = userListController.createUserList(creationDTO);
+        ResponseEntity<UserListResponseDTO> result = userListController.createUserList(creationDTO, null);
 
         assertThat(result.getStatusCode()).isEqualTo(HttpStatus.CREATED);
         assertThat(result.getBody()).isEqualTo(dto);
@@ -277,7 +277,7 @@ class UserListControllerTest {
         UserListCreationDTO creationDTO = new UserListCreationDTO("My list", null, null);
         when(userListService.createUserList(currentUserId, creationDTO)).thenReturn(buildResponseDto());
 
-        userListController.createUserList(creationDTO);
+        userListController.createUserList(creationDTO, null);
 
         verify(userListService).createUserList(currentUserId, creationDTO);
     }
@@ -290,7 +290,7 @@ class UserListControllerTest {
         UserListDetailedResponseDTO dto = buildDetailedResponseDto();
         when(userListService.createUserListWithItems(currentUserId, creationDTO)).thenReturn(dto);
 
-        ResponseEntity<UserListDetailedResponseDTO> result = userListController.createUserListWithItems(creationDTO);
+        ResponseEntity<UserListDetailedResponseDTO> result = userListController.createUserListWithItems(creationDTO, null);
 
         assertThat(result.getStatusCode()).isEqualTo(HttpStatus.CREATED);
         assertThat(result.getBody()).isEqualTo(dto);
@@ -303,7 +303,7 @@ class UserListControllerTest {
                 "My list", null, null, List.of(buildContentRef()));
         when(userListService.createUserListWithItems(currentUserId, creationDTO)).thenReturn(buildDetailedResponseDto());
 
-        userListController.createUserListWithItems(creationDTO);
+        userListController.createUserListWithItems(creationDTO, null);
 
         verify(userListService).createUserListWithItems(currentUserId, creationDTO);
     }
