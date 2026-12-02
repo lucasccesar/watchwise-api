@@ -21,6 +21,7 @@ public class JwtService {
     private static final String TYPE_CLAIM = "type";
     private static final String AUTH_VERSION_CLAIM = "authVersion";
     private static final String REMEMBER_ME_CLAIM = "rememberMe";
+    private static final String SESSION_ID_CLAIM = "sessionId";
 
     private final SecretKey key;
     private final long accessTokenExpirationMinutes;
@@ -53,6 +54,10 @@ public class JwtService {
     }
 
     public String generateToken(UUID userId, long authVersion, TokenType type, boolean rememberMe) {
+        return generateToken(userId, authVersion, type, rememberMe, null);
+    }
+
+    public String generateToken(UUID userId, long authVersion, TokenType type, boolean rememberMe, UUID sessionId) {
         if (authVersion < 0) {
             throw new IllegalArgumentException("Authentication version cannot be negative");
         }
@@ -70,6 +75,7 @@ public class JwtService {
                 .claim(TYPE_CLAIM, type.name())
                 .claim(AUTH_VERSION_CLAIM, authVersion)
                 .claim(REMEMBER_ME_CLAIM, type == TokenType.REFRESH && rememberMe)
+                .claim(SESSION_ID_CLAIM, sessionId == null ? null : sessionId.toString())
                 .issuedAt(Date.from(now))
                 .expiration(Date.from(expiration))
                 .signWith(key)
@@ -78,6 +84,11 @@ public class JwtService {
 
     public UUID extractUserId(String token) {
         return UUID.fromString(parseClaims(token).getSubject());
+    }
+
+    public UUID extractSessionId(String token) {
+        String value = parseClaims(token).get(SESSION_ID_CLAIM, String.class);
+        return value == null ? null : UUID.fromString(value);
     }
 
     public UUID extractJti(String token) {

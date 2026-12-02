@@ -5,6 +5,8 @@ import com.watchwise.watchwise_api.auth.repository.RefreshTokenRepository;
 import com.watchwise.watchwise_api.common.exception.UnauthorizedException;
 import com.watchwise.watchwise_api.common.security.CookieUtil;
 import com.watchwise.watchwise_api.common.security.GoogleTokenVerifier;
+import com.watchwise.watchwise_api.common.security.JwtService;
+import com.watchwise.watchwise_api.common.transaction.PostgresAdvisoryLock;
 import com.watchwise.watchwise_api.common.security.RequestThrottler;
 import com.watchwise.watchwise_api.common.security.RequestThrottlerTestSupport;
 import com.watchwise.watchwise_api.user.entity.User;
@@ -42,6 +44,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.IntStream;
 import javax.sql.DataSource;
 
@@ -67,7 +70,13 @@ class AuthControllerIntegrationTest {
 
     @DynamicPropertySource
     static void configureProperties(DynamicPropertyRegistry registry) {
-        registry.add("spring.datasource.url", postgres::getJdbcUrl);
+        registry.add("spring.datasource.url", () -> {
+            int port = postgres.getMappedPort(5432);
+            if (port == 15432 || port == 15433) {
+                throw new IllegalStateException("Protected PostgreSQL port");
+            }
+            return postgres.getJdbcUrl();
+        });
         registry.add("spring.datasource.username", postgres::getUsername);
         registry.add("spring.datasource.password", postgres::getPassword);
         registry.add("spring.docker.compose.enabled", () -> "false");
@@ -94,6 +103,12 @@ class AuthControllerIntegrationTest {
     @MockitoBean
     private GoogleTokenVerifier googleTokenVerifier;
 
+    @Autowired
+    private JwtService jwtService;
+
+    @MockitoSpyBean
+    private PostgresAdvisoryLock sessionLock;
+
     @MockitoSpyBean
     private UserServiceImpl userService;
 
@@ -116,6 +131,41 @@ class AuthControllerIntegrationTest {
         RequestThrottlerTestSupport.reset(requestThrottler);
         emailConfirmationSender.clear();
         registrationProofCookies.clear();
+    }
+
+    @Test
+    void failedInitialDeliveryCompensatesOnlyItsOwnAttemptAndAllowsRetry() throws Exception {
+        String email = "delivery-retry@example.invalid";
+        registerAndRememberProof("firstproof", email);
+        emailConfirmationSender.failNextBeforeAccept();
+
+        mockMvc.perform(registerRequest("failedproof", email))
+                .andExpect(status().isBadGateway());
+        assertThat(pendingRegistrationRepository.count()).isEqualTo(1);
+
+        mockMvc.perform(registerRequest("retriedproof", email))
+                .andExpect(status().isAccepted());
+        assertThat(pendingRegistrationRepository.count()).isEqualTo(2);
+    }
+
+    @Test
+    void resendWithLostAcknowledgmentKeepsCodeUsableWithExistingBrowserProof() throws Exception {
+        String email = "resend-uncertain@example.invalid";
+        MvcResult registration = registerAndRememberProof("resenduncertain", email);
+        Cookie proof = registration.getResponse().getCookie(CookieUtil.REGISTRATION_PROOF_COOKIE);
+        String oldCode = emailConfirmationSender.tokenFor(email);
+        emailConfirmationSender.loseNextAcknowledgment();
+
+        mockMvc.perform(resendEmailConfirmationRequest(email).cookie(proof))
+                .andExpect(status().isBadGateway());
+        assertThat(pendingRegistrationRepository.count()).isEqualTo(1);
+        String code = emailConfirmationSender.tokenFor(email);
+        assertThat(code).isNotEqualTo(oldCode);
+        mockMvc.perform(post("/auth/confirm-email").cookie(proof)
+                        .contentType(org.springframework.http.MediaType.APPLICATION_JSON)
+                        .content("{\"token\":\"" + code + "\"}"))
+                .andExpect(status().isNoContent());
+        assertThat(pendingRegistrationRepository.count()).isZero();
     }
 
     @Test
@@ -883,9 +933,148 @@ class AuthControllerIntegrationTest {
     }
 
     @Test
+    void browserLogoutRevokesOnlyItsOwnSession() throws Exception {
+        MvcResult first = registerConfirmAndLogin("scopedlogout", "scopedlogout@example.test");
+        MvcResult sibling = mockMvc.perform(loginRequest("scopedlogout")).andExpect(status().isOk()).andReturn();
+        Cookie refresh = first.getResponse().getCookie(CookieUtil.REFRESH_TOKEN_COOKIE);
+        Cookie access = first.getResponse().getCookie(CookieUtil.ACCESS_TOKEN_COOKIE);
+        var before = activeSessionCount();
+
+        MvcResult response = mockMvc.perform(post("/auth/logout").cookie(access)).andReturn();
+        if (response.getResponse().getStatus() == 307) {
+            assertThat(response.getResponse().getHeader("Location")).isEqualTo("/auth/refresh/logout");
+            assertThat("/api/v1/auth/refresh/logout").startsWith(refresh.getPath() + "/");
+            mockMvc.perform(post("/auth/refresh/logout").cookie(access, refresh))
+                    .andExpect(status().isNoContent())
+                    .andExpect(cookie().maxAge(CookieUtil.REFRESH_TOKEN_COOKIE, 0));
+        } else {
+            assertThat(response.getResponse().getStatus()).isEqualTo(204);
+        }
+        assertThat(activeSessionCount()).as("confirmed logout must revoke its own persisted renewal").isEqualTo(before - 1);
+        mockMvc.perform(post("/auth/refresh").cookie(refresh)).andExpect(status().isUnauthorized());
+        mockMvc.perform(get("/users/me/session").cookie(access)).andExpect(status().isUnauthorized());
+        mockMvc.perform(post("/auth/refresh").cookie(sibling.getResponse().getCookie(CookieUtil.REFRESH_TOKEN_COOKIE)))
+                .andExpect(status().isNoContent());
+    }
+
+    @Test
+    void googleLogoutCanBeRetriedWhenConfirmationWasLost() throws Exception {
+        registerConfirmAndLogin("googleclose", "googleclose@example.test");
+        when(googleTokenVerifier.verify("local-test-credential")).thenReturn("googleclose@example.test");
+        MvcResult login = mockMvc.perform(post("/auth/oauth/google")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"token\":\"local-test-credential\"}"))
+                .andExpect(status().isOk()).andReturn();
+        Cookie refresh = login.getResponse().getCookie(CookieUtil.REFRESH_TOKEN_COOKIE);
+        int before = activeSessionCount();
+
+        // Simulate losing the response after the database committed by retaining the original browser cookie.
+        mockMvc.perform(post("/auth/refresh/logout").cookie(refresh)).andExpect(status().isNoContent());
+        assertThat(activeSessionCount()).isEqualTo(before - 1);
+        mockMvc.perform(post("/auth/refresh/logout").cookie(refresh)).andExpect(status().isNoContent());
+        assertThat(activeSessionCount()).isEqualTo(before - 1);
+        mockMvc.perform(post("/auth/refresh").cookie(refresh)).andExpect(status().isUnauthorized());
+        assertThat(activeSessionCount()).isEqualTo(before - 1);
+    }
+
+    @Test
+    void logoutFailureBeforeCommitLeavesTheRefreshCookieAndSessionIntact() throws Exception {
+        MvcResult login = registerConfirmAndLogin("logoutfailure", "logoutfailure@example.test");
+        Cookie refresh = login.getResponse().getCookie(CookieUtil.REFRESH_TOKEN_COOKIE);
+        int before = activeSessionCount();
+        jdbcTemplate.execute("""
+                CREATE FUNCTION reject_session_close() RETURNS trigger LANGUAGE plpgsql AS $$
+                BEGIN RAISE EXCEPTION 'synthetic logout storage error'; END $$
+                """);
+        jdbcTemplate.execute("""
+                CREATE TRIGGER reject_session_close BEFORE UPDATE ON refresh_tokens
+                FOR EACH ROW WHEN (NEW.session_closed) EXECUTE FUNCTION reject_session_close()
+                """);
+        try {
+            mockMvc.perform(post("/auth/refresh/logout").cookie(refresh))
+                    .andExpect(status().is5xxServerError())
+                    .andExpect(cookie().doesNotExist(CookieUtil.REFRESH_TOKEN_COOKIE));
+            assertThat(activeSessionCount()).isEqualTo(before);
+        } finally {
+            jdbcTemplate.execute("DROP TRIGGER reject_session_close ON refresh_tokens");
+            jdbcTemplate.execute("DROP FUNCTION reject_session_close()");
+        }
+        mockMvc.perform(post("/auth/refresh/logout").cookie(refresh)).andExpect(status().isNoContent());
+        assertThat(activeSessionCount()).isEqualTo(before - 1);
+    }
+
+    @Test
+    void logoutClosesTheSuccessorWhenRotationHoldsTheLockFirst() throws Exception {
+        exerciseRotationRace(true);
+    }
+
+    @Test
+    void rotationIsRejectedWhenLogoutHoldsTheLockFirst() throws Exception {
+        exerciseRotationRace(false);
+    }
+
+    private void exerciseRotationRace(boolean refreshFirst) throws Exception {
+        String username = refreshFirst ? "refreshfirst" : "logoutfirst";
+        MvcResult login = registerConfirmAndLogin(username, username + "@example.test");
+        Cookie refresh = login.getResponse().getCookie(CookieUtil.REFRESH_TOKEN_COOKIE);
+        String lockKey = "refresh-session:" + jwtService.extractSessionId(refresh.getValue());
+        int before = activeSessionCount();
+        CountDownLatch winnerLocked = new CountDownLatch(1);
+        CountDownLatch contenderArrived = new CountDownLatch(1);
+        CountDownLatch releaseWinner = new CountDownLatch(1);
+        AtomicReference<Thread> leader = new AtomicReference<>();
+        doAnswer(invocation -> {
+            if (Thread.currentThread() == leader.get()) {
+                invocation.callRealMethod();
+                winnerLocked.countDown();
+                assertThat(releaseWinner.await(12, TimeUnit.SECONDS)).isTrue();
+            } else {
+                contenderArrived.countDown();
+                invocation.callRealMethod();
+            }
+            return null;
+        }).when(sessionLock).lock(lockKey);
+
+        String first = refreshFirst ? "/auth/refresh" : "/auth/refresh/logout";
+        String second = refreshFirst ? "/auth/refresh/logout" : "/auth/refresh";
+        try (var workers = Executors.newFixedThreadPool(2)) {
+            Future<MvcResult> winner = workers.submit(() -> {
+                leader.set(Thread.currentThread());
+                return mockMvc.perform(post(first).cookie(refresh)).andReturn();
+            });
+            try {
+                assertThat(winnerLocked.await(12, TimeUnit.SECONDS)).isTrue();
+                Future<MvcResult> contender = workers.submit(() -> mockMvc.perform(post(second).cookie(refresh)).andReturn());
+                assertThat(contenderArrived.await(12, TimeUnit.SECONDS)).isTrue();
+                releaseWinner.countDown();
+
+                MvcResult started = winner.get(12, TimeUnit.SECONDS);
+                MvcResult ended = contender.get(12, TimeUnit.SECONDS);
+                assertThat(started.getResponse().getStatus()).isEqualTo(204);
+                assertThat(ended.getResponse().getStatus()).isEqualTo(refreshFirst ? 204 : 401);
+                assertThat(activeSessionCount()).isEqualTo(before - 1);
+
+                if (refreshFirst) {
+                    Cookie rotatedAccess = started.getResponse().getCookie(CookieUtil.ACCESS_TOKEN_COOKIE);
+                    Cookie rotatedRefresh = started.getResponse().getCookie(CookieUtil.REFRESH_TOKEN_COOKIE);
+                    mockMvc.perform(get("/users/me/session").cookie(rotatedAccess)).andExpect(status().isUnauthorized());
+                    mockMvc.perform(post("/auth/refresh").cookie(rotatedRefresh)).andExpect(status().isUnauthorized());
+                    assertThat(activeSessionCount()).isEqualTo(before - 1);
+                }
+            } finally {
+                releaseWinner.countDown();
+            }
+        }
+    }
+
+    private int activeSessionCount() {
+        return jdbcTemplate.queryForObject("SELECT count(*) FROM refresh_tokens WHERE NOT revoked", Integer.class);
+    }
+
+    @Test
     @DisplayName("[logout] Should Clear Cookies - When No Refresh Token Cookie Is Present")
     void shouldClearCookiesWhenNoRefreshTokenCookieIsPresent() throws Exception {
-        MvcResult logoutResult = mockMvc.perform(post("/auth/logout"))
+        MvcResult logoutResult = mockMvc.perform(post("/auth/refresh/logout"))
                 .andExpect(status().isNoContent())
                 .andExpect(cookie().maxAge(CookieUtil.ACCESS_TOKEN_COOKIE, 0))
                 .andExpect(cookie().maxAge(CookieUtil.REFRESH_TOKEN_COOKIE, 0))

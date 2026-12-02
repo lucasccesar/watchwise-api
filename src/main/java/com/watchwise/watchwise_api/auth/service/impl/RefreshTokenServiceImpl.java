@@ -7,6 +7,7 @@ import com.watchwise.watchwise_api.auth.service.RefreshTokenService;
 import com.watchwise.watchwise_api.common.exception.UnauthorizedException;
 import com.watchwise.watchwise_api.common.security.JwtService;
 import com.watchwise.watchwise_api.common.security.TokenType;
+import com.watchwise.watchwise_api.common.transaction.AdvisoryLock;
 import com.watchwise.watchwise_api.user.entity.User;
 import com.watchwise.watchwise_api.user.repository.UserRepository;
 import lombok.RequiredArgsConstructor;
@@ -37,6 +38,7 @@ public class RefreshTokenServiceImpl implements RefreshTokenService {
     private final UserRepository userRepository;
     private final JwtService jwtService;
     private final PlatformTransactionManager transactionManager;
+    private final AdvisoryLock advisoryLock;
 
     @Override
     public String issueRefreshToken(UUID userId) {
@@ -52,11 +54,16 @@ public class RefreshTokenServiceImpl implements RefreshTokenService {
 
     @Override
     public String issueRefreshToken(UUID userId, long authVersion, boolean rememberMe) {
-        String token = jwtService.generateToken(userId, authVersion, TokenType.REFRESH, rememberMe);
+        return issueForSession(userId, authVersion, rememberMe, UUID.randomUUID());
+    }
+
+    private String issueForSession(UUID userId, long authVersion, boolean rememberMe, UUID sessionId) {
+        String token = jwtService.generateToken(userId, authVersion, TokenType.REFRESH, rememberMe, sessionId);
         UUID jti = jwtService.extractJti(token);
 
         RefreshToken refreshToken = RefreshToken.builder()
                 .id(jti)
+                .sessionId(sessionId)
                 .user(userRepository.getReferenceById(userId))
                 .expiresAt(toLocalDateTime(jwtService.extractExpiration(token)))
                 .createdAt(LocalDateTime.now())
@@ -75,11 +82,21 @@ public class RefreshTokenServiceImpl implements RefreshTokenService {
         }
 
         UUID jti = jwtService.extractJti(rawRefreshToken);
+        UUID sessionId = lockSession(rawRefreshToken, jti);
         RefreshToken storedToken = refreshTokenRepository.findById(jti)
                 .orElseThrow(() -> new UnauthorizedException("Invalid refresh token"));
 
+        User user = storedToken.getUser();
+        long authVersion = jwtService.extractAuthVersion(rawRefreshToken);
+        if (authVersion != user.getAuthVersion()) {
+            throw new UnauthorizedException("Invalid refresh token");
+        }
+        if (storedToken.isSessionClosed()) {
+            throw new UnauthorizedException("Invalid refresh token");
+        }
+
         if (Boolean.TRUE.equals(storedToken.getRevoked())) {
-            invalidateAllSessions(storedToken.getUser().getId());
+            invalidateReplayedVersion(user.getId(), authVersion);
             throw new UnauthorizedException("Invalid refresh token");
         }
 
@@ -87,33 +104,35 @@ public class RefreshTokenServiceImpl implements RefreshTokenService {
         try {
             refreshTokenRepository.saveAndFlush(storedToken);
         } catch (ObjectOptimisticLockingFailureException e) {
-            invalidateAllSessions(storedToken.getUser().getId());
+            invalidateReplayedVersion(user.getId(), authVersion);
             throw new UnauthorizedException("Invalid refresh token");
         }
 
-        User user = storedToken.getUser();
-        if (jwtService.extractAuthVersion(rawRefreshToken) != user.getAuthVersion()) {
-            throw new UnauthorizedException("Invalid refresh token");
-        }
-        String newAccessToken = jwtService.generateToken(user.getId(), user.getAuthVersion(), TokenType.ACCESS);
+        String newAccessToken = jwtService.generateToken(user.getId(), user.getAuthVersion(), TokenType.ACCESS, false, sessionId);
         boolean rememberMe = jwtService.extractRememberMe(rawRefreshToken);
-        String newRefreshToken = issueRefreshToken(user.getId(), user.getAuthVersion(), rememberMe);
+        String newRefreshToken = issueForSession(user.getId(), user.getAuthVersion(), rememberMe, sessionId);
 
         return new RefreshedTokens(newAccessToken, newRefreshToken, rememberMe);
     }
 
     @Override
+    @Transactional
     public void revokeRefreshToken(String rawRefreshToken) {
         if (!StringUtils.hasText(rawRefreshToken) || !jwtService.isTokenValid(rawRefreshToken, TokenType.REFRESH)) {
             return;
         }
 
-        UUID jti = jwtService.extractJti(rawRefreshToken);
+        UUID sessionId = lockSession(rawRefreshToken, jwtService.extractJti(rawRefreshToken));
+        refreshTokenRepository.closeSession(sessionId);
+    }
 
-        refreshTokenRepository.findById(jti).ifPresent(refreshToken -> {
-            refreshToken.setRevoked(true);
-            refreshTokenRepository.save(refreshToken);
-        });
+    private UUID lockSession(String token, UUID tokenId) {
+        UUID sessionId = jwtService.extractSessionId(token);
+        if (sessionId == null) {
+            sessionId = tokenId;
+        }
+        advisoryLock.lock("refresh-session:" + sessionId);
+        return sessionId;
     }
 
     @Override
@@ -131,6 +150,11 @@ public class RefreshTokenServiceImpl implements RefreshTokenService {
             log.warn("Could not physically revoke refresh tokens for user {} after session invalidation; "
                     + "auth-version checks remain active", userId, exception);
         }
+    }
+
+    private void invalidateReplayedVersion(UUID userId, long expectedVersion) {
+        executeInRequiresNewTransaction(() -> userRepository.markSessionsInvalidatedAtIfVersion(
+                userId, LocalDateTime.now().truncatedTo(ChronoUnit.SECONDS), expectedVersion));
     }
 
     private void executeInRequiresNewTransaction(Runnable operation) {

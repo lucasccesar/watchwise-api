@@ -59,7 +59,7 @@ class EmailConfirmationServiceTest {
         refreshTokenService = mock(RefreshTokenService.class);
         when(senderProvider.getIfAvailable()).thenReturn(sender);
         when(sender.isConfigured()).thenReturn(true);
-        service = new EmailConfirmationService(users, pendingRegistrations, senderProvider, refreshTokenService, CLOCK);
+        service = new EmailConfirmationService(users, pendingRegistrations, senderProvider, refreshTokenService, CLOCK, mock(org.springframework.transaction.PlatformTransactionManager.class));
         ReflectionTestUtils.setField(service, "tokenTtlMinutes", 30L);
         ReflectionTestUtils.setField(service, "maxPendingAttemptsPerEmail", 3);
     }

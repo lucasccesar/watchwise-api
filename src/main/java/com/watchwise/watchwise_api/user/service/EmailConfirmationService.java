@@ -13,13 +13,17 @@ import com.watchwise.watchwise_api.user.entity.UserRole;
 import com.watchwise.watchwise_api.user.repository.PendingRegistrationRepository;
 import com.watchwise.watchwise_api.user.repository.UserRepository;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.hibernate.exception.ConstraintViolationException;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 
@@ -37,6 +41,7 @@ import java.util.HexFormat;
 import java.util.Optional;
 
 @Service
+@Slf4j
 @RequiredArgsConstructor
 public class EmailConfirmationService {
 
@@ -48,6 +53,7 @@ public class EmailConfirmationService {
     private final ObjectProvider<EmailConfirmationSender> senderProvider;
     private final RefreshTokenService refreshTokenService;
     private final Clock clock;
+    private final PlatformTransactionManager transactionManager;
 
     @Value("${app.auth.email-confirmation.token-ttl-minutes:30}")
     private long tokenTtlMinutes;
@@ -264,7 +270,9 @@ public class EmailConfirmationService {
         pending.setExpiresAt(now.plus(Duration.ofMinutes(tokenTtlMinutes)));
         pending.setUpdatedAt(now);
         pendingRegistrations.saveAndFlush(pending);
-        sendAfterCommit(sender, normalizedEmail, rawToken, pending.getId());
+        // The browser already holds the proof. Preserve the attempt on delivery failure
+        // so the new code can still be used if delivery was accepted and the reply was lost.
+        sendAfterCommit(sender, normalizedEmail, rawToken);
         return true;
     }
 
@@ -279,7 +287,15 @@ public class EmailConfirmationService {
                 sender.sendConfirmation(email, token);
             } catch (IOException exception) {
                 if (pendingRegistrationId != null) {
-                    pendingRegistrations.deleteById(pendingRegistrationId);
+                    TransactionTemplate compensation = new TransactionTemplate(transactionManager);
+                    compensation.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+                    try {
+                        compensation.executeWithoutResult(status -> pendingRegistrations.deleteById(pendingRegistrationId));
+                    } catch (RuntimeException compensationFailure) {
+                        exception.addSuppressed(compensationFailure);
+                        log.warn("Could not compensate initial registration delivery failure ({})",
+                                compensationFailure.getClass().getSimpleName());
+                    }
                 }
                 throw new BadGatewayException("Email confirmation provider is temporarily unavailable");
             }

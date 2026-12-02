@@ -218,7 +218,7 @@ class AuthControllerTest {
                 .thenReturn(new EmailConfirmationService.ConfirmationResult(userId, true));
         when(userService.getCurrentUser(userId)).thenReturn(userResponseDTO);
         when(userService.getAuthVersion(userId)).thenReturn(3L);
-        when(jwtService.generateToken(userId, 3L, TokenType.ACCESS)).thenReturn("access-token");
+        when(jwtService.generateToken(userId, 3L, TokenType.ACCESS, false, null)).thenReturn("access-token");
         when(refreshTokenService.issueRefreshToken(userId, 3L, false)).thenReturn("refresh-token");
         when(cookieUtil.clearRegistrationProofCookie())
                 .thenReturn(ResponseCookie.from(CookieUtil.REGISTRATION_PROOF_COOKIE, "").maxAge(0).build());
@@ -333,7 +333,7 @@ class AuthControllerTest {
         ResponseCookie accessCookie = ResponseCookie.from(CookieUtil.ACCESS_TOKEN_COOKIE, "access-token").build();
         ResponseCookie refreshCookie = ResponseCookie.from(CookieUtil.REFRESH_TOKEN_COOKIE, "refresh-token").build();
         when(userService.loginForAuthentication(loginUserDTO)).thenReturn(new AuthenticatedUser(userResponseDTO, 0L));
-        when(jwtService.generateToken(userResponseDTO.id(), 0L, TokenType.ACCESS)).thenReturn("access-token");
+        when(jwtService.generateToken(userResponseDTO.id(), 0L, TokenType.ACCESS, false, null)).thenReturn("access-token");
         when(refreshTokenService.issueRefreshToken(userResponseDTO.id(), 0L, false)).thenReturn("refresh-token");
         when(cookieUtil.buildAccessTokenCookie("access-token", false)).thenReturn(accessCookie);
         when(cookieUtil.buildRefreshTokenCookie("refresh-token", false)).thenReturn(refreshCookie);
@@ -483,7 +483,7 @@ class AuthControllerTest {
         when(googleTokenVerifier.verify("google-id-token")).thenReturn(userResponseDTO.email());
         when(userService.findByEmailForAuthentication(userResponseDTO.email()))
                 .thenReturn(Optional.of(new AuthenticatedUser(userResponseDTO, 0L)));
-        when(jwtService.generateToken(userResponseDTO.id(), 0L, TokenType.ACCESS)).thenReturn("access-token");
+        when(jwtService.generateToken(userResponseDTO.id(), 0L, TokenType.ACCESS, false, null)).thenReturn("access-token");
         when(refreshTokenService.issueRefreshToken(userResponseDTO.id(), 0L, false)).thenReturn("refresh-token");
         when(cookieUtil.buildAccessTokenCookie("access-token", false)).thenReturn(accessCookie);
         when(cookieUtil.buildRefreshTokenCookie("refresh-token", false)).thenReturn(refreshCookie);

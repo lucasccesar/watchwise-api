@@ -89,8 +89,8 @@ class JwtCookieAuthenticationFilterTest {
     void shouldAuthenticateWhenTokenWasIssuedAfterSessionsWereInvalidated() throws Exception {
         LocalDateTime invalidatedAt = LocalDateTime.now().minusMinutes(5);
         user.setSessionsInvalidatedAt(invalidatedAt);
-        when(userRepository.findSessionsInvalidatedAtById(userId)).thenReturn(Optional.of(sessionsInvalidatedAtView(userId, user.getSessionsInvalidatedAt())));
-        when(jwtService.extractIssuedAt(TOKEN)).thenReturn(toDate(invalidatedAt.plusMinutes(1)));
+        when(userRepository.findSessionsInvalidatedAtById(userId)).thenReturn(Optional.of(sessionsInvalidatedAtView(userId, invalidatedAt, 1)));
+        when(jwtService.extractAuthVersion(TOKEN)).thenReturn(1L);
 
         filter.doFilterInternal(request, response, filterChain);
 
@@ -102,8 +102,8 @@ class JwtCookieAuthenticationFilterTest {
     void shouldNotAuthenticateWhenTokenWasIssuedBeforeSessionsWereInvalidated() throws Exception {
         LocalDateTime invalidatedAt = LocalDateTime.now();
         user.setSessionsInvalidatedAt(invalidatedAt);
-        when(userRepository.findSessionsInvalidatedAtById(userId)).thenReturn(Optional.of(sessionsInvalidatedAtView(userId, user.getSessionsInvalidatedAt())));
-        when(jwtService.extractIssuedAt(TOKEN)).thenReturn(toDate(invalidatedAt.minusMinutes(1)));
+        when(userRepository.findSessionsInvalidatedAtById(userId)).thenReturn(Optional.of(sessionsInvalidatedAtView(userId, invalidatedAt, 1)));
+        when(jwtService.extractAuthVersion(TOKEN)).thenReturn(0L);
 
         filter.doFilterInternal(request, response, filterChain);
 
@@ -116,12 +116,25 @@ class JwtCookieAuthenticationFilterTest {
     void shouldNotAuthenticateWhenTokenWasIssuedExactlyWhenSessionsWereInvalidated() throws Exception {
         LocalDateTime invalidatedAt = LocalDateTime.now();
         user.setSessionsInvalidatedAt(invalidatedAt);
-        when(userRepository.findSessionsInvalidatedAtById(userId)).thenReturn(Optional.of(sessionsInvalidatedAtView(userId, user.getSessionsInvalidatedAt())));
-        when(jwtService.extractIssuedAt(TOKEN)).thenReturn(toDate(invalidatedAt));
+        when(userRepository.findSessionsInvalidatedAtById(userId)).thenReturn(Optional.of(sessionsInvalidatedAtView(userId, invalidatedAt, 1)));
+        when(jwtService.extractAuthVersion(TOKEN)).thenReturn(0L);
 
         filter.doFilterInternal(request, response, filterChain);
 
         assertThat(SecurityContextHolder.getContext().getAuthentication()).isNull();
+    }
+
+    @Test
+    void authenticatesCurrentCredentialVersionIssuedInTheSameSecondAsReset() throws Exception {
+        LocalDateTime second = LocalDateTime.of(2026, 11, 30, 12, 0);
+        when(userRepository.findSessionsInvalidatedAtById(userId))
+                .thenReturn(Optional.of(sessionsInvalidatedAtView(userId, second, 3)));
+        when(jwtService.extractAuthVersion(TOKEN)).thenReturn(3L);
+        lenient().when(jwtService.extractIssuedAt(TOKEN)).thenReturn(toDate(second));
+
+        filter.doFilterInternal(request, response, filterChain);
+
+        assertThat(SecurityContextHolder.getContext().getAuthentication()).isNotNull();
     }
 
     @Test

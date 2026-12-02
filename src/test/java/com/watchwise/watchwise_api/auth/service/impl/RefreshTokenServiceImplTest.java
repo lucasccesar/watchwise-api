@@ -6,6 +6,7 @@ import com.watchwise.watchwise_api.auth.repository.RefreshTokenRepository;
 import com.watchwise.watchwise_api.common.exception.UnauthorizedException;
 import com.watchwise.watchwise_api.common.security.JwtService;
 import com.watchwise.watchwise_api.common.security.TokenType;
+import com.watchwise.watchwise_api.common.transaction.AdvisoryLock;
 import com.watchwise.watchwise_api.user.entity.User;
 import com.watchwise.watchwise_api.user.repository.UserRepository;
 import io.jsonwebtoken.JwtException;
@@ -51,6 +52,9 @@ class RefreshTokenServiceImplTest {
     @Mock
     private PlatformTransactionManager transactionManager;
 
+    @Mock
+    private AdvisoryLock advisoryLock;
+
     @InjectMocks
     private RefreshTokenServiceImpl refreshTokenService;
 
@@ -82,7 +86,7 @@ class RefreshTokenServiceImplTest {
         Date expiration = new Date(System.currentTimeMillis() + 60_000);
 
         when(userRepository.findById(userId)).thenReturn(Optional.of(user));
-        when(jwtService.generateToken(userId, 0L, TokenType.REFRESH, false)).thenReturn(token);
+        when(jwtService.generateToken(eq(userId), eq(0L), eq(TokenType.REFRESH), eq(false), any(UUID.class))).thenReturn(token);
         when(jwtService.extractJti(token)).thenReturn(jti);
         when(jwtService.extractExpiration(token)).thenReturn(expiration);
         when(userRepository.getReferenceById(userId)).thenReturn(user);
@@ -177,8 +181,8 @@ class RefreshTokenServiceImplTest {
         assertThatThrownBy(() -> refreshTokenService.rotateRefreshToken(token))
                 .isInstanceOf(UnauthorizedException.class);
 
-        verify(refreshTokenRepository).revokeAllByUserId(userId);
-        verify(userRepository).markSessionsInvalidatedAt(eq(userId), any(LocalDateTime.class));
+        verify(refreshTokenRepository, never()).revokeAllByUserId(userId);
+        verify(userRepository).markSessionsInvalidatedAtIfVersion(eq(userId), any(LocalDateTime.class), eq(0L));
     }
 
     @Test
@@ -202,8 +206,8 @@ class RefreshTokenServiceImplTest {
         when(jwtService.isTokenValid(oldToken, TokenType.REFRESH)).thenReturn(true);
         when(jwtService.extractJti(oldToken)).thenReturn(oldJti);
         when(refreshTokenRepository.findById(oldJti)).thenReturn(Optional.of(storedToken));
-        when(jwtService.generateToken(userId, 0L, TokenType.ACCESS)).thenReturn(newAccessToken);
-        when(jwtService.generateToken(userId, 0L, TokenType.REFRESH, false)).thenReturn(newRefreshToken);
+        when(jwtService.generateToken(eq(userId), eq(0L), eq(TokenType.ACCESS), eq(false), any(UUID.class))).thenReturn(newAccessToken);
+        when(jwtService.generateToken(eq(userId), eq(0L), eq(TokenType.REFRESH), eq(false), any(UUID.class))).thenReturn(newRefreshToken);
         when(jwtService.extractJti(newRefreshToken)).thenReturn(newJti);
         when(jwtService.extractExpiration(newRefreshToken)).thenReturn(newExpiration);
         when(userRepository.getReferenceById(userId)).thenReturn(user);
@@ -239,8 +243,8 @@ class RefreshTokenServiceImplTest {
         assertThatThrownBy(() -> refreshTokenService.rotateRefreshToken(token))
                 .isInstanceOf(UnauthorizedException.class);
 
-        verify(refreshTokenRepository).revokeAllByUserId(userId);
-        verify(userRepository).markSessionsInvalidatedAt(eq(userId), any(LocalDateTime.class));
+        verify(refreshTokenRepository, never()).revokeAllByUserId(userId);
+        verify(userRepository).markSessionsInvalidatedAtIfVersion(eq(userId), any(LocalDateTime.class), eq(0L));
         verify(jwtService, never()).generateToken(any(), anyLong(), eq(TokenType.ACCESS));
     }
 
@@ -325,40 +329,19 @@ class RefreshTokenServiceImplTest {
     }
 
     @Test
-    @DisplayName("[revokeRefreshToken] Should Do Nothing - When Token Is Not Found In Database")
-    void shouldDoNothingWhenTokenIsNotFoundInDatabase() {
+    void closesTheSessionUnderTheSameLockAsRotation() {
         String token = "valid-token";
         UUID jti = UUID.randomUUID();
+        UUID sessionId = UUID.randomUUID();
 
         when(jwtService.isTokenValid(token, TokenType.REFRESH)).thenReturn(true);
         when(jwtService.extractJti(token)).thenReturn(jti);
-        when(refreshTokenRepository.findById(jti)).thenReturn(Optional.empty());
+        when(jwtService.extractSessionId(token)).thenReturn(sessionId);
 
         refreshTokenService.revokeRefreshToken(token);
 
-        verify(refreshTokenRepository, never()).save(any());
-    }
-
-    @Test
-    @DisplayName("[revokeRefreshToken] Should Mark Stored Token As Revoked - When Token Is Found In Database")
-    void shouldMarkStoredTokenAsRevokedWhenTokenIsFoundInDatabase() {
-        String token = "valid-token";
-        UUID jti = UUID.randomUUID();
-        RefreshToken storedToken = RefreshToken.builder()
-                .id(jti)
-                .user(user)
-                .revoked(false)
-                .expiresAt(LocalDateTime.now().plusDays(7))
-                .createdAt(LocalDateTime.now())
-                .build();
-
-        when(jwtService.isTokenValid(token, TokenType.REFRESH)).thenReturn(true);
-        when(jwtService.extractJti(token)).thenReturn(jti);
-        when(refreshTokenRepository.findById(jti)).thenReturn(Optional.of(storedToken));
-
-        refreshTokenService.revokeRefreshToken(token);
-
-        assertThat(storedToken.getRevoked()).isTrue();
-        verify(refreshTokenRepository).save(storedToken);
+        var order = org.mockito.Mockito.inOrder(advisoryLock, refreshTokenRepository);
+        order.verify(advisoryLock).lock("refresh-session:" + sessionId);
+        order.verify(refreshTokenRepository).closeSession(sessionId);
     }
 }

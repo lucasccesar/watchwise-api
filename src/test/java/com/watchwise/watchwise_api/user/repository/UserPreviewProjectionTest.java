@@ -1,5 +1,6 @@
 package com.watchwise.watchwise_api.user.repository;
 
+import com.watchwise.watchwise_api.auth.entity.RefreshToken;
 import com.watchwise.watchwise_api.follower.entity.Follower;
 import com.watchwise.watchwise_api.follower.repository.FollowerRepository;
 import com.watchwise.watchwise_api.user.entity.User;
@@ -40,6 +41,7 @@ class UserPreviewProjectionTest {
                 .build();
         try (var factory = new MetadataSources(registry).addAnnotatedClass(User.class)
                 .addAnnotatedClass(Follower.class).addAnnotatedClass(UserBlock.class)
+                .addAnnotatedClass(RefreshToken.class)
                 .buildMetadata().buildSessionFactory();
              var session = factory.openSession()) {
             var repositories = new JpaRepositoryFactory(session);
