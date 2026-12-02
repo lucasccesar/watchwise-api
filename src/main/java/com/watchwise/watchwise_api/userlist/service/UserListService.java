@@ -6,6 +6,7 @@ import com.watchwise.watchwise_api.userlist.dto.UserListCreationDTO;
 import com.watchwise.watchwise_api.userlist.dto.UserListDetailedResponseDTO;
 import com.watchwise.watchwise_api.userlist.dto.UserListPatchDTO;
 import com.watchwise.watchwise_api.userlist.dto.UserListProgressResponseDTO;
+import com.watchwise.watchwise_api.userlist.dto.UserListProgressScreenDTO;
 import com.watchwise.watchwise_api.userlist.dto.UserListResponseDTO;
 import org.springframework.data.domain.Page;
 
@@ -24,6 +25,8 @@ public interface UserListService {
             String sortBy, String sortDirection, Integer pageNumber, Integer pageSize);
 
     UserListProgressResponseDTO getUserListProgress(UUID viewerId, UUID listId);
+
+    UserListProgressScreenDTO getUserListProgressScreen(UUID viewerId, UUID listId);
 
     UserListResponseDTO createUserList(UUID userId, UserListCreationDTO userListCreationDTO);
 

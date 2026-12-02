@@ -21,12 +21,10 @@ import org.springframework.web.filter.OncePerRequestFilter;
 
 import java.io.IOException;
 import java.time.LocalDateTime;
-import java.time.ZoneId;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
-import java.time.LocalDateTime;
 
 @RequiredArgsConstructor
 public class JwtCookieAuthenticationFilter extends OncePerRequestFilter {
@@ -84,22 +82,13 @@ public class JwtCookieAuthenticationFilter extends OncePerRequestFilter {
     }
 
     private boolean isSessionStillValid(UUID userId, String token) {
-        Optional<UserRepository.SessionsInvalidatedAtView> view = userRepository.findSessionsInvalidatedAtById(userId);
-        if (view.isEmpty()) {
-            return false;
-        }
-
-        if (jwtService.extractAuthVersion(token) != view.get().getAuthVersion()) {
-            return false;
-        }
-
-        LocalDateTime sessionsInvalidatedAt = view.get().getSessionsInvalidatedAt();
-        if (sessionsInvalidatedAt == null) {
-            return true;
-        }
-
-        LocalDateTime issuedAt = LocalDateTime.ofInstant(jwtService.extractIssuedAt(token).toInstant(), ZoneId.systemDefault());
-        return issuedAt.isAfter(sessionsInvalidatedAt);
+        UUID sessionId = jwtService.extractSessionId(token);
+        Optional<UserRepository.SessionsInvalidatedAtView> view = sessionId == null
+                ? userRepository.findSessionsInvalidatedAtById(userId)
+                : userRepository.findActiveSessionStamp(userId, sessionId);
+        // Every session invalidation increments this version atomically with the credential change.
+        // The JWT timestamp is only precise to seconds and cannot order events within that second.
+        return view.isPresent() && jwtService.extractAuthVersion(token) == view.get().getAuthVersion();
     }
 
     private String extractTokenFromCookies(HttpServletRequest request) {

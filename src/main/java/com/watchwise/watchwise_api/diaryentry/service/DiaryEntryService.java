@@ -2,6 +2,7 @@ package com.watchwise.watchwise_api.diaryentry.service;
 
 import com.watchwise.watchwise_api.content.entity.ContentType;
 import com.watchwise.watchwise_api.diaryentry.dto.ContentReviewResponseDTO;
+import com.watchwise.watchwise_api.diaryentry.dto.DiaryReviewFilter;
 import com.watchwise.watchwise_api.diaryentry.dto.DiaryEntryBulkCreationDTO;
 import com.watchwise.watchwise_api.diaryentry.dto.DiaryDaySummaryDTO;
 import com.watchwise.watchwise_api.diaryentry.dto.DiaryEntryCreationDTO;
@@ -74,6 +75,9 @@ public interface DiaryEntryService {
 
     Page<ContentReviewResponseDTO> getUserReviews(
             UUID viewerId, UUID userId, Integer pageNumber, Integer pageSize);
+
+    Page<ContentReviewResponseDTO> getUserReviews(
+            UUID viewerId, UUID userId, Integer pageNumber, Integer pageSize, DiaryReviewFilter filter);
 
     DiaryEntryCreationResultDTO createDiaryEntry(UUID userId, DiaryEntryCreationDTO diaryEntryCreationDTO);
 

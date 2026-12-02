@@ -34,6 +34,12 @@ public class RefreshToken implements Persistable<UUID> {
     @Column(name = "created_at", nullable = false)
     private LocalDateTime createdAt;
 
+    @Column(name = "session_id")
+    private UUID sessionId;
+
+    @Column(name = "session_closed", nullable = false)
+    private boolean sessionClosed;
+
     @Version
     private Long version;
 

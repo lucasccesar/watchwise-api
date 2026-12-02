@@ -1,6 +1,5 @@
 package com.watchwise.watchwise_api.user.service;
 
-import com.watchwise.watchwise_api.auth.service.RefreshTokenService;
 import com.watchwise.watchwise_api.common.exception.BadRequestException;
 import com.watchwise.watchwise_api.common.exception.ServiceUnavailableException;
 import com.watchwise.watchwise_api.common.security.RequestThrottler;
@@ -28,7 +27,6 @@ import java.util.Base64;
 import java.util.HexFormat;
 import java.util.Locale;
 import java.util.Optional;
-import java.util.UUID;
 
 @Slf4j
 @Service
@@ -39,7 +37,6 @@ public class PasswordResetService {
 
     private final UserRepository users;
     private final PasswordEncoder passwordEncoder;
-    private final RefreshTokenService refreshTokenService;
     private final ObjectProvider<EmailConfirmationSender> senderProvider;
     private final RequestThrottler requestThrottler;
     private final Clock clock;
@@ -54,11 +51,10 @@ public class PasswordResetService {
     private long requestWindowMinutes;
 
     public PasswordResetService(UserRepository users, PasswordEncoder passwordEncoder,
-            RefreshTokenService refreshTokenService, ObjectProvider<EmailConfirmationSender> senderProvider,
+            ObjectProvider<EmailConfirmationSender> senderProvider,
             RequestThrottler requestThrottler, Clock clock) {
         this.users = users;
         this.passwordEncoder = passwordEncoder;
-        this.refreshTokenService = refreshTokenService;
         this.senderProvider = senderProvider;
         this.requestThrottler = requestThrottler;
         this.clock = clock;
@@ -107,7 +103,8 @@ public class PasswordResetService {
         user.setSessionsInvalidatedAt(now.truncatedTo(ChronoUnit.SECONDS));
         user.setUpdatedAt(now);
         users.saveAndFlush(user);
-        revokeRefreshTokensAfterCommit(user.getId());
+        // The atomic auth-version increment invalidates all prior refresh tokens.
+        // A post-commit bulk update could also revoke tokens issued by a new login.
     }
 
     private EmailConfirmationSender requireSender() {
@@ -137,19 +134,6 @@ public class PasswordResetService {
         } else {
             delivery.run();
         }
-    }
-
-    private void revokeRefreshTokensAfterCommit(UUID userId) {
-        if (!TransactionSynchronizationManager.isSynchronizationActive()) {
-            refreshTokenService.revokeAllRefreshTokens(userId);
-            return;
-        }
-        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
-            @Override
-            public void afterCommit() {
-                refreshTokenService.revokeAllRefreshTokens(userId);
-            }
-        });
     }
 
     private BadRequestException invalidResetToken() {

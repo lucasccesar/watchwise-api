@@ -548,7 +548,10 @@ public class DiaryCompletionServiceImpl implements DiaryCompletionService {
                 // Non-persisted test/custom loaders can use opaque versions; keep their marker snapshot.
             }
         });
-        List<EpisodeWatch> watches = rows.stream().map(this::toEpisodeWatch).toList();
+        List<EpisodeWatch> watches = rows.stream()
+                .filter(row -> !Objects.equals(row.getSeasonNumber(), 0))
+                .map(this::toEpisodeWatch)
+                .toList();
         Map<Integer, List<EpisodeWatch>> watchesBySeason = watches.stream()
                 .collect(Collectors.groupingBy(watch -> watch.episode().seasonNumber()));
         return new LoadedSeasonScopes(

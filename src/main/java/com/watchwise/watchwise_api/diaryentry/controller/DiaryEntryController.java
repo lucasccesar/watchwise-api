@@ -6,6 +6,7 @@ import com.watchwise.watchwise_api.common.exception.BadRequestException;
 import com.watchwise.watchwise_api.common.security.RequestThrottler;
 import com.watchwise.watchwise_api.content.entity.ContentType;
 import com.watchwise.watchwise_api.diaryentry.dto.ContentReviewResponseDTO;
+import com.watchwise.watchwise_api.diaryentry.dto.DiaryReviewFilter;
 import com.watchwise.watchwise_api.diaryentry.dto.DiaryEntryBulkCreationDTO;
 import com.watchwise.watchwise_api.diaryentry.dto.DiaryEntryCreationDTO;
 import com.watchwise.watchwise_api.diaryentry.dto.DiaryEntryCreationResultDTO;
@@ -63,9 +64,17 @@ public class DiaryEntryController {
     public ResponseEntity<PageResponseDTO<ContentReviewResponseDTO>> getUserReviews(
             @PathVariable UUID userId,
             @RequestParam(required = false) Integer page,
-            @RequestParam(required = false) Integer size) {
+            @RequestParam(required = false) Integer size,
+            @RequestParam(required = false) ContentType type,
+            @RequestParam(required = false) LocalDate dateFrom,
+            @RequestParam(required = false) LocalDate dateTo,
+            @RequestParam(required = false) Integer scoreFrom,
+            @RequestParam(required = false) Integer scoreTo,
+            @RequestParam(defaultValue = "false") boolean theaterOnly,
+            @RequestParam(required = false) DiaryEntrySort sortBy) {
+        DiaryReviewFilter filter = new DiaryReviewFilter(type, dateFrom, dateTo, scoreFrom, scoreTo, theaterOnly, sortBy);
         Page<ContentReviewResponseDTO> reviews = diaryEntryService.getUserReviews(
-                getCurrentUserId(), userId, page, size);
+                getCurrentUserId(), userId, page, size, filter);
         return ResponseEntity.ok(PageResponseDTO.of(reviews));
     }
 

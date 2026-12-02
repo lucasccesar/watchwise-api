@@ -42,6 +42,7 @@ import com.watchwise.watchwise_api.userlist.dto.UserListPatchDTO;
 import com.watchwise.watchwise_api.userlist.dto.UserListProgressItemDTO;
 import com.watchwise.watchwise_api.userlist.dto.UserListProgressAggregateDTO;
 import com.watchwise.watchwise_api.userlist.dto.UserListProgressResponseDTO;
+import com.watchwise.watchwise_api.userlist.dto.UserListProgressScreenDTO;
 import com.watchwise.watchwise_api.userlist.dto.UserListResponseDTO;
 import com.watchwise.watchwise_api.userlist.entity.UserList;
 import com.watchwise.watchwise_api.userlist.entity.UserListItem;
@@ -302,6 +303,25 @@ public class UserListServiceImpl implements UserListService {
 
     private boolean hasText(String value) {
         return value != null && !value.isBlank();
+    }
+
+    @Override
+    public UserListProgressScreenDTO getUserListProgressScreen(UUID viewerId, UUID listId) {
+        UserListProgressResponseDTO full = getUserListProgress(viewerId, listId);
+        List<UserListProgressScreenDTO.Item> items = full.items().stream().map(item -> {
+            var content = item.content();
+            var identity = new UserListProgressScreenDTO.ContentIdentity(
+                    content.id(), content.type(), content.tmdbId(), content.seriesTmdbId(),
+                    content.seasonNumber(), content.episodeNumber());
+            return new UserListProgressScreenDTO.Item(
+                    item.id(), identity, item.position(), item.description(),
+                    content.type() == ContentType.SERIES ? item.customPosterUrl() : null,
+                    UserListProgressScreenDTO.Series.from(item.seriesProgress()),
+                    UserListProgressScreenDTO.Season.from(item.seasonProgress()));
+        }).toList();
+        return new UserListProgressScreenDTO(
+                full.id(), full.name(), full.description(), full.totalItems(), full.watchedItems(),
+                full.watchedPercentage(), items, full.movieProgress(), full.seriesProgressAggregate());
     }
 
     @Override

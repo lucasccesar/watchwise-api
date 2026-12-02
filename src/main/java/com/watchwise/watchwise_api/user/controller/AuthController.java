@@ -31,7 +31,6 @@ import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
-import org.springframework.http.ResponseCookie;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.authentication.AnonymousAuthenticationToken;
 import org.springframework.security.core.Authentication;
@@ -45,6 +44,7 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.net.URI;
 import java.time.Duration;
 import java.util.Optional;
 import java.util.UUID;
@@ -114,8 +114,7 @@ public class AuthController {
             UserResponseDTO user = userService.getCurrentUser(registration.userId());
             long authVersion = userService.getAuthVersion(user.id());
             rotateCsrfToken(request, response);
-            cookieUtil.addCookie(response, buildAccessTokenCookie(user.id(), authVersion, false));
-            cookieUtil.addCookie(response, buildRefreshTokenCookie(user.id(), authVersion, false));
+            addSessionCookies(response, user.id(), authVersion, false);
             return ResponseEntity.status(HttpStatus.CREATED).build();
         }
 
@@ -138,8 +137,7 @@ public class AuthController {
             UserResponseDTO user = userService.getCurrentUser(result.userId());
             long authVersion = userService.getAuthVersion(user.id());
             rotateCsrfToken(servletRequest, response);
-            cookieUtil.addCookie(response, buildAccessTokenCookie(user.id(), authVersion, false));
-            cookieUtil.addCookie(response, buildRefreshTokenCookie(user.id(), authVersion, false));
+            addSessionCookies(response, user.id(), authVersion, false);
         }
         return ResponseEntity.noContent().build();
     }
@@ -206,10 +204,7 @@ public class AuthController {
         UserResponseDTO user = authenticatedUser.user();
 
         rotateCsrfToken(request, response);
-        cookieUtil.addCookie(response, buildAccessTokenCookie(
-                user.id(), authenticatedUser.authVersion(), loginUserDTO.rememberMe()));
-        cookieUtil.addCookie(response, buildRefreshTokenCookie(
-                user.id(), authenticatedUser.authVersion(), loginUserDTO.rememberMe()));
+        addSessionCookies(response, user.id(), authenticatedUser.authVersion(), loginUserDTO.rememberMe());
 
         return ResponseEntity.ok(user);
     }
@@ -240,10 +235,7 @@ public class AuthController {
         UserResponseDTO user = authenticatedUser.user();
 
         rotateCsrfToken(request, response);
-        cookieUtil.addCookie(response, buildAccessTokenCookie(
-                user.id(), authenticatedUser.authVersion(), oAuthLoginDTO.rememberMe()));
-        cookieUtil.addCookie(response, buildRefreshTokenCookie(
-                user.id(), authenticatedUser.authVersion(), oAuthLoginDTO.rememberMe()));
+        addSessionCookies(response, user.id(), authenticatedUser.authVersion(), oAuthLoginDTO.rememberMe());
 
         return ResponseEntity.ok(user);
     }
@@ -265,6 +257,18 @@ public class AuthController {
     }
 
     @PostMapping("/logout")
+    public ResponseEntity<Void> beginLogout(
+            @CookieValue(name = CookieUtil.REFRESH_TOKEN_COOKIE, required = false) String refreshToken,
+            HttpServletRequest request, HttpServletResponse response) {
+        if (refreshToken != null && !refreshToken.isBlank()) {
+            return logout(refreshToken, response);
+        }
+        return ResponseEntity.status(HttpStatus.TEMPORARY_REDIRECT)
+                .location(URI.create(request.getContextPath() + "/auth/refresh/logout"))
+                .build();
+    }
+
+    @PostMapping("/refresh/logout")
     public ResponseEntity<Void> logout(
             @CookieValue(name = CookieUtil.REFRESH_TOKEN_COOKIE, required = false) String refreshToken,
             HttpServletResponse response
@@ -317,13 +321,11 @@ public class AuthController {
         }
     }
 
-    private ResponseCookie buildAccessTokenCookie(UUID userId, long authVersion, boolean rememberMe) {
-        String token = jwtService.generateToken(userId, authVersion, TokenType.ACCESS);
-        return cookieUtil.buildAccessTokenCookie(token, rememberMe);
-    }
-
-    private ResponseCookie buildRefreshTokenCookie(UUID userId, long authVersion, boolean rememberMe) {
-        String token = refreshTokenService.issueRefreshToken(userId, authVersion, rememberMe);
-        return cookieUtil.buildRefreshTokenCookie(token, rememberMe);
+    private void addSessionCookies(HttpServletResponse response, UUID userId, long authVersion, boolean rememberMe) {
+        String refresh = refreshTokenService.issueRefreshToken(userId, authVersion, rememberMe);
+        UUID sessionId = jwtService.extractSessionId(refresh);
+        String access = jwtService.generateToken(userId, authVersion, TokenType.ACCESS, false, sessionId);
+        cookieUtil.addCookie(response, cookieUtil.buildAccessTokenCookie(access, rememberMe));
+        cookieUtil.addCookie(response, cookieUtil.buildRefreshTokenCookie(refresh, rememberMe));
     }
 }

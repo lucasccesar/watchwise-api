@@ -84,7 +84,25 @@ public interface UserRepository extends JpaRepository<User, UUID> {
     @Query("update User u set u.sessionsInvalidatedAt = :at, u.authVersion = u.authVersion + 1 where u.id = :userId")
     void markSessionsInvalidatedAt(@Param("userId") UUID userId, @Param("at") LocalDateTime at);
 
+    @Modifying
+    @Query("""
+            update User u set u.sessionsInvalidatedAt = :at, u.authVersion = u.authVersion + 1
+            where u.id = :userId and u.authVersion = :expectedVersion
+            """)
+    int markSessionsInvalidatedAtIfVersion(@Param("userId") UUID userId, @Param("at") LocalDateTime at,
+            @Param("expectedVersion") long expectedVersion);
+
     Optional<SessionsInvalidatedAtView> findSessionsInvalidatedAtById(UUID id);
+
+    @Query("""
+        select u.id as id, u.sessionsInvalidatedAt as sessionsInvalidatedAt, u.authVersion as authVersion
+        from User u
+        where u.id = :id and not exists (
+            select 1 from RefreshToken t where t.sessionId = :sessionId and t.sessionClosed = true
+        )
+        """)
+    Optional<SessionsInvalidatedAtView> findActiveSessionStamp(@Param("id") UUID id,
+                                                                @Param("sessionId") UUID sessionId);
 
     interface SessionsInvalidatedAtView {
         UUID getId();
