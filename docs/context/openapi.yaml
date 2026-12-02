@@ -611,16 +611,36 @@ paths:
   /auth/logout:
     post:
       tags: [Auth]
-      summary: Encerrar sessão
+      summary: Encerrar a sessão atual
       description: >
-        Revoga o refresh token do cookie httpOnly no banco (se presente e
-        reconhecido) e limpa os cookies de access token, refresh token e
-        CSRF. Idempotente — sempre limpa os cookies mesmo sem refresh
-        token válido.
+        O cliente segue um redirect 307 na mesma origem. Isso permite que
+        o navegador envie o cookie HttpOnly de renovação ao destino.
+      security: []
+      responses:
+        "307":
+          description: Repetir o POST no destino indicado em Location
+          headers:
+            Location:
+              schema:
+                type: string
+                example: /api/v1/auth/refresh/logout
+        "204":
+          description: Sessão encerrada quando a credencial de renovação já acompanhava a requisição
+
+  /auth/refresh/logout:
+    post:
+      tags: [Auth]
+      summary: Confirmar encerramento da sessão atual
+      description: >
+        Revoga a sessão correspondente à credencial de renovação, incluindo
+        a credencial sucessora em caso de renovação concorrente, e limpa os
+        cookies. A operação é idempotente e preserva as demais sessões.
       security: []
       responses:
         "204":
-          description: Sessão encerrada; cookies de access, refresh e CSRF limpos
+          description: Encerramento confirmado e cookies limpos
+        "503":
+          description: Encerramento indisponível. O cliente pode repetir a solicitação
 
   /auth/logout-all:
     post:
@@ -4346,10 +4366,37 @@ paths:
         junto com reviews escritas de séries e temporadas. Somente eventos com texto não vazio são
         incluídos. A visibilidade segue as mesmas regras do diário: dono, perfil público ou perfil
         privado seguido com status ACCEPTED, e bloqueios entre viewer e dono impedem o acesso.
+        Quando algum filtro ou sortBy é informado, a seleção e a contagem precedem a paginação.
+        Os limites de data são inclusivos. Usa-se o dia assistido para Diário e o dia UTC da
+        publicação para resenhas de séries e temporadas, com fallback para o dia de criação.
+        RATING_DESC e RATING_ASC deixam notas ausentes por último e usam dia mais recente como
+        desempate. Todas as ordens explícitas desempatarão pelo ID crescente e pela origem.
+        Quando faltam todos os filtros e sortBy, conserva-se a ordem por instante e ID decrescentes.
       parameters:
         - $ref: "#/components/parameters/userId"
         - $ref: "#/components/parameters/page"
         - $ref: "#/components/parameters/size"
+        - name: type
+          in: query
+          schema: { type: string, enum: [MOVIE, EPISODE, SERIES, SEASON] }
+        - name: dateFrom
+          in: query
+          schema: { type: string, format: date }
+        - name: dateTo
+          in: query
+          schema: { type: string, format: date }
+        - name: scoreFrom
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 10 }
+        - name: scoreTo
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 10 }
+        - name: theaterOnly
+          in: query
+          schema: { type: boolean, default: false }
+        - name: sortBy
+          in: query
+          schema: { type: string, enum: [NEWEST, OLDEST, RATING_DESC, RATING_ASC] }
       responses:
         "200":
           description: Página unificada de reviews do usuário.
@@ -4363,6 +4410,7 @@ paths:
                       content:
                         type: array
                         items: { $ref: "#/components/schemas/ContentReview" }
+        "400": { description: Intervalo de datas ou notas inválido }
         "401": { description: Não autenticado }
         "403": { description: Perfil privado não visível ou usuário bloqueado }
         "404": { description: Usuário não encontrado }
