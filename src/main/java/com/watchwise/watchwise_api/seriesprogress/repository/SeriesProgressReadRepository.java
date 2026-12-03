@@ -64,9 +64,14 @@ public interface SeriesProgressReadRepository extends Repository<DiaryEntry, UUI
                 AND c.type = 'EPISODE'
                 AND c.season_number > 0
             ),
+            watched_series AS (
+                SELECT series_tmdb_id, COUNT(DISTINCT (season_number, episode_number)) AS watched_coordinates
+                FROM episode_entries
+                GROUP BY series_tmdb_id
+            ),
             candidate_series AS (
-                SELECT DISTINCT ee.series_tmdb_id
-                FROM episode_entries ee
+                SELECT watched_series.series_tmdb_id
+                FROM watched_series
                 WHERE (
                     :includeCompletedOrDropped = TRUE
                     OR NOT EXISTS (
@@ -75,13 +80,13 @@ public interface SeriesProgressReadRepository extends Repository<DiaryEntry, UUI
                     JOIN contents completed_series ON completed_series.id = completion.content_id
                     JOIN user_series_history_states state
                       ON state.user_id = completion.user_id
-                     AND state.series_tmdb_id = ee.series_tmdb_id
+                     AND state.series_tmdb_id = watched_series.series_tmdb_id
                     JOIN users completion_user ON completion_user.id = completion.user_id
                     LEFT JOIN series_progress_metadata released
-                      ON released.series_tmdb_id = ee.series_tmdb_id
+                      ON released.series_tmdb_id = watched_series.series_tmdb_id
                     WHERE completion.user_id = :userId
                     AND completed_series.type = 'SERIES'
-                    AND completed_series.tmdb_id = ee.series_tmdb_id
+                    AND completed_series.tmdb_id = watched_series.series_tmdb_id
                     AND completion.history_revision = state.history_revision
                     AND completion.history_revision = state.computed_revision
                     AND completion.schedule_version = state.schedule_version
@@ -91,7 +96,7 @@ public interface SeriesProgressReadRepository extends Repository<DiaryEntry, UUI
                         SELECT 1
                         FROM calendar_schedule_completeness marker
                         WHERE marker.group_type = 'SERIES'
-                          AND marker.series_tmdb_id = ee.series_tmdb_id
+                          AND marker.series_tmdb_id = watched_series.series_tmdb_id
                           AND marker.season_number IS NULL
                           AND marker.region = completion_user.preferred_region
                           AND marker.language = completion_user.preferred_language
@@ -99,14 +104,7 @@ public interface SeriesProgressReadRepository extends Repository<DiaryEntry, UUI
                           AND marker.complete = TRUE
                     )
                     AND (released.regular_released_episode_count IS NULL OR
-                         released.regular_released_episode_count <= (
-                             SELECT COUNT(DISTINCT (watched_content.season_number, watched_content.episode_number))
-                             FROM diary_entries watched
-                             JOIN contents watched_content ON watched_content.id = watched.content_id
-                             WHERE watched.user_id = :userId AND watched_content.type = 'EPISODE'
-                               AND watched_content.season_number > 0
-                               AND watched_content.series_tmdb_id = ee.series_tmdb_id
-                         ))
+                         released.regular_released_episode_count <= watched_series.watched_coordinates)
                     )
                 )
                 AND (
@@ -118,7 +116,7 @@ public interface SeriesProgressReadRepository extends Repository<DiaryEntry, UUI
                     WHERE dropped.user_id = :userId
                     AND dropped.type = 'SERIES'
                     AND dropped_series.type = 'SERIES'
-                    AND dropped_series.tmdb_id = ee.series_tmdb_id
+                    AND dropped_series.tmdb_id = watched_series.series_tmdb_id
                     )
                 )
             ),
@@ -233,17 +231,19 @@ public interface SeriesProgressReadRepository extends Repository<DiaryEntry, UUI
                 series_tmdb_id ASC
             """,
             countQuery = """
-            WITH episode_entries AS (
-                SELECT DISTINCT c.series_tmdb_id
+            WITH watched_series AS (
+                SELECT c.series_tmdb_id,
+                       COUNT(DISTINCT (c.season_number, c.episode_number)) AS watched_coordinates
                 FROM diary_entries d
                 JOIN contents c ON c.id = d.content_id
                 WHERE d.user_id = :userId
                 AND c.type = 'EPISODE'
                 AND c.season_number > 0
+                GROUP BY c.series_tmdb_id
             ),
             candidate_series AS (
-                SELECT DISTINCT ee.series_tmdb_id
-                FROM episode_entries ee
+                SELECT watched_series.series_tmdb_id
+                FROM watched_series
                 WHERE (
                     :includeCompletedOrDropped = TRUE
                     OR NOT EXISTS (
@@ -252,13 +252,13 @@ public interface SeriesProgressReadRepository extends Repository<DiaryEntry, UUI
                     JOIN contents completed_series ON completed_series.id = completion.content_id
                     JOIN user_series_history_states state
                       ON state.user_id = completion.user_id
-                     AND state.series_tmdb_id = ee.series_tmdb_id
+                     AND state.series_tmdb_id = watched_series.series_tmdb_id
                     JOIN users completion_user ON completion_user.id = completion.user_id
                     LEFT JOIN series_progress_metadata released
-                      ON released.series_tmdb_id = ee.series_tmdb_id
+                      ON released.series_tmdb_id = watched_series.series_tmdb_id
                     WHERE completion.user_id = :userId
                     AND completed_series.type = 'SERIES'
-                    AND completed_series.tmdb_id = ee.series_tmdb_id
+                    AND completed_series.tmdb_id = watched_series.series_tmdb_id
                     AND completion.history_revision = state.history_revision
                     AND completion.history_revision = state.computed_revision
                     AND completion.schedule_version = state.schedule_version
@@ -268,7 +268,7 @@ public interface SeriesProgressReadRepository extends Repository<DiaryEntry, UUI
                         SELECT 1
                         FROM calendar_schedule_completeness marker
                         WHERE marker.group_type = 'SERIES'
-                          AND marker.series_tmdb_id = ee.series_tmdb_id
+                          AND marker.series_tmdb_id = watched_series.series_tmdb_id
                           AND marker.season_number IS NULL
                           AND marker.region = completion_user.preferred_region
                           AND marker.language = completion_user.preferred_language
@@ -276,14 +276,7 @@ public interface SeriesProgressReadRepository extends Repository<DiaryEntry, UUI
                           AND marker.complete = TRUE
                     )
                     AND (released.regular_released_episode_count IS NULL OR
-                         released.regular_released_episode_count <= (
-                             SELECT COUNT(DISTINCT (watched_content.season_number, watched_content.episode_number))
-                             FROM diary_entries watched
-                             JOIN contents watched_content ON watched_content.id = watched.content_id
-                             WHERE watched.user_id = :userId AND watched_content.type = 'EPISODE'
-                               AND watched_content.season_number > 0
-                               AND watched_content.series_tmdb_id = ee.series_tmdb_id
-                         ))
+                         released.regular_released_episode_count <= watched_series.watched_coordinates)
                     )
                 )
                 AND (
@@ -295,7 +288,7 @@ public interface SeriesProgressReadRepository extends Repository<DiaryEntry, UUI
                     WHERE dropped.user_id = :userId
                     AND dropped.type = 'SERIES'
                     AND dropped_series.type = 'SERIES'
-                    AND dropped_series.tmdb_id = ee.series_tmdb_id
+                    AND dropped_series.tmdb_id = watched_series.series_tmdb_id
                     )
                 )
             )
