@@ -117,6 +117,11 @@ public class WatchScopeSnapshotPreparer {
             }
             Optional<CalendarScheduleCompleteness> marker = localMarker(
                     target, owner.getPreferredRegion(), owner.getPreferredLanguage());
+            if (!loaded.scope().releaseComplete()
+                    && marker.filter(value -> Boolean.TRUE.equals(value.getComplete())).isPresent()) {
+                loaded = matchingCompleteLocalScope(target, owner, now, loaded, marker.orElseThrow())
+                        .orElse(loaded);
+            }
             ConfirmedWatchScopeSnapshot snapshot = new ConfirmedWatchScopeSnapshot(target,
                     loaded.scheduleVersion(), loaded.validUntil(), loaded.scope().releaseComplete(),
                     loaded.scope().episodes().stream().sorted(Comparator
@@ -127,6 +132,21 @@ public class WatchScopeSnapshotPreparer {
         } catch (NotFoundException | TmdbUnavailableException unavailable) {
             return new LoadedScope(null, "WATCH_SCOPE_SCHEDULE_UNAVAILABLE");
         }
+    }
+
+    private Optional<VersionedCompletionScope> matchingCompleteLocalScope(
+            MediaReference target, User owner, Instant now, VersionedCompletionScope queried,
+            CalendarScheduleCompleteness marker) {
+        String region = owner.getPreferredRegion();
+        String language = owner.getPreferredLanguage();
+        Optional<VersionedCompletionScope> local = target.type() == ContentType.SERIES
+                ? completionScopeLoader.loadPersistedSeries(target.tmdbId(), region, language, now)
+                : completionScopeLoader.loadPersisted(target, region, language, now);
+        return local.filter(scope -> target.equals(scope.scope().reference())
+                && scope.scope().releaseComplete()
+                && scope.validUntil().isAfter(now)
+                && scope.scheduleVersion().equals(String.valueOf(marker.getScopeVersion()))
+                && scope.scope().episodes().equals(queried.scope().episodes()));
     }
 
     private String confirmationIssue(MediaReference target, ImportResolutionOperation.ConfirmWatchScope confirmation,

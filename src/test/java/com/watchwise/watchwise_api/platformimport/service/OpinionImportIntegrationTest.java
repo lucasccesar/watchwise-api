@@ -39,11 +39,14 @@ import com.watchwise.watchwise_api.platformimport.repository.ImportJobRepository
 import com.watchwise.watchwise_api.platformimport.service.impl.ImportUnitTransaction;
 import com.watchwise.watchwise_api.platformimport.service.impl.DeferredOpinionReplayStager;
 import com.watchwise.watchwise_api.platformimport.service.impl.ImportWorker;
+import com.watchwise.watchwise_api.platformimport.service.impl.WatchScopeSnapshotPreparer;
 import com.watchwise.watchwise_api.platformimport.service.ImportPreviewService;
 import com.watchwise.watchwise_api.user.entity.User;
 import com.watchwise.watchwise_api.user.repository.UserRepository;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -63,6 +66,8 @@ import java.time.LocalDateTime;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.HashMap;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 
@@ -103,6 +108,7 @@ class OpinionImportIntegrationTest {
     @Autowired private DeferredOpinionReplayStager deferredOpinionReplayStager;
     @Autowired private ImportPreviewService previewService;
     @Autowired private ImportWorker worker;
+    @Autowired private WatchScopeSnapshotPreparer snapshotPreparer;
     @Autowired private ObjectMapper mapper;
 
     @MockitoBean
@@ -114,7 +120,7 @@ class OpinionImportIntegrationTest {
     @BeforeEach
     void cleanDatabase() {
         jdbc.execute("TRUNCATE import_items, external_import_links, import_deferred_records, imported_watch_assertions, "
-                + "content_reviews, content_rating_passes, content_ratings, diary_entries, contents, users CASCADE");
+                + "content_reviews, content_rating_passes, content_ratings, diary_entries, contents, users, calendar_schedule_completeness CASCADE");
         when(completionScopeLoader.load(any(MediaReference.class), anyString(), anyString(), any(Instant.class)))
                 .thenReturn(new VersionedCompletionScope(new CompletionScope(MediaReference.series(SERIES_ID),
                         Set.of(new EpisodeCoordinate(1, 1), new EpisodeCoordinate(1, 2)), true),
@@ -207,6 +213,57 @@ class OpinionImportIntegrationTest {
                 owner.getId(), "initial-rating"))
                 .isEqualTo(passRating.getId());
         assertThat(reviews.findByUserIdAndContentIdOrderByCreatedAtDesc(owner.getId(), series.getId())).isEmpty();
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void restoresRatingUsingCompleteLocalScheduleOnlyWhenEveryEpisodeWasWatched(boolean completePass)
+            throws Exception {
+        User owner = createUser();
+        Content series = createContent(ContentType.SERIES, SERIES_ID, null, null, null);
+        addCompletePass(owner, series);
+        if (!completePass) {
+            jdbc.update("""
+                    DELETE FROM diary_entries d USING contents c
+                    WHERE d.content_id = c.id AND d.user_id = ? AND c.episode_number = 2
+                    """, owner.getId());
+        }
+        jdbc.update("""
+                INSERT INTO calendar_schedule_completeness (
+                    id, group_type, series_tmdb_id, region, language, expected_episode_count,
+                    complete, last_checked_at, scope_version
+                ) VALUES (?, 'SERIES', ?, 'US', 'en-US', 2, true, now(), 5)
+                """, UUID.randomUUID(), SERIES_ID);
+        MediaReference target = MediaReference.series(SERIES_ID);
+        Set<EpisodeCoordinate> coordinates = Set.of(new EpisodeCoordinate(1, 1), new EpisodeCoordinate(1, 2));
+        Instant validUntil = Instant.parse("2030-01-01T00:00:00Z");
+        when(completionScopeLoader.load(eq(target), eq("US"), eq("en-US"), any(Instant.class)))
+                .thenReturn(new VersionedCompletionScope(
+                        new CompletionScope(target, coordinates, false), "unverified-calendar", validUntil));
+        when(completionScopeLoader.loadPersistedSeries(eq(SERIES_ID), eq("US"), eq("en-US"), any(Instant.class)))
+                .thenReturn(Optional.of(new VersionedCompletionScope(
+                        new CompletionScope(target, coordinates, true), "5", validUntil)));
+
+        ImportJob job = createJob(owner);
+        ImportItem rating = createRatingItem(owner, job.getId(), "local-schedule-rating", 10, SERIES_ID);
+        rating.setPayloadJson(mapper.createObjectNode().put("score", 10).toString());
+        var prepared = snapshotPreparer.prepare(owner.getId(), rating, new HashMap<>());
+        rating.setPayloadJson(prepared.payloadJson());
+        items.saveAndFlush(rating);
+
+        apply(rating);
+
+        var restored = passRatings.findByUserIdAndContentIdAndWatchNumber(owner.getId(), series.getId(), 1);
+        if (completePass) {
+            assertThat(restored).get().extracting(ContentRatingPass::getScore).isEqualTo(10);
+        } else {
+            assertThat(restored).isEmpty();
+            assertThat(jdbc.queryForObject("""
+                    SELECT provenance::jsonb ->> 'reason' FROM import_deferred_records WHERE user_id = ?
+                    """, String.class, owner.getId())).isEqualTo("VIEWING_EVIDENCE_NOT_PROVEN");
+        }
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM diary_entries WHERE user_id = ?",
+                Long.class, owner.getId())).isEqualTo(completePass ? 2 : 1);
     }
 
     @Test
