@@ -73,18 +73,20 @@ class ImportRestartIntegrationTest {
                 item(jobId, owner.getId(), ImportRecordKind.WATCHED_SUMMARY, 0),
                 item(jobId, owner.getId(), ImportRecordKind.WATCHED_MARKER, 9),
                 item(jobId, owner.getId(), ImportRecordKind.DIARY_EVENT, 8),
+                item(jobId, owner.getId(), ImportRecordKind.DIARY_EVENT, 10),
                 item(jobId, owner.getId(), ImportRecordKind.SERIES_EXPANSION, 2)));
 
-        List<ImportItem> firstChunk = items.findApplyPending(jobId, 1, PageRequest.of(0, 3));
-        assertThat(firstChunk).extracting(ImportItem::getNormalizedKind).containsExactly(
-                ImportRecordKind.SERIES_EXPANSION, ImportRecordKind.DIARY_EVENT, ImportRecordKind.WATCHED_MARKER);
+        List<ImportItem> firstChunk = items.findApplyPending(jobId, 1, PageRequest.of(0, 1));
+        assertThat(firstChunk).extracting(ImportItem::getSourceId).containsExactly("diary_event-10");
 
         firstChunk.forEach(item -> item.setOutcome("APPLIED"));
         items.saveAllAndFlush(firstChunk);
         entityManager.clear();
 
         List<ImportItem> afterRestart = items.findApplyPending(jobId, 1, PageRequest.of(0, 20));
+        assertThat(afterRestart.getFirst().getSourceId()).isEqualTo("diary_event-8");
         assertThat(afterRestart).extracting(ImportItem::getNormalizedKind).containsExactly(
+                ImportRecordKind.DIARY_EVENT, ImportRecordKind.SERIES_EXPANSION, ImportRecordKind.WATCHED_MARKER,
                 ImportRecordKind.WATCHED_SUMMARY,
                 ImportRecordKind.REVIEW, ImportRecordKind.CURRENT_RATING,
                 ImportRecordKind.LIST_METADATA, ImportRecordKind.LIST_ITEM, ImportRecordKind.WATCHLIST_ITEM);

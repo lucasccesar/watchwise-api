@@ -449,8 +449,10 @@ public interface ImportItemRepository extends JpaRepository<ImportItem, UUID> {
     List<ImportItem> findByJobIdAndPlanGenerationAndOutcomeInOrderByOrdinalAscIdAsc(
             UUID jobId, long planGeneration, Collection<String> outcomes, Pageable pageable);
 
+    // Trakt history pages arrive newest first. Reverse the global ordinal when applying diary events.
     @Query(value = """
-            SELECT * FROM import_items item
+            SELECT item.* FROM import_items item
+            JOIN import_jobs job ON job.id = item.job_id
             WHERE item.job_id = :jobId AND item.plan_generation = :generation
               AND (item.outcome IS NULL OR item.outcome IN ('MATCHED', 'RESOLVED', 'EXPANSION_PREPARED'))
             ORDER BY CASE item.normalized_kind
@@ -464,7 +466,10 @@ public interface ImportItemRepository extends JpaRepository<ImportItem, UUID> {
                 WHEN 'LIST_ITEM' THEN 4
                 WHEN 'WATCHLIST_ITEM' THEN 5
                 ELSE 6
-            END ASC, item.ordinal ASC, item.id ASC
+            END ASC,
+            CASE WHEN job.source_format = 'TRAKT_ZIP' AND item.normalized_kind = 'DIARY_EVENT'
+                THEN item.ordinal END DESC NULLS LAST,
+            item.ordinal ASC, item.id ASC
             """, nativeQuery = true)
     List<ImportItem> findApplyPending(@Param("jobId") UUID jobId,
                                      @Param("generation") long generation, Pageable pageable);
