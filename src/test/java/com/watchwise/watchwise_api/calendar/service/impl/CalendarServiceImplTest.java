@@ -105,6 +105,25 @@ class CalendarServiceImplTest {
     }
 
     @Test
+    void upcomingSkipsHistoricalWatchedKeysWithoutGroupingMixedDateSeason() {
+        CalendarScheduleKey series = key(ContentType.SERIES, "1396");
+        CalendarInterest interest = interest(Map.of(series, Set.of(CalendarSource.IN_PROGRESS)));
+        CalendarScheduleReadModel read = new CalendarScheduleReadModel(List.of(
+                episode("1396", 1, 1, LocalDate.of(2026, 9, 1)),
+                episode("1396", 1, 2, LocalDate.of(2026, 9, 15)),
+                episode("1396", 1, 3, null)),
+                new CalendarAssemblyInput.Completeness(
+                        Set.of(new CalendarAssemblyInput.CompleteSeasonKey("1396", 1)), Set.of(series)));
+        when(interestReader.read(USER_ID)).thenReturn(interest);
+        when(snapshotStore.findForInterest(interest, "BR", "pt-BR")).thenReturn(read);
+        when(watchedReader.readWatchedKeys(eq(USER_ID), any())).thenReturn(Set.of());
+
+        assertThat(service().getUpcoming(USER_ID, 6))
+                .extracting(CalendarEventDTO::eventType).containsExactly(CalendarEventType.EPISODE);
+        verify(watchedReader).readWatchedKeys(USER_ID, Set.of(WatchedCalendarKey.episode("1396", 1, 2)));
+    }
+
+    @Test
     void returnsEmptyUpcomingWithoutScheduleReadsWhenInterestIsEmpty() {
         when(interestReader.read(USER_ID)).thenReturn(interest(Map.of()));
 

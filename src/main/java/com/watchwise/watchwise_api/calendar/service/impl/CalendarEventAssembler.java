@@ -30,6 +30,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.Predicate;
 import java.util.stream.Collectors;
 
 public class CalendarEventAssembler {
@@ -41,34 +42,52 @@ public class CalendarEventAssembler {
             .thenComparingInt(AssembledEvent::seasonNumber)
             .thenComparingInt(AssembledEvent::episodeNumber);
 
-    MonthlySchedule selectMonth(
+    SelectedSchedule selectMonth(
             YearMonth month,
             List<CalendarScheduleSnapshot> snapshots,
             String region,
             String language,
             CalendarAssemblyInput.Completeness completeness) {
+        return selectSchedule(snapshots, region, language, completeness,
+                date -> date.getYear() == month.getYear() && date.getMonth() == month.getMonth());
+    }
+
+    SelectedSchedule selectUpcoming(
+            LocalDate fromInclusive,
+            List<CalendarScheduleSnapshot> snapshots,
+            String region,
+            String language,
+            CalendarAssemblyInput.Completeness completeness) {
+        return selectSchedule(snapshots, region, language, completeness, date -> !date.isBefore(fromInclusive));
+    }
+
+    private SelectedSchedule selectSchedule(
+            List<CalendarScheduleSnapshot> snapshots,
+            String region,
+            String language,
+            CalendarAssemblyInput.Completeness completeness,
+            Predicate<LocalDate> includeDate) {
         var completeSeries = new HashSet<>(completeness.completeSeriesKeys());
         var completeSeasons = new HashSet<>(completeness.completeSeasonKeys());
-        var monthlySnapshots = new ArrayList<CalendarScheduleSnapshot>();
+        var selectedSnapshots = new ArrayList<CalendarScheduleSnapshot>();
         for (CalendarScheduleSnapshot snapshot : snapshots) {
             if (!hasValidCoordinates(snapshot) || !hasLocale(snapshot, region, language)) {
                 continue;
             }
             LocalDate date = snapshot.getReleaseDate();
-            if (date != null && date.getYear() == month.getYear() && date.getMonth() == month.getMonth()) {
-                monthlySnapshots.add(snapshot);
+            if (date != null && includeDate.test(date)) {
+                selectedSnapshots.add(snapshot);
             } else if (snapshot.getEventType() == CalendarScheduleSnapshot.EventType.EPISODE) {
-                // A group with a missing date or a date outside the month cannot group the retained episodes.
                 String seriesId = snapshot.getSeriesTmdbId();
                 completeSeries.remove(new CalendarScheduleKey(ContentType.SERIES, seriesId, language, region));
                 completeSeasons.remove(new CompleteSeasonKey(seriesId, snapshot.getSeasonNumber()));
             }
         }
-        return new MonthlySchedule(monthlySnapshots,
+        return new SelectedSchedule(selectedSnapshots,
                 new CalendarAssemblyInput.Completeness(completeSeasons, completeSeries));
     }
 
-    record MonthlySchedule(
+    record SelectedSchedule(
             List<CalendarScheduleSnapshot> snapshots,
             CalendarAssemblyInput.Completeness completeness) {
     }

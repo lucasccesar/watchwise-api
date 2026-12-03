@@ -154,10 +154,12 @@ public class CalendarServiceImpl implements CalendarService {
             return List.of();
         }
         CalendarReadResult read = readCalendar(userId);
-        Set<WatchedCalendarKey> watchedKeys = readWatchedKeys(userId, read.snapshots());
         LocalDate today = LocalDate.now(clock.withZone(ZoneId.systemDefault()));
+        var upcoming = eventAssembler.selectUpcoming(today, read.snapshots(), read.interest().preferredRegion(),
+                read.interest().preferredLanguage(), read.completeness());
         return eventAssembler.assembleUpcoming(
-                assemblyInput(read, YearMonth.from(today), read.snapshots(), read.completeness(), watchedKeys),
+                assemblyInput(read, YearMonth.from(today), upcoming.snapshots(), upcoming.completeness(),
+                        readWatchedKeys(userId, upcoming.snapshots())),
                 today, limit);
     }
 
@@ -250,8 +252,12 @@ public class CalendarServiceImpl implements CalendarService {
             Map<CalendarScheduleKey, LocalDateTime> seriesDiscoveryCheckedAt) {
         boolean synchronizedRemoteSchedule = false;
         Instant now = clock.instant();
+        Map<CalendarScheduleKey, List<CalendarScheduleSnapshot>> snapshotsByKey = new LinkedHashMap<>();
+        for (CalendarScheduleSnapshot snapshot : snapshots) {
+            snapshotsByKey.computeIfAbsent(snapshotKey(snapshot), ignored -> new ArrayList<>()).add(snapshot);
+        }
         for (CalendarScheduleKey key : activeKeys) {
-            List<CalendarScheduleSnapshot> snapshotsForKey = snapshotsForKey(snapshots, key);
+            List<CalendarScheduleSnapshot> snapshotsForKey = snapshotsByKey.getOrDefault(key, List.of());
             if (!isMissingOrDue(key, snapshotsForKey, completeness, negativeSeriesKeys,
                     seriesDiscoveryCheckedAt, now)) {
                 continue;
@@ -395,11 +401,6 @@ public class CalendarServiceImpl implements CalendarService {
         return snapshots.isEmpty() || snapshots.stream().anyMatch(snapshot -> snapshot.getNextCheckAt()
                 .isBefore(LocalDateTime.ofInstant(now, ZoneOffset.UTC))
                 || snapshot.getNextCheckAt().isEqual(LocalDateTime.ofInstant(now, ZoneOffset.UTC)));
-    }
-
-    private List<CalendarScheduleSnapshot> snapshotsForKey(
-            Collection<CalendarScheduleSnapshot> snapshots, CalendarScheduleKey key) {
-        return snapshots.stream().filter(snapshot -> key.equals(snapshotKey(snapshot))).toList();
     }
 
     private CalendarScheduleKey snapshotKey(CalendarScheduleSnapshot snapshot) {
