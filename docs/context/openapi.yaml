@@ -3599,10 +3599,9 @@ paths:
           in: query
           description: >
             Quando informado, cada lista no array content vem com containsContent preenchido
-            (true/false) em vez de null, indicando se esse content já está na lista — pensado pra
-            tela de "adicionar a uma lista" a partir da tela de um content marcar as listas que já
-            o contêm. Um contentId que não existe simplesmente resolve containsContent=false pra
-            todas as listas, sem erro.
+            (true/false) em vez de null, indicando se esse conteúdo está na lista. Um contentId
+            inexistente resolve containsContent=false em todas as listas. Para o seletor do
+            usuário autenticado, use GET /users/me/lists/content-picker.
           schema: { type: string, format: uuid }
       responses:
         "200":
@@ -3620,6 +3619,43 @@ paths:
         "400": { description: "Número/tamanho de página inválido, sortBy desconhecido, ou userId não é um UUID válido" }
         "403": { description: "Perfil do dono é privado e o viewer não é o dono nem o segue com status aceito" }
         "404": { description: Usuário não encontrado }
+
+  /users/me/lists/content-picker:
+    get:
+      tags: [Lists]
+      summary: Listar opções do seletor de conteúdo
+      description: >-
+        Retorna somente as listas do usuário autenticado, inclusive privadas e de seguidores.
+        As listas são ordenadas pelo rank crescente e, em caso de empate, pelo UUID.
+        A contagem inclui itens de mídia e listas filhas. O pertencimento considera somente
+        itens de mídia diretamente vinculados à lista. Um contentId inexistente devolve false
+        em todas as listas.
+      parameters:
+        - $ref: "#/components/parameters/page"
+        - name: size
+          in: query
+          description: Página de dez opções. Se omitido, assume 10. Valores maiores são limitados a 10.
+          schema: { type: integer, minimum: 10, default: 10 }
+        - name: contentId
+          in: query
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Opções do seletor
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/PageMeta"
+                  - type: object
+                    required: [content]
+                    properties:
+                      content:
+                        type: array
+                        items: { $ref: "#/components/schemas/UserListPickerOption" }
+        "400": { description: Parâmetros de paginação ou UUID inválidos }
+        "401": { description: Autenticação necessária }
 
   /users/me/liked-lists:
     get:
@@ -6935,6 +6971,20 @@ components:
       type: string
       description: Modo interno da consulta; a rota determina MY, USER ou DISCOVER.
       enum: [MY, USER, DISCOVER]
+
+    UserListPickerOption:
+      type: object
+      required: [id, name, visibility, itemScope, itemsCount, containsContent]
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        visibility: { type: string, enum: [PUBLIC, FOLLOWERS, PRIVATE] }
+        itemScope:
+          type: string
+          enum: [MOVIE_OR_SERIES, SEASON, EPISODE, LIST, MIXED, null]
+          nullable: true
+        itemsCount: { type: integer, format: int64, minimum: 0 }
+        containsContent: { type: boolean }
 
     UserListCardPage:
       allOf:

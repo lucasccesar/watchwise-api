@@ -33,6 +33,19 @@ public interface UserListRepository extends JpaRepository<UserList, UUID> {
 
     Page<UserList> findByUserId(UUID userId, Pageable pageable);
 
+    @Query(value = """
+            SELECT l.id AS id, l.name AS name, l.visibility AS visibility
+            FROM UserList l WHERE l.user.id = :ownerId
+            ORDER BY l.rank ASC NULLS LAST, l.id ASC
+            """, countQuery = "SELECT COUNT(l) FROM UserList l WHERE l.user.id = :ownerId")
+    Page<PickerList> findPickerPage(@Param("ownerId") UUID ownerId, Pageable pageable);
+
+    interface PickerList {
+        UUID getId();
+        String getName();
+        UserListVisibility getVisibility();
+    }
+
     Page<UserList> findByUserIdAndVisibilityIn(UUID userId, Collection<UserListVisibility> visibilities, Pageable pageable);
 
     Page<UserList> findByVisibilityOrderByLikesCountDescCreatedAtDescIdDesc(

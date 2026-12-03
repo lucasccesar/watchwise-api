@@ -16,6 +16,7 @@ import com.watchwise.watchwise_api.userlist.dto.UserListPatchDTO;
 import com.watchwise.watchwise_api.userlist.dto.UserListProgressResponseDTO;
 import com.watchwise.watchwise_api.userlist.dto.UserListProgressScreenDTO;
 import com.watchwise.watchwise_api.userlist.dto.UserListResponseDTO;
+import com.watchwise.watchwise_api.userlist.dto.UserListPickerOptionDTO;
 import com.watchwise.watchwise_api.userlist.dto.UserListCardDTO;
 import com.watchwise.watchwise_api.userlist.dto.UserListViewItemType;
 import com.watchwise.watchwise_api.userlist.dto.UserListViewQueryMode;
@@ -116,6 +117,15 @@ public class UserListController {
             }
         }
         return null;
+    }
+
+    @GetMapping("/users/me/lists/content-picker")
+    public ResponseEntity<PageResponseDTO<UserListPickerOptionDTO>> getOwnedListPicker(
+            @RequestParam UUID contentId,
+            @RequestParam(required = false) Integer page,
+            @RequestParam(required = false) Integer size) {
+        return ResponseEntity.ok(PageResponseDTO.of(
+                userListService.getOwnedListPicker(getCurrentUserId(), contentId, page, size)));
     }
 
     @GetMapping("/users/{userId}/lists")

@@ -148,6 +148,86 @@ class UserListControllerIntegrationTest {
     @MockitoBean
     private TmdbClient tmdbClient;
 
+    @Test
+    void pickerReturnsOnlyOwnedListFieldsWithCurrentMembership() throws Exception {
+        RegisteredUser owner = registerUser("pickerowner");
+        RegisteredUser other = registerUser("pickerother");
+        User ownerEntity = userRepository.findById(owner.id()).orElseThrow();
+        User otherEntity = userRepository.findById(other.id()).orElseThrow();
+        UserList privateList = persistList(ownerEntity, "Private", UserListVisibility.PRIVATE);
+        UserList nestedList = persistList(ownerEntity, "Nested", UserListVisibility.PUBLIC);
+        UserList child = persistList(otherEntity, "Other user's list", UserListVisibility.PUBLIC);
+        UserListItem item = persistContentItem(privateList, "picker-series", ContentType.SERIES, 1);
+        persistNestedListItem(nestedList, child, 1);
+        jdbcTemplate.update("update user_lists set rank = 1 where id = ?", privateList.getId());
+        jdbcTemplate.update("update user_lists set rank = 2 where id = ?", nestedList.getId());
+        String contentId = item.getContent().getId().toString();
+
+        mockMvc.perform(get("/users/me/lists/content-picker").cookie(owner.accessToken())
+                        .param("contentId", contentId).param("userId", other.id().toString()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalElements").value(2))
+                .andExpect(jsonPath("$.content[0].id").value(privateList.getId().toString()))
+                .andExpect(jsonPath("$.content[0].name").value("Private"))
+                .andExpect(jsonPath("$.content[0].visibility").value("PRIVATE"))
+                .andExpect(jsonPath("$.content[0].itemsCount").value(1))
+                .andExpect(jsonPath("$.content[0].itemScope").value("MOVIE_OR_SERIES"))
+                .andExpect(jsonPath("$.content[0].containsContent").value(true))
+                .andExpect(jsonPath("$.content[0].watchedPercentage").doesNotExist())
+                .andExpect(jsonPath("$.content[0].previewItems").doesNotExist())
+                .andExpect(jsonPath("$.content[1].id").value(nestedList.getId().toString()))
+                .andExpect(jsonPath("$.content[1].itemScope").value("LIST"))
+                .andExpect(jsonPath("$.content[1].itemsCount").value(1))
+                .andExpect(jsonPath("$.content[1].containsContent").value(false));
+
+        userListItemRepository.deleteById(item.getId());
+        mockMvc.perform(get("/users/me/lists/content-picker").cookie(owner.accessToken())
+                        .param("contentId", contentId))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.content[0].itemsCount").value(0))
+                .andExpect(jsonPath("$.content[0].itemScope").value(nullValue()))
+                .andExpect(jsonPath("$.content[0].containsContent").value(false));
+        verifyNoInteractions(tmdbClient);
+    }
+
+    @Test
+    void pickerRequiresAuthenticationAndSeparatesEmptyPages() throws Exception {
+        RegisteredUser owner = registerUser("pickerpages");
+        User entity = userRepository.findById(owner.id()).orElseThrow();
+        String absent = UUID.randomUUID().toString();
+
+        mockMvc.perform(get("/users/me/lists/content-picker").param("contentId", absent))
+                .andExpect(status().isUnauthorized());
+        mockMvc.perform(get("/users/me/lists/content-picker").cookie(owner.accessToken()))
+                .andExpect(status().isBadRequest());
+        mockMvc.perform(get("/users/me/lists/content-picker").cookie(owner.accessToken())
+                        .param("contentId", absent))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalElements").value(0))
+                .andExpect(jsonPath("$.content.length()").value(0));
+
+        for (int index = 1; index <= 11; index++) {
+            UserList list = persistList(entity, "List " + index, true);
+            jdbcTemplate.update("update user_lists set rank = ? where id = ?", 12 - index, list.getId());
+        }
+        mockMvc.perform(get("/users/me/lists/content-picker").cookie(owner.accessToken())
+                        .param("contentId", absent).param("page", "1").param("size", "10"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.content[0].name").value("List 11"))
+                .andExpect(jsonPath("$.content.length()").value(10))
+                .andExpect(jsonPath("$.totalElements").value(11))
+                .andExpect(jsonPath("$.hasNext").value(true));
+        mockMvc.perform(get("/users/me/lists/content-picker").cookie(owner.accessToken())
+                        .param("contentId", absent).param("page", "2").param("size", "10"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.content[0].name").value("List 1"))
+                .andExpect(jsonPath("$.content.length()").value(1))
+                .andExpect(jsonPath("$.page").value(2))
+                .andExpect(jsonPath("$.hasNext").value(false));
+        verifyNoInteractions(tmdbClient);
+    }
+
+
     @BeforeEach
     void setUp() {
         likeRepository.deleteAll();

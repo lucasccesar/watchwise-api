@@ -44,6 +44,7 @@ import com.watchwise.watchwise_api.userlist.dto.UserListProgressAggregateDTO;
 import com.watchwise.watchwise_api.userlist.dto.UserListProgressResponseDTO;
 import com.watchwise.watchwise_api.userlist.dto.UserListProgressScreenDTO;
 import com.watchwise.watchwise_api.userlist.dto.UserListResponseDTO;
+import com.watchwise.watchwise_api.userlist.dto.UserListPickerOptionDTO;
 import com.watchwise.watchwise_api.userlist.entity.UserList;
 import com.watchwise.watchwise_api.userlist.entity.UserListItem;
 import com.watchwise.watchwise_api.userlist.entity.UserListVisibility;
@@ -106,6 +107,23 @@ public class UserListServiceImpl implements UserListService {
     private static final int USER_LIST_PAGE_SIZE = 10;
     private static final Set<String> GENERIC_SORT_FIELDS = Set.of("rank", "updatedAt", "name", "likesCount");
     private static final Set<String> AGGREGATE_SORT_FIELDS = Set.of("itemsCount", "commentsCount");
+
+    @Override
+    @Transactional(readOnly = true)
+    public Page<UserListPickerOptionDTO> getOwnedListPicker(UUID ownerId, UUID contentId, Integer page, Integer size) {
+        validateUserListPageSize(size);
+        PageRequest request = pageRequestFactory.build(page, size, USER_LIST_PAGE_SIZE);
+        Page<UserListRepository.PickerList> lists = userListRepository.findPickerPage(ownerId, request);
+        List<UUID> ids = lists.getContent().stream().map(UserListRepository.PickerList::getId).toList();
+
+        Map<UUID, Long> counts = userListItemService.getItemsCountByListIds(ids);
+        Map<UUID, Long> nestedCounts = userListItemService.countNestedListsByListIds(ids);
+        Map<UUID, UserListItemScope> scopes = userListItemService.getItemScopeByListIds(ids, nestedCounts);
+        Set<UUID> containing = userListItemService.getListIdsContainingContent(ids, contentId);
+        return lists.map(list -> new UserListPickerOptionDTO(
+                list.getId(), list.getName(), list.getVisibility(), scopes.get(list.getId()),
+                counts.getOrDefault(list.getId(), 0L), containing.contains(list.getId())));
+    }
 
     @Override
     public Page<UserListResponseDTO> getUserLists(UUID viewerId, UUID userId, Integer pageNumber, Integer pageSize,
