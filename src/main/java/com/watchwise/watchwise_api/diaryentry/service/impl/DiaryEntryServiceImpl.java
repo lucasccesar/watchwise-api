@@ -1095,51 +1095,37 @@ public class DiaryEntryServiceImpl implements DiaryEntryService {
                 ? TmdbClient.LANGUAGE_INDEPENDENT_LOOKUP_LANGUAGE
                 : viewer.getPreferredLanguage();
         String region = viewer == null ? null : viewer.getPreferredRegion();
-        Map<UUID, List<ContentReviewResponseDTO>> reviewsByOwner = reviews.stream()
+        List<ContentReviewResponseDTO> visibleReviews = reviews.stream()
                 .filter(review -> review != null && review.id() != null && review.userId() != null)
-                .collect(Collectors.groupingBy(
-                        ContentReviewResponseDTO::userId,
-                        LinkedHashMap::new,
-                        Collectors.toList()));
+                .filter(review -> review.content() != null && review.content().type() != null)
+                .toList();
+        List<ContentCardSpec> contentSpecs = visibleReviews.stream().map(ContentReviewResponseDTO::content)
+                .map(content -> new ContentCardSpec(toCoordinate(content), null, null, null, content.runtimeMinutes()))
+                .toList();
+        List<ContentCardSpec> seriesSpecs = !includeSeriesPresentation ? List.of() : visibleReviews.stream()
+                .map(ContentReviewResponseDTO::content)
+                .filter(this::hasSeriesPresentation)
+                .map(content -> new ContentCardSpec(
+                        new ContentCoordinate(ContentType.SERIES, content.seriesTmdbId(), null, null, null),
+                        null, null, null, null))
+                .toList();
+        List<ContentCardSpec> specs = distinctCardSpecs(
+                java.util.stream.Stream.concat(contentSpecs.stream(), seriesSpecs.stream()).toList());
+        if (specs.isEmpty()) return Map.of();
+
+        Map<ContentCoordinate, ContentCardDTO> cards = contentCardAssembler.assemble(specs,
+                new ContentCardContext(language, region, null, viewerId), cardFields(false, viewerId));
+        if (cards == null) return Map.of();
+
         Map<UUID, ReviewCardPresentation> cardsByReviewId = new LinkedHashMap<>();
-        for (Map.Entry<UUID, List<ContentReviewResponseDTO>> ownerGroup : reviewsByOwner.entrySet()) {
-            List<ContentCardSpec> contentSpecs = ownerGroup.getValue().stream()
-                    .map(ContentReviewResponseDTO::content)
-                    .filter(content -> content != null && content.type() != null)
-                    .map(content -> new ContentCardSpec(
-                            toCoordinate(content), null, null, null, content.runtimeMinutes()))
-                    .toList();
-            List<ContentCardSpec> seriesSpecs = !includeSeriesPresentation ? List.of() : ownerGroup.getValue().stream()
-                    .map(ContentReviewResponseDTO::content)
-                    .filter(this::hasSeriesPresentation)
-                    .map(content -> new ContentCardSpec(
-                            new ContentCoordinate(ContentType.SERIES, content.seriesTmdbId(), null, null, null),
-                            null, null, null, null))
-                    .toList();
-            List<ContentCardSpec> specs = distinctCardSpecs(
-                    java.util.stream.Stream.concat(contentSpecs.stream(), seriesSpecs.stream()).toList());
-            if (specs.isEmpty()) {
-                continue;
-            }
-            Map<ContentCoordinate, ContentCardDTO> cards = contentCardAssembler.assemble(
-                    specs,
-                    new ContentCardContext(language, region, ownerGroup.getKey(), viewerId),
-                    cardFields(false, viewerId));
-            if (cards == null) {
-                continue;
-            }
-            ownerGroup.getValue().forEach(review -> {
-                ContentRefDTO content = review.content();
-                if (content != null && content.type() != null) {
-                    ContentCardDTO seriesCard = hasSeriesPresentation(content)
-                            ? cards.get(new ContentCoordinate(ContentType.SERIES, content.seriesTmdbId(), null, null, null))
-                            : null;
-                    cardsByReviewId.put(review.id(), new ReviewCardPresentation(
-                            cards.get(toCoordinate(content)),
-                            seriesCard == null ? null : seriesCard.title(),
-                            seriesCard == null ? null : seriesCard.posterPath()));
-                }
-            });
+        for (ContentReviewResponseDTO review : visibleReviews) {
+            ContentRefDTO content = review.content();
+            ContentCardDTO seriesCard = includeSeriesPresentation && hasSeriesPresentation(content)
+                    ? cards.get(new ContentCoordinate(ContentType.SERIES, content.seriesTmdbId(), null, null, null))
+                    : null;
+            cardsByReviewId.put(review.id(), new ReviewCardPresentation(cards.get(toCoordinate(content)),
+                    seriesCard == null ? null : seriesCard.title(),
+                    seriesCard == null ? null : seriesCard.posterPath()));
         }
         return cardsByReviewId;
     }

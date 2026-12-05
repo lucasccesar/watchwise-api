@@ -2046,7 +2046,7 @@ class DiaryEntryServiceImplTest {
             assertThat(review.comment()).isEqualTo("Great movie");
         });
         verify(contentCardAssembler).assemble(anyCollection(), cardContextCaptor.capture(), anySet());
-        assertThat(cardContextCaptor.getValue().posterUserId()).isEqualTo(marinaId);
+        assertThat(cardContextCaptor.getValue().posterUserId()).isNull();
     }
 
     @Test
@@ -2214,15 +2214,22 @@ class DiaryEntryServiceImplTest {
         when(diaryEntryMapper.diaryEntryToResponseDto(secondEntry, false, List.of())).thenReturn(secondMapped);
         when(userContentPosterService.findByUserAndContentPairs(List.of(firstKey, secondKey)))
                 .thenReturn(Map.of(firstKey, firstPoster, secondKey, secondPoster));
+        ContentCardDTO sharedCard = cardFor(fightClub, "Fight Club", ContentPreviewStatus.AVAILABLE);
+        var spec = new ContentCardSpec(ContentCoordinate.from(fightClub), null, null, null, firstMapped.content().runtimeMinutes());
+        when(contentCardAssembler.assemble(anyCollection(), any(ContentCardContext.class), anySet()))
+                .thenReturn(Map.of(spec.coordinate(), sharedCard));
 
         Page<ContentReviewResponseDTO> result = diaryEntryService.getReviewsForContent(
                 lucasId, fightClub.getId(), 1, 10);
 
         assertThat(result.getContent()).extracting(ContentReviewResponseDTO::customPosterUrl)
                 .containsExactly(firstPoster, secondPoster);
+        assertThat(result.getContent()).extracting(ContentReviewResponseDTO::card)
+                .containsExactly(sharedCard, sharedCard);
         verify(userContentPosterService).findByUserAndContentPairs(List.of(firstKey, secondKey));
         verify(userContentPosterService, never()).findByUserAndContentIds(any(), any());
-        verify(contentCardAssembler, times(2)).assemble(anyCollection(), any(ContentCardContext.class), anySet());
+        verify(contentCardAssembler).assemble(eq(List.of(spec)), cardContextCaptor.capture(), anySet());
+        assertThat(cardContextCaptor.getValue().viewerId()).isEqualTo(lucasId);
     }
 
     @Test
