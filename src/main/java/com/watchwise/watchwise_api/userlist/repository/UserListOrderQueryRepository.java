@@ -1,8 +1,10 @@
 package com.watchwise.watchwise_api.userlist.repository;
 
 import lombok.RequiredArgsConstructor;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.jdbc.core.namedparam.MapSqlParameterSource;
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
+import org.springframework.jdbc.support.SqlArrayValue;
 import org.springframework.stereotype.Repository;
 
 import java.time.LocalDateTime;
@@ -65,6 +67,33 @@ public class UserListOrderQueryRepository {
                 .stream().collect(Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue));
     }
 
+    public List<ListRank> findOwnedListRanks(UUID ownerId) {
+        return jdbc.query("""
+                SELECT id, rank FROM user_lists WHERE user_id = :ownerId ORDER BY rank, id
+                """, Map.of("ownerId", ownerId), (rs, row) -> new ListRank(rs.getObject("id", UUID.class),
+                rs.getObject("rank", Integer.class)));
+    }
+
+    public void applyListRanks(UUID ownerId, int offset, Map<UUID, Integer> ranks, Map<UUID, LocalDateTime> movedAt) {
+        List<UUID> ids = List.copyOf(ranks.keySet());
+        int parked = jdbc.update("""
+                UPDATE user_lists SET rank = rank + :offset WHERE user_id = :ownerId AND id IN (:ids)
+                """, Map.of("ownerId", ownerId, "offset", offset, "ids", ids));
+        if (parked != ids.size()) throw new DataIntegrityViolationException("Unexpected owner list count while parking ranks");
+
+        int settled = jdbc.update("""
+                UPDATE user_lists AS list SET rank = ranks.position,
+                    updated_at = COALESCE(ranks.moved_at, list.updated_at)
+                FROM unnest(CAST(:ids AS uuid[]), CAST(:positions AS integer[]), CAST(:movedAt AS timestamp[]))
+                  AS ranks(id, position, moved_at)
+                WHERE list.user_id = :ownerId AND list.id = ranks.id
+                """, Map.of("ownerId", ownerId,
+                "ids", new SqlArrayValue("uuid", ids.toArray(UUID[]::new)),
+                "positions", new SqlArrayValue("integer", ids.stream().map(ranks::get).toArray(Integer[]::new)),
+                "movedAt", new SqlArrayValue("timestamp", ids.stream().map(movedAt::get).toArray(LocalDateTime[]::new))));
+        if (settled != ids.size()) throw new DataIntegrityViolationException("Unexpected owner list count while settling ranks");
+    }
+
     public Map<UUID, ItemOrderState> findItemPositions(UUID listId, Collection<UUID> itemIds) {
         if (itemIds.isEmpty()) return Map.of();
         return jdbc.query("""
@@ -77,14 +106,32 @@ public class UserListOrderQueryRepository {
                 .stream().collect(Collectors.toMap(ItemOrderState::id, Function.identity()));
     }
 
-    public int countLists(UUID ownerId) {
-        return jdbc.queryForObject("SELECT COUNT(*) FROM user_lists WHERE user_id = :ownerId",
-                Map.of("ownerId", ownerId), Integer.class);
+    public List<ItemOrderState> findListItemOrderStates(UUID listId) {
+        return jdbc.query("""
+                SELECT id, position, child_list_id FROM user_list_items WHERE user_list_id = :listId ORDER BY position, id
+                """, Map.of("listId", listId), (rs, row) -> new ItemOrderState(rs.getObject("id", UUID.class),
+                rs.getInt("position"), rs.getObject("child_list_id", UUID.class)));
     }
 
-    public int countItems(UUID listId) {
-        return jdbc.queryForObject("SELECT COUNT(*) FROM user_list_items WHERE user_list_id = :listId",
-                Map.of("listId", listId), Integer.class);
+    public void applyItemPositions(UUID listId, int offset, Map<UUID, Integer> positions, Map<UUID, LocalDateTime> movedAt) {
+        List<UUID> ids = List.copyOf(positions.keySet());
+        var params = new MapSqlParameterSource().addValue("listId", listId).addValue("offset", offset)
+                .addValue("ids", new SqlArrayValue("uuid", ids.toArray(UUID[]::new)))
+                .addValue("positions", new SqlArrayValue("integer", ids.stream().map(positions::get).toArray(Integer[]::new)))
+                .addValue("movedAt", new SqlArrayValue("timestamp", ids.stream().map(movedAt::get).toArray(LocalDateTime[]::new)));
+        int parked = jdbc.update("""
+                UPDATE user_list_items SET position = position + :offset
+                WHERE user_list_id = :listId AND id = ANY(CAST(:ids AS uuid[]))
+                """, params);
+        if (parked != ids.size()) throw new DataIntegrityViolationException("Unexpected list item count while parking positions");
+
+        int settled = jdbc.update("""
+                UPDATE user_list_items AS item SET position = final.position, updated_at = COALESCE(final.moved_at, item.updated_at)
+                FROM unnest(CAST(:ids AS uuid[]), CAST(:positions AS integer[]), CAST(:movedAt AS timestamp[]))
+                  AS final(id, position, moved_at)
+                WHERE item.user_list_id = :listId AND item.id = final.id
+                """, params);
+        if (settled != ids.size()) throw new DataIntegrityViolationException("Unexpected list item count while settling positions");
     }
 
     public void parkList(UUID ownerId, UUID listId, int position) {
@@ -140,6 +187,8 @@ public class UserListOrderQueryRepository {
     }
 
     public record ListOrderRow(UUID id, int position, String label) { }
+
+    public record ListRank(UUID id, Integer position) { }
 
     public record ItemOrderState(UUID id, int position, UUID childListId) { }
 }

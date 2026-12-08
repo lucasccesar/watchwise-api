@@ -184,6 +184,7 @@ class UserListItemOrderControllerIntegrationTest {
                 .andExpect(status().isOk()).andReturn();
         String newRevision = com.jayway.jsonpath.JsonPath.read(moved.getResponse().getContentAsString(), "$.revision");
         assertThat(newRevision).isNotEqualTo(revision);
+        assertThat(Long.parseLong(newRevision)).isEqualTo(Long.parseLong(revision) + 2);
         assertThat(jdbcTemplate.queryForObject("SELECT position FROM user_list_items WHERE id = ?", Integer.class,
                 items.get(30).getId())).isEqualTo(6);
 

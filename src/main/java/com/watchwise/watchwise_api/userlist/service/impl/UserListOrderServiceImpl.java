@@ -31,10 +31,14 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.LocalDateTime;
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.stream.Collectors;
@@ -116,28 +120,64 @@ public class UserListOrderServiceImpl implements UserListOrderService {
         long currentRevision = currentListRevision(userId);
         assertExpectedRevision(patch.revision(), currentRevision);
         validateMoves(patch.moves());
-        Map<UUID, Integer> positions = orderQueries.findListPositions(userId, referencedIds(patch.moves()));
-        assertAllTargetsPresent(referencedIds(patch.moves()), positions.keySet(), "List move target was not found");
+        List<UserListOrderQueryRepository.ListRank> ranks = orderQueries.findOwnedListRanks(userId);
+        Set<UUID> ownedIds = ranks.stream().map(UserListOrderQueryRepository.ListRank::id).collect(Collectors.toSet());
+        assertAllTargetsPresent(referencedIds(patch.moves()), ownedIds, "List move target was not found");
 
-        int count = orderQueries.countLists(userId);
         try {
-            for (UserListOrderMoveDTO move : patch.moves()) {
-                Map<UUID, Integer> latest = orderQueries.findListPositions(userId,
-                        Set.of(move.movedId(), move.anchorId()));
-                Integer oldPosition = latest.get(move.movedId());
-                Integer anchorPosition = latest.get(move.anchorId());
-                if (oldPosition == null || anchorPosition == null) {
-                    throw new BadRequestException("List move target was not found");
+            if (hasContiguousRanks(ranks)) {
+                RankChanges changes = applyMoves(ranks.stream().map(UserListOrderQueryRepository.ListRank::id).toList(), patch.moves());
+                if (!changes.positions().isEmpty()) {
+                    orderQueries.applyListRanks(userId, ranks.size(), changes.positions(), changes.movedAt());
                 }
-                int targetPosition = targetPosition(oldPosition, anchorPosition, move.side());
-                if (targetPosition != oldPosition) {
-                    applyListMove(userId, move.movedId(), oldPosition, targetPosition, count);
-                }
+            } else {
+                reorderLegacyListRanks(userId, patch.moves(), ranks.size());
             }
         } catch (DataIntegrityViolationException exception) {
             throw new ConflictException("Lists could not be reordered due to a concurrent update");
         }
         return new UserListOrderRevisionDTO(Long.toString(currentListRevision(userId)));
+    }
+
+    private boolean hasContiguousRanks(List<UserListOrderQueryRepository.ListRank> ranks) {
+        for (int index = 0; index < ranks.size(); index++) {
+            if (!Objects.equals(ranks.get(index).position(), index + 1)) return false;
+        }
+        return true;
+    }
+
+    private RankChanges applyMoves(List<UUID> original, List<UserListOrderMoveDTO> moves) {
+        List<UUID> order = new ArrayList<>(original);
+        Map<UUID, LocalDateTime> movedAt = new LinkedHashMap<>();
+        for (UserListOrderMoveDTO move : moves) {
+            int oldIndex = order.indexOf(move.movedId());
+            int newIndex = targetPosition(oldIndex, order.indexOf(move.anchorId()), move.side());
+            if (oldIndex != newIndex) {
+                order.add(newIndex, order.remove(oldIndex));
+                movedAt.put(move.movedId(), LocalDateTime.now());
+            }
+        }
+        if (movedAt.isEmpty()) return new RankChanges(Map.of(), Map.of());
+
+        Map<UUID, Integer> finalRanks = new LinkedHashMap<>();
+        for (int index = 0; index < order.size(); index++) {
+            UUID id = order.get(index);
+            if (!id.equals(original.get(index)) || movedAt.containsKey(id)) finalRanks.put(id, index + 1);
+        }
+        return new RankChanges(finalRanks, movedAt);
+    }
+
+    private record RankChanges(Map<UUID, Integer> positions, Map<UUID, LocalDateTime> movedAt) {}
+
+    private void reorderLegacyListRanks(UUID userId, List<UserListOrderMoveDTO> moves, int count) {
+        for (UserListOrderMoveDTO move : moves) {
+            Map<UUID, Integer> latest = orderQueries.findListPositions(userId, Set.of(move.movedId(), move.anchorId()));
+            Integer oldPosition = latest.get(move.movedId());
+            Integer anchorPosition = latest.get(move.anchorId());
+            if (oldPosition == null || anchorPosition == null) throw new BadRequestException("List move target was not found");
+            int newPosition = targetPosition(oldPosition, anchorPosition, move.side());
+            if (newPosition != oldPosition) applyListMove(userId, move.movedId(), oldPosition, newPosition, count);
+        }
     }
 
     @Override
@@ -152,32 +192,51 @@ public class UserListOrderServiceImpl implements UserListOrderService {
         assertExpectedRevision(patch.revision(), currentRevision);
         validateMoves(patch.moves());
         Set<UUID> allTargetIds = referencedIds(patch.moves());
-        Map<UUID, UserListOrderQueryRepository.ItemOrderState> initialStates =
-                orderQueries.findItemPositions(listId, allTargetIds);
+        List<UserListOrderQueryRepository.ItemOrderState> items = orderQueries.findListItemOrderStates(listId);
+        Map<UUID, UserListOrderQueryRepository.ItemOrderState> initialStates = items.stream()
+                .collect(Collectors.toMap(UserListOrderQueryRepository.ItemOrderState::id, item -> item));
         assertAllTargetsPresent(allTargetIds, initialStates.keySet(), "List item move target was not found");
-        assertNestedTargetsVisible(userId, initialStates.values());
-
-        int count = orderQueries.countItems(listId);
         try {
-            for (UserListOrderMoveDTO move : patch.moves()) {
-                Map<UUID, UserListOrderQueryRepository.ItemOrderState> latest =
-                        orderQueries.findItemPositions(listId, Set.of(move.movedId(), move.anchorId()));
-                UserListOrderQueryRepository.ItemOrderState moved = latest.get(move.movedId());
-                UserListOrderQueryRepository.ItemOrderState anchor = latest.get(move.anchorId());
-                if (moved == null || anchor == null) {
-                    throw new BadRequestException("List item move target was not found");
+            if (isContiguousContentList(items)) {
+                RankChanges changes = applyMoves(items.stream().map(UserListOrderQueryRepository.ItemOrderState::id).toList(),
+                        patch.moves());
+                if (!changes.positions().isEmpty()) {
+                    orderQueries.applyItemPositions(listId, items.size(), changes.positions(), changes.movedAt());
                 }
-                assertNestedTargetsVisible(userId, List.of(moved, anchor));
-                assertNoInaccessibleNestedListBetween(userId, listId, moved.position(), anchor.position());
-                int targetPosition = targetPosition(moved.position(), anchor.position(), move.side());
-                if (targetPosition != moved.position()) {
-                    applyItemMove(listId, move.movedId(), moved.position(), targetPosition, count);
-                }
+            } else {
+                assertNestedTargetsVisible(userId, allTargetIds.stream().map(initialStates::get).toList());
+                reorderItemsWithExistingChecks(userId, listId, patch.moves(), items.size());
             }
         } catch (DataIntegrityViolationException exception) {
             throw new ConflictException("List items could not be reordered due to a concurrent update");
         }
         return new UserListOrderRevisionDTO(Long.toString(currentItemRevision(userId, listId)));
+    }
+
+    private boolean isContiguousContentList(List<UserListOrderQueryRepository.ItemOrderState> items) {
+        for (int index = 0; index < items.size(); index++) {
+            var item = items.get(index);
+            if (item.childListId() != null || item.position() != index + 1) return false;
+        }
+        return true;
+    }
+
+    private void reorderItemsWithExistingChecks(UUID userId, UUID listId, List<UserListOrderMoveDTO> moves, int count) {
+        for (UserListOrderMoveDTO move : moves) {
+            Map<UUID, UserListOrderQueryRepository.ItemOrderState> latest =
+                    orderQueries.findItemPositions(listId, Set.of(move.movedId(), move.anchorId()));
+            UserListOrderQueryRepository.ItemOrderState moved = latest.get(move.movedId());
+            UserListOrderQueryRepository.ItemOrderState anchor = latest.get(move.anchorId());
+            if (moved == null || anchor == null) {
+                throw new BadRequestException("List item move target was not found");
+            }
+            assertNestedTargetsVisible(userId, List.of(moved, anchor));
+            assertNoInaccessibleNestedListBetween(userId, listId, moved.position(), anchor.position());
+            int targetPosition = targetPosition(moved.position(), anchor.position(), move.side());
+            if (targetPosition != moved.position()) {
+                applyItemMove(listId, move.movedId(), moved.position(), targetPosition, count);
+            }
+        }
     }
 
     private void applyListMove(UUID userId, UUID movedId, int oldPosition, int newPosition, int count) {

@@ -186,6 +186,79 @@ class UserListOrderControllerIntegrationTest {
     }
 
     @Test
+    void shouldApplyTheFinalListOrderWithTwoRankUpdates() throws Exception {
+        RegisteredUser owner = registerUser("listorder-bulk-owner");
+        User user = userRepository.findById(owner.id()).orElseThrow();
+        LocalDateTime fixtureTime = LocalDateTime.of(2026, 10, 1, 12, 0);
+        List<UserList> records = new ArrayList<>();
+        for (int index = 1; index <= 6; index++) {
+            records.add(UserList.builder().user(user).name("List " + index).visibility(UserListVisibility.PRIVATE)
+                    .rank(index).createdAt(fixtureTime).updatedAt(fixtureTime).build());
+        }
+        List<UserList> lists = userListRepository.saveAllAndFlush(records);
+        long before = jdbcTemplate.queryForObject("SELECT user_list_order_revision FROM users WHERE id = ?",
+                Long.class, owner.id());
+        String request = """
+                {"revision":"%s","moves":[
+                  {"movedId":"%s","anchorId":"%s","side":"AFTER"},
+                  {"movedId":"%s","anchorId":"%s","side":"BEFORE"},
+                  {"movedId":"%s","anchorId":"%s","side":"AFTER"}
+                ]}
+                """.formatted(before, lists.get(0).getId(), lists.get(5).getId(), lists.get(2).getId(),
+                lists.get(1).getId(), lists.get(4).getId(), lists.get(2).getId());
+        MvcResult moved = mockMvc.perform(patch("/users/me/lists/order")
+                        .cookie(owner.accessToken(), owner.csrfToken())
+                        .header("X-XSRF-TOKEN", owner.csrfToken().getValue())
+                        .contentType(MediaType.APPLICATION_JSON).content(request))
+                .andExpect(status().isOk()).andReturn();
+
+        assertThat(jdbcTemplate.queryForList("SELECT name FROM user_lists WHERE user_id = ? ORDER BY rank",
+                String.class, owner.id())).containsExactly("List 3", "List 5", "List 2", "List 4", "List 6", "List 1");
+        assertThat(jdbcTemplate.queryForList("SELECT rank FROM user_lists WHERE user_id = ? ORDER BY rank",
+                Integer.class, owner.id())).containsExactly(1, 2, 3, 4, 5, 6);
+        assertThat(jdbcTemplate.queryForList("""
+                SELECT name FROM user_lists WHERE user_id = ? AND updated_at > ? ORDER BY name
+                """, String.class, owner.id(), fixtureTime)).containsExactly("List 1", "List 3", "List 5");
+        String revision = com.jayway.jsonpath.JsonPath.read(moved.getResponse().getContentAsString(), "$.revision");
+        assertThat(Long.parseLong(revision)).isEqualTo(before + 2);
+        mockMvc.perform(patch("/users/me/lists/order")
+                        .cookie(owner.accessToken(), owner.csrfToken())
+                        .header("X-XSRF-TOKEN", owner.csrfToken().getValue())
+                        .contentType(MediaType.APPLICATION_JSON).content(request))
+                .andExpect(status().isConflict());
+    }
+
+    @Test
+    void shouldPreserveRelativeRankMovementWhenLegacyPositionsHaveGaps() throws Exception {
+        RegisteredUser owner = registerUser("listorder-legacy-owner");
+        User user = userRepository.findById(owner.id()).orElseThrow();
+        LocalDateTime now = LocalDateTime.now();
+        List<UserList> lists = userListRepository.saveAllAndFlush(List.of(
+                UserList.builder().user(user).name("First").visibility(UserListVisibility.PRIVATE).rank(1)
+                        .createdAt(now).updatedAt(now).build(),
+                UserList.builder().user(user).name("Anchor").visibility(UserListVisibility.PRIVATE).rank(6)
+                        .createdAt(now).updatedAt(now).build(),
+                UserList.builder().user(user).name("Last").visibility(UserListVisibility.PRIVATE).rank(9)
+                        .createdAt(now).updatedAt(now).build()));
+        long revision = jdbcTemplate.queryForObject("SELECT user_list_order_revision FROM users WHERE id = ?",
+                Long.class, owner.id());
+        var request = """
+                {"revision":"%s","moves":[{"movedId":"%s","anchorId":"%s","side":"AFTER"}]}
+                """.formatted(revision, lists.getFirst().getId(), lists.get(1).getId());
+
+        mockMvc.perform(patch("/users/me/lists/order")
+                        .cookie(owner.accessToken(), owner.csrfToken())
+                        .header("X-XSRF-TOKEN", owner.csrfToken().getValue())
+                        .contentType(MediaType.APPLICATION_JSON).content(request))
+                .andExpect(status().isOk());
+
+        assertThat(jdbcTemplate.queryForList("SELECT rank FROM user_lists WHERE user_id = ? ORDER BY rank",
+                Integer.class, owner.id())).containsExactly(5, 6, 9);
+        assertThat(jdbcTemplate.queryForList("SELECT name FROM user_lists WHERE user_id = ? ORDER BY rank",
+                String.class, owner.id())).containsExactly("Anchor", "First", "Last");
+    }
+
+    @Test
     void shouldInvalidateListCursorsAfterCreatingOrDeletingAList() throws Exception {
         RegisteredUser owner = registerUser("listorder-mutation-owner");
         User user = userRepository.findById(owner.id()).orElseThrow();
