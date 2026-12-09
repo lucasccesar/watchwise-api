@@ -81,6 +81,8 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -173,12 +175,14 @@ class UserListControllerIntegrationTest {
                 .andExpect(jsonPath("$.content[0].itemsCount").value(1))
                 .andExpect(jsonPath("$.content[0].itemScope").value("MOVIE_OR_SERIES"))
                 .andExpect(jsonPath("$.content[0].containsContent").value(true))
+                .andExpect(jsonPath("$.content[0].contentItemId").value(item.getId().toString()))
                 .andExpect(jsonPath("$.content[0].watchedPercentage").doesNotExist())
                 .andExpect(jsonPath("$.content[0].previewItems").doesNotExist())
                 .andExpect(jsonPath("$.content[1].id").value(nestedList.getId().toString()))
                 .andExpect(jsonPath("$.content[1].itemScope").value("LIST"))
                 .andExpect(jsonPath("$.content[1].itemsCount").value(1))
-                .andExpect(jsonPath("$.content[1].containsContent").value(false));
+                .andExpect(jsonPath("$.content[1].containsContent").value(false))
+                .andExpect(jsonPath("$.content[1].contentItemId").value(nullValue()));
 
         userListItemRepository.deleteById(item.getId());
         mockMvc.perform(get("/users/me/lists/content-picker").cookie(owner.accessToken())
@@ -186,7 +190,8 @@ class UserListControllerIntegrationTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.content[0].itemsCount").value(0))
                 .andExpect(jsonPath("$.content[0].itemScope").value(nullValue()))
-                .andExpect(jsonPath("$.content[0].containsContent").value(false));
+                .andExpect(jsonPath("$.content[0].containsContent").value(false))
+                .andExpect(jsonPath("$.content[0].contentItemId").value(nullValue()));
         verifyNoInteractions(tmdbClient);
     }
 
@@ -396,6 +401,34 @@ class UserListControllerIntegrationTest {
                 .header("X-XSRF-TOKEN", actor.csrfToken().getValue())
                 .contentType(MediaType.APPLICATION_JSON)
                 .content(body);
+    }
+
+    @Test
+    void shouldSaveListMetadataWithoutBuildingTheOptionalRepresentation() throws Exception {
+        RegisteredUser owner = registerUser("minimal-owner");
+        RegisteredUser other = registerUser("minimal-other");
+        UserList list = userListRepository.saveAndFlush(UserList.builder()
+                .user(userRepository.findById(owner.id()).orElseThrow()).name("Before")
+                .visibility(UserListVisibility.PRIVATE).rank(1)
+                .createdAt(LocalDateTime.now()).updatedAt(LocalDateTime.now()).build());
+
+        mockMvc.perform(updateRequest(other, list.getId(), "{\"name\":\"No access\"}")
+                        .header("Prefer", "return=minimal"))
+                .andExpect(status().isNotFound());
+        mockMvc.perform(updateRequest(owner, list.getId(), "{\"name\":\" \"}")
+                        .header("Prefer", "return=minimal"))
+                .andExpect(status().isBadRequest());
+        mockMvc.perform(updateRequest(owner, list.getId(), "{\"name\":\"After\",\"description\":\"Saved\"}")
+                        .header("Prefer", "return=minimal"))
+                .andExpect(status().isNoContent())
+                .andExpect(header().string("Preference-Applied", "return=minimal"))
+                .andExpect(content().string(""));
+        mockMvc.perform(updateRequest(owner, list.getId(), "{\"description\":\"Legacy body\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.name").value("After"))
+                .andExpect(jsonPath("$.description").value("Legacy body"))
+                .andExpect(jsonPath("$.visibility").value("PRIVATE"))
+                .andExpect(jsonPath("$.rank").value(1));
     }
 
     private MockHttpServletRequestBuilder deleteRequest(RegisteredUser actor, UUID listId) {
@@ -1497,6 +1530,24 @@ class UserListControllerIntegrationTest {
         assertThat(userListRepository.findByUserId(user.id()))
                 .extracting(UserList::getRank)
                 .containsExactlyInAnyOrder(1, 2, 3);
+    }
+
+    @Test
+    void shouldDeleteAListWithContentAndCompactLaterRanks() throws Exception {
+        RegisteredUser user = registerUser("deletepopulatedlist");
+        String items = "[" + contentRefJson("5000", "MOVIE") + "]";
+        MvcResult result = mockMvc.perform(createBulkRequest(user, bulkCreationBody("Alvo", null, null, items)))
+                .andExpect(status().isCreated()).andReturn();
+        String listId = com.jayway.jsonpath.JsonPath.read(result.getResponse().getContentAsString(), "$.id");
+        UUID id = UUID.fromString(listId);
+        mockMvc.perform(createRequest(user, creationBody("Sentinela", null, null))).andExpect(status().isCreated());
+        assertThat(userListItemRepository.findByUserListIdOrderByPositionAsc(id)).hasSize(1);
+
+        mockMvc.perform(deleteRequest(user, id)).andExpect(status().isNoContent());
+
+        assertThat(userListRepository.findById(id)).isEmpty();
+        assertThat(userListItemRepository.findByUserListIdOrderByPositionAsc(id)).isEmpty();
+        assertThat(userListRepository.findByUserId(user.id())).extracting(UserList::getRank).containsExactly(1);
     }
 
     @Test

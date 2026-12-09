@@ -311,6 +311,20 @@ public interface UserListItemRepository extends JpaRepository<UserListItem, UUID
     Set<UUID> findUserListIdsContainingContent(
             @Param("userListIds") Collection<UUID> userListIds, @Param("contentId") UUID contentId);
 
+    interface ContentMembership {
+        UUID getListId();
+        UUID getItemId();
+    }
+
+    @Query("""
+            SELECT item.userList.id AS listId, item.id AS itemId
+            FROM UserListItem item
+            WHERE item.userList.id IN :userListIds
+            AND item.content.id = :contentId
+            """)
+    List<ContentMembership> findContentMemberships(
+            @Param("userListIds") Collection<UUID> userListIds, @Param("contentId") UUID contentId);
+
     @Query("""
             SELECT DISTINCT c.type AS type, c.tmdbId AS tmdbId, c.seriesTmdbId AS seriesTmdbId
             FROM UserListItem item

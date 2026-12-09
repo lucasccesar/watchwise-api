@@ -2381,7 +2381,7 @@ class UserListServiceImplTest {
         UserList deletedList = buildList(lucas, "Deleted", null, UserListVisibility.PUBLIC);
         deletedList.setRank(2);
         when(userListRepository.findByIdForUpdate(deletedList.getId())).thenReturn(Optional.of(deletedList));
-        UserListItem ownedItem = UserListItem.builder().userList(deletedList).build();
+        UserListItem ownedItem = UserListItem.builder().id(UUID.randomUUID()).userList(deletedList).build();
         when(userListItemRepository.findByUserListIdForUpdateOrderByPositionAsc(deletedList.getId()))
                 .thenReturn(List.of(ownedItem));
         UserList laterList = buildList(lucas, "Later", null, UserListVisibility.PUBLIC);
@@ -2403,7 +2403,7 @@ class UserListServiceImplTest {
         inOrder.verify(userListRepository).findByIdForUpdate(deletedList.getId());
         inOrder.verify(userListItemRepository).findByUserListIdForUpdateOrderByPositionAsc(deletedList.getId());
         inOrder.verify(userListItemService).removeItemsReferencingChildLists(List.of(deletedList.getId()));
-        inOrder.verify(userListItemRepository).deleteAll(List.of(ownedItem));
+        inOrder.verify(userListItemRepository).deleteAllByIdInBatch(List.of(ownedItem.getId()));
         inOrder.verify(userListRepository).delete(deletedList);
         inOrder.verify(userListRepository).flush();
         inOrder.verify(userListRepository).findByUserIdAndRankGreaterThanOrderByRankAscIdAsc(lucasId, 2);

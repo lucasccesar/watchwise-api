@@ -289,6 +289,17 @@ public class UserListItemServiceImpl implements UserListItemService {
     }
 
     @Override
+    public Map<UUID, UUID> getContentItemIdsByListId(Collection<UUID> listIds, UUID contentId) {
+        if (listIds.isEmpty()) {
+            return Map.of();
+        }
+        return userListItemRepository.findContentMemberships(listIds, contentId).stream()
+                .collect(Collectors.toMap(
+                        UserListItemRepository.ContentMembership::getListId,
+                        UserListItemRepository.ContentMembership::getItemId));
+    }
+
+    @Override
     @Transactional
     public UserListItemResponseDTO addItem(UUID userId, UUID listId, UserListItemCreationDTO userListItemCreationDTO) {
         validateExactlyOneTarget(userListItemCreationDTO);

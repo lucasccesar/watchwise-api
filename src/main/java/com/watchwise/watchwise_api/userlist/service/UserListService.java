@@ -37,6 +37,8 @@ public interface UserListService {
 
     UserListResponseDTO updateUserList(UUID userId, UUID listId, UserListPatchDTO userListPatchDTO);
 
+    void updateUserListWithoutRepresentation(UUID userId, UUID listId, UserListPatchDTO userListPatchDTO);
+
     void deleteUserList(UUID userId, UUID listId);
 
 }

@@ -237,6 +237,15 @@ public class UserListController {
         return ResponseEntity.ok(updated);
     }
 
+    @PatchMapping(value = "/lists/{listId}", headers = "Prefer=return=minimal")
+    public ResponseEntity<Void> updateUserListWithoutRepresentation(
+            @PathVariable UUID listId,
+            @Valid @RequestBody UserListPatchDTO userListPatchDTO
+    ) {
+        userListService.updateUserListWithoutRepresentation(getCurrentUserId(), listId, userListPatchDTO);
+        return ResponseEntity.noContent().header("Preference-Applied", "return=minimal").build();
+    }
+
     @DeleteMapping("/lists/{listId}")
     public ResponseEntity<Void> deleteUserList(@PathVariable UUID listId) {
         userListService.deleteUserList(getCurrentUserId(), listId);

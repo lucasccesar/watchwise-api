@@ -53,6 +53,8 @@ public interface UserListItemService {
 
     Set<UUID> getListIdsContainingContent(Collection<UUID> listIds, UUID contentId);
 
+    Map<UUID, UUID> getContentItemIdsByListId(Collection<UUID> listIds, UUID contentId);
+
     UserListItemResponseDTO addItem(UUID userId, UUID listId, UserListItemCreationDTO userListItemCreationDTO);
 
     List<UserListItemResponseDTO> addItems(UUID userId, UUID listId, UserListItemBulkCreationDTO userListItemBulkCreationDTO);

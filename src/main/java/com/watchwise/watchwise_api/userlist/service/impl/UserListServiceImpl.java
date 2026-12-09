@@ -119,10 +119,14 @@ public class UserListServiceImpl implements UserListService {
         Map<UUID, Long> counts = userListItemService.getItemsCountByListIds(ids);
         Map<UUID, Long> nestedCounts = userListItemService.countNestedListsByListIds(ids);
         Map<UUID, UserListItemScope> scopes = userListItemService.getItemScopeByListIds(ids, nestedCounts);
-        Set<UUID> containing = userListItemService.getListIdsContainingContent(ids, contentId);
-        return lists.map(list -> new UserListPickerOptionDTO(
-                list.getId(), list.getName(), list.getVisibility(), scopes.get(list.getId()),
-                counts.getOrDefault(list.getId(), 0L), containing.contains(list.getId())));
+        Map<UUID, UUID> contentItemIds = userListItemService.getContentItemIdsByListId(ids, contentId);
+        return lists.map(list -> {
+            UUID listId = list.getId();
+            UUID contentItemId = contentItemIds.get(listId);
+            return new UserListPickerOptionDTO(
+                    listId, list.getName(), list.getVisibility(), scopes.get(listId),
+                    counts.getOrDefault(listId, 0L), contentItemId != null, contentItemId);
+        });
     }
 
     @Override
@@ -644,20 +648,34 @@ public class UserListServiceImpl implements UserListService {
     @Override
     @Transactional
     public UserListResponseDTO updateUserList(UUID userId, UUID listId, UserListPatchDTO userListPatchDTO) {
+        try {
+            return toResponseDto(saveUserListPatch(userId, listId, userListPatchDTO), userId);
+        } catch (DataIntegrityViolationException e) {
+            throw new ConflictException("List could not be reordered due to a concurrent update");
+        }
+    }
+
+    @Override
+    @Transactional
+    public void updateUserListWithoutRepresentation(UUID userId, UUID listId, UserListPatchDTO userListPatchDTO) {
+        try {
+            saveUserListPatch(userId, listId, userListPatchDTO);
+        } catch (DataIntegrityViolationException e) {
+            throw new ConflictException("List could not be reordered due to a concurrent update");
+        }
+    }
+
+    private UserList saveUserListPatch(UUID userId, UUID listId, UserListPatchDTO userListPatchDTO) {
         lockUserForListMutation(userId);
         UserList userList = findOwnedList(userId, listId);
 
         applyPatch(userList, userListPatchDTO);
         userList.setUpdatedAt(LocalDateTime.now());
 
-        try {
-            if (userListPatchDTO.rank() != null) {
-                applyRankChange(userList, userListPatchDTO.rank());
-            }
-            return toResponseDto(userListRepository.saveAndFlush(userList), userId);
-        } catch (DataIntegrityViolationException e) {
-            throw new ConflictException("List could not be reordered due to a concurrent update");
+        if (userListPatchDTO.rank() != null) {
+            applyRankChange(userList, userListPatchDTO.rank());
         }
+        return userListRepository.saveAndFlush(userList);
     }
 
     private void applyRankChange(UserList userList, int newRank) {
@@ -725,7 +743,10 @@ public class UserListServiceImpl implements UserListService {
         importLedger.markDeletedByTarget(userId, "USER_LIST", listId);
         userListItemService.removeItemsReferencingChildLists(List.of(listId));
         if (!deletion.ownedItems().isEmpty()) {
-            userListItemRepository.deleteAll(deletion.ownedItems());
+            userListItemRepository.deleteAllByIdInBatch(
+                    deletion.ownedItems().stream().map(UserListItem::getId).toList());
+            // JPQL bulk deletes bypass the persistence context. The locked items no longer exist.
+            deletion.ownedItems().forEach(entityManager::detach);
         }
         userListRepository.delete(userList);
         userListRepository.flush();

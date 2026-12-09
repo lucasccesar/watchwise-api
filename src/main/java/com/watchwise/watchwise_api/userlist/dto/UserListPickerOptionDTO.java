@@ -10,6 +10,7 @@ public record UserListPickerOptionDTO(
         UserListVisibility visibility,
         UserListItemScope itemScope,
         long itemsCount,
-        boolean containsContent
+        boolean containsContent,
+        UUID contentItemId
 ) {
 }

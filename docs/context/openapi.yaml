@@ -3979,6 +3979,10 @@ paths:
         mover. Só o dono da lista pode atualizar.
       parameters:
         - $ref: "#/components/parameters/listId"
+        - name: Prefer
+          in: header
+          description: Envie return=minimal quando precisar somente confirmar que a atualização foi gravada.
+          schema: { type: string, enum: [return=minimal] }
       requestBody:
         required: true
         content:
@@ -3990,6 +3994,11 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/UserList" }
+        "204":
+          description: Atualizada com Prefer return=minimal, sem representação da lista no corpo.
+          headers:
+            Preference-Applied:
+              schema: { type: string, enum: [return=minimal] }
         "400": { description: "name enviado vazio/só-espaço, rank maior que a quantidade de listas rankeadas, ou listId não é um UUID válido" }
         "403": { description: Cookie CSRF ausente ou inválido }
         "404": { description: "Lista não encontrada, ou não pertence ao usuário autenticado" }
@@ -6985,6 +6994,11 @@ components:
           nullable: true
         itemsCount: { type: integer, format: int64, minimum: 0 }
         containsContent: { type: boolean }
+        contentItemId:
+          type: string
+          format: uuid
+          nullable: true
+          description: List item ID of the requested content, or null if the list does not contain it.
 
     UserListCardPage:
       allOf:
