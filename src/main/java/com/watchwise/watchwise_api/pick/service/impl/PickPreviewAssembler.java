@@ -52,6 +52,8 @@ import java.util.stream.Collectors;
 @RequiredArgsConstructor(onConstructor_ = @Autowired)
 public class PickPreviewAssembler {
 
+    private static final int TEMPLATE_ANSWER_PREVIEW_LIMIT = 5;
+
     private final PickSelectionRepository selectionRepository;
     private final PicksTemplateCategoryRepository categoryRepository;
     private final PicksTemplateOptionRepository optionRepository;
@@ -101,10 +103,13 @@ public class PickPreviewAssembler {
             return picks.map(pick -> null);
         }
         LoadedData loaded = load(picks.getContent(), viewerId, null);
-        VisualData visual = assembleVisualData(loaded, viewerId);
-        Map<UUID, PickTemplatePickViewDTO> views = loaded.picks().stream().collect(Collectors.toMap(Pick::getId,
-                pick -> toTemplatePickView(pick, loaded, visual)));
-        return picks.map(pick -> views.get(pick.getId()));
+        Map<UUID, List<PickSelection>> validByPick = loaded.picks().stream().collect(
+                Collectors.toMap(Pick::getId, pick -> validTemplateSelections(pick, loaded)));
+        List<PickSelection> previewSelections = validByPick.values().stream()
+                .flatMap(selections -> selections.stream().limit(TEMPLATE_ANSWER_PREVIEW_LIMIT))
+                .toList();
+        VisualData visual = assembleVisualData(previewSelections, viewerId);
+        return picks.map(pick -> toTemplatePickView(pick, loaded, visual, validByPick.get(pick.getId())));
     }
 
     public PickDetailViewDTO assembleDetail(Pick pick, UUID viewerId) {
@@ -208,12 +213,21 @@ public class PickPreviewAssembler {
                 loaded.commentsByPickId().getOrDefault(pick.getId(), 0L), loaded.likedPickIds().contains(pick.getId()));
     }
 
-    private PickTemplatePickViewDTO toTemplatePickView(Pick pick, LoadedData loaded, VisualData visual) {
-        List<PickAnswerViewDTO> allValidAnswers = visualAnswers(pick, loaded, visual, false).stream()
-                .filter(answer -> answer.isAnswered() && answer.isValid())
+    private List<PickSelection> validTemplateSelections(Pick pick, LoadedData loaded) {
+        Map<UUID, PickSelection> selectionByCategory = selectionsByCategory(pick, loaded);
+        return loaded.categoriesByTemplateId().getOrDefault(pick.getPicksTemplate().getId(), List.of()).stream()
+                .filter(category -> selectionByCategory.containsKey(category.getId()))
+                .filter(category -> isValid(category, selectionByCategory.get(category.getId()), loaded))
+                .map(category -> selectionByCategory.get(category.getId()))
                 .toList();
-        long validCount = allValidAnswers.size();
-        List<PickAnswerViewDTO> validAnswers = allValidAnswers.stream().limit(5).toList();
+    }
+
+    private PickTemplatePickViewDTO toTemplatePickView(
+            Pick pick, LoadedData loaded, VisualData visual, List<PickSelection> validSelections) {
+        long validCount = validSelections.size();
+        List<PickAnswerViewDTO> validAnswers = validSelections.stream().limit(TEMPLATE_ANSWER_PREVIEW_LIMIT)
+                .map(selection -> visualAnswer(selection.getCategory(), selection, visual, true))
+                .toList();
         List<PicksTemplateCategory> categories = loaded.categoriesByTemplateId()
                 .getOrDefault(pick.getPicksTemplate().getId(), List.of());
         return new PickTemplatePickViewDTO(pick.getId(), userMapper.userToUserPreviewDto(pick.getUser()),
@@ -229,14 +243,17 @@ public class PickPreviewAssembler {
         Map<UUID, PickSelection> selectionByCategory = selectionsByCategory(pick, loaded);
         return categories.stream()
                 .filter(category -> includeUnanswered || selectionByCategory.containsKey(category.getId()))
-                .map(category -> visualAnswer(category, selectionByCategory.get(category.getId()), visual, loaded))
+                .map(category -> {
+                    PickSelection selection = selectionByCategory.get(category.getId());
+                    boolean valid = selection != null && isValid(category, selection, loaded);
+                    return visualAnswer(category, selection, visual, valid);
+                })
                 .toList();
     }
 
     private PickAnswerViewDTO visualAnswer(PicksTemplateCategory category, PickSelection selection,
-            VisualData visual, LoadedData loaded) {
+            VisualData visual, boolean valid) {
         boolean answered = selection != null;
-        boolean valid = answered && isValid(category, selection, loaded);
         PickOptionSearchDTO target = answered ? visual.targetsBySelectionId().get(selection.getId()) : null;
         PickTargetPreviewDTO preview = answered ? visual.previewsBySelectionId().get(selection.getId()) : null;
         return new PickAnswerViewDTO(category.getId(), category.getName(), category.getGroup(), category.getDisplayOrder(),
@@ -263,15 +280,17 @@ public class PickPreviewAssembler {
     }
 
     private VisualData assembleVisualData(LoadedData loaded, UUID viewerId) {
+        return assembleVisualData(loaded.selectionsByPickId().values().stream().flatMap(List::stream).toList(), viewerId);
+    }
+
+    private VisualData assembleVisualData(List<PickSelection> selections, UUID viewerId) {
         if (targetPreviewAssembler == null) {
             return new VisualData(Map.of(), Map.of());
         }
         Map<UUID, PickOptionSearchDTO> targetsBySelectionId = new LinkedHashMap<>();
-        for (List<PickSelection> selections : loaded.selectionsByPickId().values()) {
-            for (PickSelection selection : selections) {
-                if (selection.getId() != null) {
-                    targetsBySelectionId.put(selection.getId(), pickMapper.pickSelectionToSearchDto(selection));
-                }
+        for (PickSelection selection : selections) {
+            if (selection.getId() != null) {
+                targetsBySelectionId.put(selection.getId(), pickMapper.pickSelectionToSearchDto(selection));
             }
         }
         List<UUID> selectionIds = new java.util.ArrayList<>();

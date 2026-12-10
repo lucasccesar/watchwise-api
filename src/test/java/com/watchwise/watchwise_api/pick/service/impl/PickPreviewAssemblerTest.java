@@ -367,6 +367,11 @@ class PickPreviewAssemblerTest {
                 .containsExactly(1, 2, 3, 4, 5);
         assertThat(result.answeredCategoriesCount()).isEqualTo(6);
         assertThat(result.progress()).isEqualTo(PickProgress.COMPLETE);
+        verify(targetPreviewAssembler).assemble(
+                org.mockito.ArgumentMatchers.argThat(targets ->
+                        targets.size() == 5 && targets.stream().noneMatch(
+                                target -> target.id().equals(selections.getLast().getId()))),
+                any());
     }
 
     @Test
