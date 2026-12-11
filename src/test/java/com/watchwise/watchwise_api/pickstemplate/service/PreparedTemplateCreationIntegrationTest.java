@@ -11,10 +11,12 @@ import com.watchwise.watchwise_api.pickstemplate.entity.*;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.DisplayName;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.time.LocalDate;
 import java.util.List;
+import java.util.stream.IntStream;
 
 import static org.assertj.core.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
@@ -22,6 +24,28 @@ import static org.mockito.Mockito.*;
 
 class PreparedTemplateCreationIntegrationTest extends PicksDomainIntegrationSupport {
     @Autowired PreparedTemplateCreationService preparedService;
+
+    @Test
+    void preservesFixedOptionOrderInCreationReloadAndPagination() {
+        var personIds = IntStream.rangeClosed(1, 21).mapToObj(index -> Integer.toString(6000 - index)).toList();
+        var request = creation(PickAllowedType.PERSON,
+                personIds.stream().map(id -> new PickTargetDTO(null, id, null)).toList(), null, null);
+
+        var created = templateService.createTemplate(owner.getId(), request);
+        var category = created.categories().getFirst();
+        var reloaded = templateService.getTemplate(owner.getId(), created.id());
+        var firstPage = options.findByCategoryId(category.id(), PageRequest.of(0, 20));
+        var secondPage = options.findByCategoryId(category.id(), PageRequest.of(1, 20));
+
+        assertThat(category.options()).extracting(option -> option.target().personTmdbId())
+                .containsExactlyElementsOf(personIds);
+        assertThat(reloaded.categories().getFirst().options()).extracting(option -> option.target().personTmdbId())
+                .containsExactlyElementsOf(personIds);
+        assertThat(firstPage.getContent()).extracting(PicksTemplateOption::getPersonTmdbId)
+                .containsExactlyElementsOf(personIds.subList(0, 20));
+        assertThat(secondPage.getContent()).extracting(PicksTemplateOption::getPersonTmdbId)
+                .containsExactly(personIds.getLast());
+    }
 
     @Test
     @DisplayName("[createPrepared] Should Persist Person Targets Without Inventing Context - When Created Normally And Prepared")

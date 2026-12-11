@@ -173,7 +173,7 @@ class PickServiceImplTest {
         Content content = content("550");
         PickCreationDTO request = new PickCreationDTO(PickVisibility.FOLLOWERS, List.of(selectionRequest(movie.getId(), "550")));
         stubCreation(userId, template, List.of(movie));
-        stubPreparedTarget(userId, template, movie, new ResolvedPickTarget(content, null, null, movieKey("550")));
+        stubPreparedTarget(template, movie, new ResolvedPickTarget(content, null, null, movieKey("550")));
         when(pickRepository.save(any())).thenAnswer(invocation -> assignPickId(invocation.getArgument(0)));
         stubSavedSelectionLookup();
         when(pickMapper.pickSelectionToSearchDto(any())).thenReturn(new PickOptionSearchDTO(UUID.randomUUID(), null, null, null));
@@ -196,7 +196,7 @@ class PickServiceImplTest {
         PicksTemplateCategory series = category(template, PickAllowedType.SERIES, 2);
         Content content = content("550");
         stubCreation(userId, template, List.of(movie, series));
-        stubPreparedTarget(userId, template, movie, new ResolvedPickTarget(content, null, null, movieKey("550")));
+        stubPreparedTarget(template, movie, new ResolvedPickTarget(content, null, null, movieKey("550")));
         when(pickRepository.save(any())).thenAnswer(invocation -> assignPickId(invocation.getArgument(0)));
         stubSavedSelectionLookup();
         when(pickMapper.pickSelectionToSearchDto(any())).thenReturn(new PickOptionSearchDTO(UUID.randomUUID(), null, null, null));
@@ -232,7 +232,8 @@ class PickServiceImplTest {
         PicksTemplate template = template();
         PicksTemplateCategory category = category(template, PickAllowedType.MOVIE, 1);
         stubCreationWithoutUserReference(template, List.of(category));
-        when(targetService.prepareForCategory(eq(userId), any(PicksTemplate.class), argThat(value -> value.getId().equals(category.getId())), any()))
+        when(targetService.prepareForCategories(any(PicksTemplate.class),
+                argThat(values -> values.size() == 1 && values.getFirst().category().getId().equals(category.getId()))))
                 .thenThrow(new BadRequestException("Target is not eligible"));
 
         assertThatThrownBy(() -> service.createPick(userId, template.getId(),
@@ -249,7 +250,7 @@ class PickServiceImplTest {
         PicksTemplate template = template();
         PicksTemplateCategory category = category(template, PickAllowedType.MOVIE, 1);
         stubCreation(userId, template, List.of(category));
-        stubPreparedTarget(userId, template, category, new ResolvedPickTarget(content("550"), null, null, movieKey("550")));
+        stubPreparedTarget(template, category, new ResolvedPickTarget(content("550"), null, null, movieKey("550")));
         when(pickRepository.save(any())).thenAnswer(invocation -> assignPickId(invocation.getArgument(0)));
         stubSavedSelectionLookup();
         when(pickMapper.pickSelectionToSearchDto(any())).thenReturn(new PickOptionSearchDTO(UUID.randomUUID(), null, null, null));
@@ -459,13 +460,17 @@ class PickServiceImplTest {
         when(categoryRepository.findByPicksTemplateIdOrderByGroupAscDisplayOrderAsc(template.getId())).thenReturn(categories);
     }
 
-    private void stubPreparedTarget(UUID userId, PicksTemplate template, PicksTemplateCategory category, ResolvedPickTarget resolved) {
+    private void stubPreparedTarget(PicksTemplate template, PicksTemplateCategory category, ResolvedPickTarget resolved) {
         PreparedPickTarget prepared = new PreparedPickTarget(resolved.key(), null, null,
                 resolved.content() == null ? null : resolved.content().getId(),
                 resolved.contextContent() == null ? null : resolved.contextContent().getId(),
                 new PreparedTargetValidation(resolved.key(), true, null));
-        when(targetService.prepareForCategory(eq(userId), any(PicksTemplate.class), argThat(value -> value.getId().equals(category.getId())), any())).thenReturn(prepared);
-        when(targetService.resolvePreparedForCategory(same(template), same(category), same(prepared))).thenReturn(resolved);
+        when(targetService.prepareForCategories(any(PicksTemplate.class),
+                argThat(values -> values.size() == 1 && values.getFirst().category().getId().equals(category.getId()))))
+                .thenReturn(List.of(new PickTargetService.CategoryTarget<>(category, prepared)));
+        when(targetService.resolvePreparedForCategories(same(template),
+                eq(List.of(new PickTargetService.CategoryTarget<>(category, prepared)))))
+                .thenReturn(List.of(new PickTargetService.CategoryTarget<>(category, resolved)));
     }
 
     private Pick assignPickId(Pick pick) {

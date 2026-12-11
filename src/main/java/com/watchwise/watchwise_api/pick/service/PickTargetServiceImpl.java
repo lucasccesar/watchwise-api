@@ -33,6 +33,11 @@ import java.time.format.DateTimeParseException;
 import java.util.UUID;
 import java.util.Collection;
 import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import java.util.function.Supplier;
+import java.util.stream.Collectors;
 
 @Service
 @RequiredArgsConstructor
@@ -47,10 +52,30 @@ public class PickTargetServiceImpl implements PickTargetService {
     @Override
     public PreparedPickTarget prepareForCategory(UUID viewerId, PicksTemplate template,
             PicksTemplateCategory category, PickTargetDTO target) {
+        return prepareForCategory(template, category, target, () -> fixedOptions(category.getId()));
+    }
+
+    @Override
+    public List<CategoryTarget<PreparedPickTarget>> prepareForCategories(PicksTemplate template,
+            List<CategoryTarget<PickTargetDTO>> selections) {
+        Set<UUID> fixedCategoryIds = fixedCategoryIds(selections);
+        Map<UUID, List<FixedOptionReference>> options = fixedCategoryIds.isEmpty() ? Map.of()
+                : transactions.runInNewTransaction(() -> loadFixedOptions(fixedCategoryIds).entrySet().stream()
+                        .collect(Collectors.toMap(Map.Entry::getKey, entry -> fixedReferences(entry.getValue()))));
+        return selections.stream().map(selection -> {
+            PicksTemplateCategory category = requireSelectionCategory(selection.category());
+            PreparedPickTarget prepared = prepareForCategory(template, category, selection.target(),
+                    () -> options.getOrDefault(category.getId(), List.of()));
+            return new CategoryTarget<>(category, prepared);
+        }).toList();
+    }
+
+    private PreparedPickTarget prepareForCategory(PicksTemplate template, PicksTemplateCategory category,
+            PickTargetDTO target, Supplier<List<FixedOptionReference>> fixedOptions) {
         requireCategory(category);
         ResolvedPickTarget.TargetKey key = normalize(category, target);
         FixedOptionReference fixed = category.getOptionMode() == PickCategoryOptionMode.FIXED
-                ? fixedOptions(category.getId()).stream().filter(option -> option.key().equals(key)).findFirst()
+                ? fixedOptions.get().stream().filter(option -> option.key().equals(key)).findFirst()
                     .orElseThrow(() -> new BadRequestException("Target is not a fixed option for this category")) : null;
         LocalDate releaseDate = null;
         if (key.personTmdbId() != null) {
@@ -71,6 +96,24 @@ public class PickTargetServiceImpl implements PickTargetService {
     @Override
     public ResolvedPickTarget resolvePreparedForCategory(PicksTemplate template, PicksTemplateCategory category,
             PreparedPickTarget prepared) {
+        return resolvePreparedForCategory(template, category, prepared,
+                () -> optionRepository.findByCategoryId(category.getId()));
+    }
+
+    @Override
+    public List<CategoryTarget<ResolvedPickTarget>> resolvePreparedForCategories(PicksTemplate template,
+            List<CategoryTarget<PreparedPickTarget>> selections) {
+        Map<UUID, List<PicksTemplateOption>> options = loadFixedOptions(fixedCategoryIds(selections));
+        return selections.stream().map(selection -> {
+            PicksTemplateCategory category = requireSelectionCategory(selection.category());
+            ResolvedPickTarget target = resolvePreparedForCategory(template, category, selection.target(),
+                    () -> options.getOrDefault(category.getId(), List.of()));
+            return new CategoryTarget<>(category, target);
+        }).toList();
+    }
+
+    private ResolvedPickTarget resolvePreparedForCategory(PicksTemplate template, PicksTemplateCategory category,
+            PreparedPickTarget prepared, Supplier<List<PicksTemplateOption>> fixedOptions) {
         requireCategory(category);
         ResolvedPickTarget.TargetKey key = prepared.key();
         if (!matchesCategory(category, key)) {
@@ -78,7 +121,7 @@ public class PickTargetServiceImpl implements PickTargetService {
         }
         if (key.personTmdbId() == null) ensureEligible(template, prepared.validation().releaseDate());
         if (category.getOptionMode() == PickCategoryOptionMode.FIXED) {
-            return optionRepository.findByCategoryId(category.getId()).stream()
+            return fixedOptions.get().stream()
                     .filter(option -> optionKey(option).equals(key))
                     .findFirst().map(option -> new ResolvedPickTarget(option.getContent(), key.personTmdbId(),
                             option.getContextContent(), key))
@@ -130,11 +173,31 @@ public class PickTargetServiceImpl implements PickTargetService {
     }
 
     private List<FixedOptionReference> fixedOptions(UUID categoryId) {
-        return transactions.runInNewTransaction(() -> optionRepository.findByCategoryId(categoryId).stream()
+        return transactions.runInNewTransaction(() -> fixedReferences(optionRepository.findByCategoryId(categoryId)));
+    }
+
+    private List<FixedOptionReference> fixedReferences(List<PicksTemplateOption> options) {
+        return options.stream()
                 .map(option -> new FixedOptionReference(optionKey(option),
                         option.getContent() == null ? null : option.getContent().getId(),
                         option.getContextContent() == null ? null : option.getContextContent().getId()))
-                .toList());
+                .toList();
+    }
+
+    private Set<UUID> fixedCategoryIds(List<? extends CategoryTarget<?>> selections) {
+        return selections.stream().map(CategoryTarget::category).filter(Objects::nonNull)
+                .filter(category -> category.getOptionMode() == PickCategoryOptionMode.FIXED)
+                .map(PicksTemplateCategory::getId).collect(Collectors.toSet());
+    }
+
+    private Map<UUID, List<PicksTemplateOption>> loadFixedOptions(Set<UUID> categoryIds) {
+        return categoryIds.isEmpty() ? Map.of() : optionRepository.findByCategoryIdIn(categoryIds).stream()
+                .collect(Collectors.groupingBy(option -> option.getCategory().getId()));
+    }
+
+    private PicksTemplateCategory requireSelectionCategory(PicksTemplateCategory category) {
+        if (category == null) throw new BadRequestException("Category does not belong to this picks template");
+        return category;
     }
 
     private PreparedContentReference prepareContent(ResolvedPickTarget.ContentKey key) {

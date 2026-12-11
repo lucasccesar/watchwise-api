@@ -27,7 +27,6 @@ import com.watchwise.watchwise_api.pick.repository.PickSelectionRepository;
 import com.watchwise.watchwise_api.pick.service.PickService;
 import com.watchwise.watchwise_api.pick.service.PickTargetService;
 import com.watchwise.watchwise_api.pick.service.ResolvedPickTarget;
-import com.watchwise.watchwise_api.pick.service.PreparedPickTarget;
 import com.watchwise.watchwise_api.pick.service.PickPreparationRules;
 import com.watchwise.watchwise_api.pick.service.StalePickPreparationException;
 import com.watchwise.watchwise_api.pickstemplate.entity.PicksTemplate;
@@ -83,39 +82,33 @@ public class PickServiceImpl implements PickService {
                 categoriesById(templateId).values()));
         PicksTemplate preparationTemplate = preparation.template();
 
-        List<PreparedSelection> preparedSelections = new ArrayList<>();
-        for (PickSelectionCreationDTO selectionDto : dto.selections()) {
-            PicksTemplateCategory category = preparation.category(selectionDto.categoryId());
-            if (category == null) {
-                throw new BadRequestException("Category does not belong to this picks template");
-            }
-            PreparedPickTarget target = targetService.prepareForCategory(userId, preparationTemplate, category, selectionDto.target());
-            preparedSelections.add(new PreparedSelection(category.getId(), target));
-        }
+        var requestedSelections = dto.selections().stream()
+                .map(selection -> new PickTargetService.CategoryTarget<>(
+                        preparation.category(selection.categoryId()), selection.target()))
+                .toList();
+        var preparedSelections = targetService.prepareForCategories(preparationTemplate, requestedSelections);
 
         return transactions.runInNewTransaction(() -> {
             lockTemplateContentAccess(userId, templateId);
             PicksTemplate template = templateRepository.findByIdForUpdate(templateId)
                     .orElseThrow(() -> new NotFoundException("Picks template not found"));
             Map<UUID, PicksTemplateCategory> currentCategories = categoriesById(templateId);
-            List<ResolvedSelection> resolvedSelections = new ArrayList<>();
-            for (PreparedSelection prepared : preparedSelections) {
-                PicksTemplateCategory category = currentCategories.get(prepared.categoryId());
-                if (category == null) throw new BadRequestException("Category does not belong to this picks template");
-                resolvedSelections.add(new ResolvedSelection(category,
-                        targetService.resolvePreparedForCategory(template, category, prepared.target())));
-            }
+            var currentSelections = preparedSelections.stream()
+                    .map(selection -> new PickTargetService.CategoryTarget<>(
+                            currentCategories.get(selection.category().getId()), selection.target()))
+                    .toList();
+            var resolvedSelections = targetService.resolvePreparedForCategories(template, currentSelections);
             LocalDateTime now = LocalDateTime.now();
             Pick pick = pickRepository.save(Pick.builder().picksTemplate(template)
                     .user(userRepository.getReferenceById(userId))
                     .visibility(dto.visibility() == null ? PickVisibility.PUBLIC : dto.visibility())
                     .createdAt(now).updatedAt(now).build());
-            for (ResolvedSelection resolved : resolvedSelections) {
+            for (var resolved : resolvedSelections) {
                 selectionRepository.save(buildSelection(pick, resolved.category(), resolved.target(), now));
             }
             return pickResponseAssembler.assemblePrepared(pick, userId,
                     PickResponseAssembler.PreparedResponse.forTargets(preparedSelections.stream()
-                            .map(PreparedSelection::target).toList()));
+                            .map(PickTargetService.CategoryTarget::target).toList()));
         });
     }
 
@@ -350,10 +343,5 @@ public class PickServiceImpl implements PickService {
         throw new ForbiddenException("This Pick is private");
     }
 
-    private record ResolvedSelection(PicksTemplateCategory category, ResolvedPickTarget target) {
-    }
-
-    private record PreparedSelection(UUID categoryId, PreparedPickTarget target) {
-    }
 
 }

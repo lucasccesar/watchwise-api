@@ -43,8 +43,10 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
@@ -80,6 +82,38 @@ class PickTargetServiceImplTest {
 
         assertThat(prepared.checked()).isFalse();
         verifyNoInteractions(tmdbClient, contentService);
+    }
+
+    @Test
+    void shouldReadFixedOptionsInBatchesAndRejectAnOptionThatWasRemovedAfterPreparation() {
+        PicksTemplate template = template(null, null);
+        PicksTemplateCategory first = category(template, PickAllowedType.MOVIE, PickCategoryOptionMode.FIXED);
+        PicksTemplateCategory second = category(template, PickAllowedType.MOVIE, PickCategoryOptionMode.FIXED);
+        Content firstMovie = content("550", ContentType.MOVIE, null, null, null);
+        Content secondMovie = content("551", ContentType.MOVIE, null, null, null);
+        PicksTemplateOption firstOption = PicksTemplateOption.builder().category(first).content(firstMovie).build();
+        PicksTemplateOption secondOption = PicksTemplateOption.builder().category(second).content(secondMovie).build();
+        var categoryIds = java.util.Set.of(first.getId(), second.getId());
+        when(optionRepository.findByCategoryIdIn(categoryIds)).thenReturn(
+                List.of(firstOption, secondOption), List.of(firstOption, secondOption), List.of(firstOption));
+        when(tmdbClient.getMovieFullDetails("550", TmdbClient.LANGUAGE_INDEPENDENT_LOOKUP_LANGUAGE))
+                .thenReturn(found(movie("1999-03-31")));
+        when(tmdbClient.getMovieFullDetails("551", TmdbClient.LANGUAGE_INDEPENDENT_LOOKUP_LANGUAGE))
+                .thenReturn(found(movie("2000-01-01")));
+        var selections = List.of(
+                new PickTargetService.CategoryTarget<>(first, contentTarget(PickAllowedType.MOVIE, "550", null, null, null)),
+                new PickTargetService.CategoryTarget<>(second, contentTarget(PickAllowedType.MOVIE, "551", null, null, null)));
+
+        var prepared = service.prepareForCategories(template, selections);
+        var resolved = service.resolvePreparedForCategories(template, prepared);
+        assertThat(resolved).extracting(selection -> selection.target().content())
+                .containsExactly(firstMovie, secondMovie);
+        assertThatThrownBy(() -> service.resolvePreparedForCategories(template, prepared))
+                .isInstanceOf(BadRequestException.class)
+                .hasMessage("Target is not a fixed option for this category");
+        verify(optionRepository, times(3)).findByCategoryIdIn(categoryIds);
+        verifyNoMoreInteractions(optionRepository);
+        verifyNoInteractions(contentService);
     }
 
     @Test
