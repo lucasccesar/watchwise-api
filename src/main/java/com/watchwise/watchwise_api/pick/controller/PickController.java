@@ -89,6 +89,13 @@ public class PickController {
         return ResponseEntity.ok(pickService.updatePick(currentUserId(), pickId, dto));
     }
 
+    @PatchMapping(value = "/picks/{pickId}", headers = "Prefer=return=minimal")
+    public ResponseEntity<Void> updatePickVisibility(@PathVariable UUID pickId,
+            @Valid @RequestBody PickPatchDTO dto) {
+        pickService.updatePickVisibility(currentUserId(), pickId, dto);
+        return ResponseEntity.noContent().header("Preference-Applied", "return=minimal").build();
+    }
+
     @DeleteMapping("/picks/{pickId}")
     public ResponseEntity<Void> deletePick(@PathVariable UUID pickId) {
         pickService.deletePick(currentUserId(), pickId);

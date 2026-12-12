@@ -36,6 +36,8 @@ public interface PickService {
 
     PickResponseDTO updatePick(UUID userId, UUID pickId, PickPatchDTO dto);
 
+    void updatePickVisibility(UUID userId, UUID pickId, PickPatchDTO dto);
+
     void deletePick(UUID userId, UUID pickId);
 
     Page<PickPreviewDTO> getUserPicks(UUID viewerId, UUID ownerId, UUID templateId, Integer page, Integer size);

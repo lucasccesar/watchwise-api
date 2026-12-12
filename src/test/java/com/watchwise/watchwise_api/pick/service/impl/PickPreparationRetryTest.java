@@ -85,6 +85,27 @@ class PickPreparationRetryTest {
     }
 
     @Test
+    void changesVisibilityUnderTheSameLockWithoutPreparingARepresentation() {
+        Pick pick = picks.findByIdForUpdate(pickId).orElseThrow();
+        clearInvocations(picks);
+
+        service.updatePickVisibility(actorId, pickId, new PickPatchDTO(PickVisibility.FOLLOWERS));
+
+        assertThat(pick.getVisibility()).isEqualTo(PickVisibility.FOLLOWERS);
+        assertThat(pick.getUpdatedAt()).isNotNull();
+        verify(picks).findByIdForUpdate(pickId);
+        verifyNoInteractions(responses);
+    }
+
+    @Test
+    void refusesAMinimalVisibilityChangeFromAnotherOwnerBeforePreparingMetadata() {
+        assertThatThrownBy(() -> service.updatePickVisibility(UUID.randomUUID(), pickId,
+                new PickPatchDTO(PickVisibility.FOLLOWERS))).isInstanceOf(
+                        com.watchwise.watchwise_api.common.exception.NotFoundException.class);
+        verifyNoInteractions(responses);
+    }
+
+    @Test
     void shouldNotRetryTmdbFailure() {
         when(responses.assemblePrepared(any(Pick.class), eq(actorId), any())).thenThrow(new TmdbUnavailableException("unavailable"));
 

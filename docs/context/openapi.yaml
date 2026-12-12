@@ -2583,6 +2583,12 @@ paths:
     patch:
       tags: [Picks]
       summary: Atualizar visibilidade de Pick próprio
+      parameters:
+        - name: Prefer
+          in: header
+          required: false
+          description: Com return=minimal, confirma a alteração sem montar a representação do Pick.
+          schema: { type: string, enum: [return=minimal] }
       requestBody:
         required: true
         content:
@@ -2590,6 +2596,11 @@ paths:
             schema: { $ref: "#/components/schemas/PickPatch" }
       responses:
         "200": { description: Pick atualizado, content: { application/json: { schema: { $ref: "#/components/schemas/Pick" } } } }
+        "204":
+          description: Visibilidade atualizada com a preferência return=minimal.
+          headers:
+            Preference-Applied:
+              schema: { type: string, enum: [return=minimal] }
         "400": { description: Corpo inválido }
         "401": { description: Não autenticado }
         "403":

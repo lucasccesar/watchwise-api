@@ -203,24 +203,14 @@ public class PickServiceImpl implements PickService {
     @Override
     @Transactional(propagation = Propagation.NOT_SUPPORTED)
     public PickResponseDTO updatePick(UUID userId, UUID pickId, PickPatchDTO dto) {
-        if (dto == null) {
-            throw new BadRequestException("Patch body is required");
-        }
-        UUID templateId = pickRepository.findOwnedTemplateId(pickId, userId)
-                .orElseThrow(() -> new NotFoundException("Pick not found"));
-        preflightContentAccess(userId, templateId);
+        UUID templateId = prepareOwnedVisibilityChange(userId, pickId, dto);
         for (int attempt = 0; attempt < 4; attempt++) {
             PickResponseAssembler.PreparedResponse prepared = pickResponseAssembler.prepare(pickId);
             try {
                 return transactions.runInNewTransaction(() -> {
-                    lockTemplateContentAccess(userId, templateId);
-                    Pick pick = findOwnedPickForUpdate(userId, pickId);
-                    if (!pick.getPicksTemplate().getId().equals(templateId)) throw new NotFoundException("Pick not found");
+                    Pick pick = lockOwnedVisibilityChange(userId, pickId, templateId);
                     pickResponseAssembler.assertUnchanged(pickId, prepared);
-                    if (dto.visibility() != null) {
-                        pick.setVisibility(dto.visibility());
-                        pick.setUpdatedAt(LocalDateTime.now());
-                    }
+                    applyVisibility(pick, dto);
                     return pickResponseAssembler.assemblePrepared(pick, userId, prepared);
                 });
             } catch (StalePickPreparationException stale) {
@@ -228,6 +218,42 @@ public class PickServiceImpl implements PickService {
             }
         }
         throw new IllegalStateException("Pick preparation attempts exhausted");
+    }
+
+    @Override
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
+    public void updatePickVisibility(UUID userId, UUID pickId, PickPatchDTO dto) {
+        UUID templateId = prepareOwnedVisibilityChange(userId, pickId, dto);
+        transactions.runInNewTransaction(() -> {
+            applyVisibility(lockOwnedVisibilityChange(userId, pickId, templateId), dto);
+            return null;
+        });
+    }
+
+    private UUID prepareOwnedVisibilityChange(UUID userId, UUID pickId, PickPatchDTO dto) {
+        if (dto == null) {
+            throw new BadRequestException("Patch body is required");
+        }
+        UUID templateId = pickRepository.findOwnedTemplateId(pickId, userId)
+                .orElseThrow(() -> new NotFoundException("Pick not found"));
+        preflightContentAccess(userId, templateId);
+        return templateId;
+    }
+
+    private Pick lockOwnedVisibilityChange(UUID userId, UUID pickId, UUID templateId) {
+        lockTemplateContentAccess(userId, templateId);
+        Pick pick = findOwnedPickForUpdate(userId, pickId);
+        if (!pick.getPicksTemplate().getId().equals(templateId)) {
+            throw new NotFoundException("Pick not found");
+        }
+        return pick;
+    }
+
+    private void applyVisibility(Pick pick, PickPatchDTO dto) {
+        if (dto.visibility() != null) {
+            pick.setVisibility(dto.visibility());
+            pick.setUpdatedAt(LocalDateTime.now());
+        }
     }
 
     @Override
