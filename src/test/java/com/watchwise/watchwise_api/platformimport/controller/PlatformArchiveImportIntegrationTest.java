@@ -1,9 +1,12 @@
 package com.watchwise.watchwise_api.platformimport.controller;
 
 import com.watchwise.watchwise_api.common.tmdb.TmdbClient;
+import com.watchwise.watchwise_api.common.tmdb.TmdbEpisodeSummary;
 import com.watchwise.watchwise_api.common.tmdb.TmdbLookupResult;
+import com.watchwise.watchwise_api.common.tmdb.TmdbMovieFullDetails;
 import com.watchwise.watchwise_api.common.tmdb.TmdbMovieSearchResult;
 import com.watchwise.watchwise_api.common.tmdb.TmdbSearchPage;
+import com.watchwise.watchwise_api.common.tmdb.TmdbSeasonFullDetails;
 import com.watchwise.watchwise_api.content.dto.MediaReference;
 import com.watchwise.watchwise_api.content.entity.Content;
 import com.watchwise.watchwise_api.content.entity.ContentType;
@@ -30,6 +33,7 @@ import com.watchwise.watchwise_api.platformimport.service.ImportModeRegistry;
 import com.watchwise.watchwise_api.platformimport.service.ImportPreviewService;
 import com.watchwise.watchwise_api.platformimport.service.ExternalContentAliasService;
 import com.watchwise.watchwise_api.platformimport.service.impl.ImportWorker;
+import com.watchwise.watchwise_api.platformimport.service.impl.ImportContentRuntimeWorker;
 import com.watchwise.watchwise_api.platformimport.service.impl.ImportPublicationControl;
 import com.watchwise.watchwise_api.platformimport.storage.ImportFileStore;
 import com.watchwise.watchwise_api.diarycompletion.model.CompletionScope;
@@ -64,6 +68,7 @@ import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.testcontainers.containers.PostgreSQLContainer;
 import org.testcontainers.junit.jupiter.Container;
@@ -80,12 +85,15 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -121,6 +129,7 @@ class PlatformArchiveImportIntegrationTest {
     @Autowired private ImportPreviewService previewService;
     @Autowired private ImportModeRegistry modeRegistry;
     @Autowired private ImportWorker worker;
+    @Autowired private ImportContentRuntimeWorker runtimeWorker;
     @Autowired private ImportJobRepository jobs;
     @Autowired private ImportItemRepository items;
     @Autowired private ImportFileStore fileStore;
@@ -144,7 +153,73 @@ class PlatformArchiveImportIntegrationTest {
     void clearImports() throws Exception {
         for (ImportJob job : jobs.findAll()) fileStore.delete(job.getStorageKey());
         jdbc.execute("TRUNCATE import_items, external_import_links, external_content_aliases, imported_watch_assertions, import_deferred_records, import_file_cleanup_tasks, import_jobs CASCADE");
+        jdbc.execute("TRUNCATE import_content_runtime_tasks");
         clearInvocations(tmdbClient);
+    }
+
+    @Test
+    void fillsMissingDiaryRuntimesOncePerSeasonAcrossUsersAndRetriesUnavailableMovies() throws Exception {
+        User first = createUser();
+        User second = createUser();
+        String seriesId = "66112";
+        String movieId = "65113";
+        seedSeries(seriesId);
+        String episodes = IntStream.rangeClosed(1, 3).mapToObj(number -> """
+                {"id":%d,"type":"episode","watched_at":"2024-01-02T03:04:05Z",
+                 "episode":{"title":"Episode %d","season":1,"number":%d,"ids":{"trakt":%d}},
+                 "show":{"title":"Runtime test","ids":{"tmdb":%s}}}
+                """.formatted(91000 + number, number, number, 92000 + number, seriesId))
+                .collect(Collectors.joining(","));
+        byte[] archive = zip(Map.of("export/watched-history-1.json", "[" + episodes + "," + """
+                {"id":91999,"type":"movie","watched_at":"2024-01-03T03:04:05Z",
+                 "movie":{"title":"Movie","ids":{"tmdb":%s}}}]
+                """.formatted(movieId)));
+        for (User owner : List.of(first, second)) {
+            ImportJobDTO job = createAndInspect(owner, archive, ImportSourceFormat.TRAKT_ZIP,
+                    ImportPlatform.TRAKT, "runtime-test");
+            jobService.select(owner.getId(), job.id(), new ImportSelectionDTO(job.previewVersion(), true, false,
+                    List.of(), objectMapper.createObjectNode().put("sourceAccount", "runtime-test")));
+            driveUntil(job.id(), ImportJobState.READY);
+            job = jobService.get(owner.getId(), job.id());
+            jobService.commit(owner.getId(), job.id(), new ImportCommitDTO(job.previewVersion(), job.previewDigest()));
+            driveUntil(job.id(), ImportJobState.COMPLETED);
+        }
+
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM import_content_runtime_tasks", Long.class)).isEqualTo(2);
+        assertThat(diaryEntries.findHomeWatchAggregate(first.getId()).getTotalMinutesWatchedEpisodes()).isZero();
+        jdbc.update("UPDATE contents SET runtime_minutes = 31 WHERE series_tmdb_id = ? AND episode_number = 2", seriesId);
+        var season = new TmdbSeasonFullDetails(1, "Season", null, null, null, 1, List.of(
+                new TmdbEpisodeSummary(1, "First", null, null, 23, null, null),
+                new TmdbEpisodeSummary(2, "Second", null, null, 29, null, null),
+                new TmdbEpisodeSummary(3, "Third", null, null, null, null, null)), null, null);
+        when(tmdbClient.getCalendarSeasonDetails(seriesId, 1, "en-US")).thenAnswer(invocation -> {
+            assertThat(TransactionSynchronizationManager.isActualTransactionActive()).isFalse();
+            return new TmdbLookupResult.Found<>(season);
+        });
+        var movie = mock(TmdbMovieFullDetails.class);
+        when(movie.id()).thenReturn(movieId);
+        when(movie.runtime()).thenReturn(105);
+        when(tmdbClient.getMovieFullDetails(movieId, "en-US"))
+                .thenReturn(new TmdbLookupResult.Unavailable<>(), new TmdbLookupResult.Found<>(movie));
+
+        assertThat(runtimeWorker.runNext()).isTrue();
+        assertThat(runtimeWorker.runNext()).isTrue();
+        assertThat(runtimeWorker.runNext()).isFalse();
+        assertThat(jdbc.queryForObject("SELECT attempts FROM import_content_runtime_tasks", Integer.class)).isEqualTo(1);
+        jdbc.update("UPDATE import_content_runtime_tasks SET ready_at = CURRENT_TIMESTAMP - INTERVAL '1 minute'");
+        assertThat(runtimeWorker.runNext()).isTrue();
+        assertThat(runtimeWorker.runNext()).isFalse();
+
+        verify(tmdbClient).getCalendarSeasonDetails(seriesId, 1, "en-US");
+        verify(tmdbClient, times(2)).getMovieFullDetails(movieId, "en-US");
+        assertThat(contents.findBySeriesTmdbIdAndSeasonNumberAndEpisodeNumberAndType(seriesId, 1, 3, ContentType.EPISODE)
+                .orElseThrow().getRuntimeMinutes()).isNull();
+        for (User owner : List.of(first, second)) {
+            var summary = diaryEntries.findHomeWatchAggregate(owner.getId());
+            assertThat(summary.getTotalEpisodesWatched()).isEqualTo(3);
+            assertThat(summary.getTotalMinutesWatchedEpisodes()).isEqualTo(54);
+            assertThat(summary.getTotalMinutesWatchedMovies()).isEqualTo(105);
+        }
     }
 
     @ParameterizedTest(name = "[publish] Should Preserve Existing Diary - When Publication Is Interrupted With Cancellation {0}")
@@ -196,6 +271,7 @@ class PlatformArchiveImportIntegrationTest {
         assertThat(jdbc.queryForObject(count, Long.class, owner.getId())).isEqualTo(1L);
         assertThat(jdbc.queryForObject("SELECT count(*) FROM external_import_links WHERE user_id = ?",
                 Long.class, owner.getId())).isZero();
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM import_content_runtime_tasks", Long.class)).isZero();
         verify(publicationControl).fencePublication(jobId);
     }
 

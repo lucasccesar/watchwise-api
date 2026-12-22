@@ -13,6 +13,7 @@ import com.watchwise.watchwise_api.platformimport.model.NormalizedImportRecord;
 import com.watchwise.watchwise_api.platformimport.model.ImportRecordKind;
 import com.watchwise.watchwise_api.platformimport.model.ResolutionProgressPhase;
 import com.watchwise.watchwise_api.platformimport.model.SourceApplicationDecision;
+import com.watchwise.watchwise_api.platformimport.repository.ImportContentRuntimeRepository;
 import com.watchwise.watchwise_api.platformimport.repository.ImportItemRepository;
 import com.watchwise.watchwise_api.platformimport.repository.ImportJobRepository;
 import com.watchwise.watchwise_api.platformimport.service.ImportExecutionContext;
@@ -59,6 +60,7 @@ public class ImportUnitTransaction {
     private final Clock clock;
     private final ImportPublicationControl publicationControl;
     private final EntityManager entityManager;
+    private final ImportContentRuntimeRepository contentRuntimes;
 
     public ImportUnitTransaction(ImportJobRepository jobRepository, ImportItemRepository itemRepository,
                                  UserRepository userRepository, ImportLedger ledger,
@@ -68,7 +70,8 @@ public class ImportUnitTransaction {
                                  DeferredOpinionReplayStager deferredOpinionReplayStager,
                                  WatchedSummaryImportApplier watchedSummaryImportApplier,
                                  ImportReviewQueue reviewQueue, ObjectMapper objectMapper, Clock clock,
-                                 ImportPublicationControl publicationControl, EntityManager entityManager) {
+                                 ImportPublicationControl publicationControl, EntityManager entityManager,
+                                 ImportContentRuntimeRepository contentRuntimes) {
         this.jobRepository = jobRepository;
         this.itemRepository = itemRepository;
         this.userRepository = userRepository;
@@ -83,6 +86,7 @@ public class ImportUnitTransaction {
         this.clock = clock;
         this.publicationControl = publicationControl;
         this.entityManager = entityManager;
+        this.contentRuntimes = contentRuntimes;
     }
 
     @Transactional(propagation = Propagation.REQUIRES_NEW)
@@ -773,6 +777,7 @@ public class ImportUnitTransaction {
             releaseLease(job);
             return true;
         }
+        contentRuntimes.enqueueMissingRuntimes(context.jobId(), context.ownerId(), now());
         job.setState(ImportJobState.COMPLETED);
         job.setWorkPending(false);
         job.setNextRunAt(null);
