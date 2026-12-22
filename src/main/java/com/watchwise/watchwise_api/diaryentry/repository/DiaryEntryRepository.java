@@ -1862,26 +1862,38 @@ public interface DiaryEntryRepository extends JpaRepository<DiaryEntry, UUID>, D
                   AND COUNT(*) FILTER (WHERE snapshot.episode_number > 0
                       AND snapshot.release_date IS NOT NULL AND snapshot.next_check_at > :checkedAt)
                       = marker.expected_episode_count
+            ), candidates AS (
+                SELECT content.series_tmdb_id, content.season_number,
+                       MAX(COALESCE(diary.watched_at, diary.watched_date::timestamp AT TIME ZONE 'UTC',
+                                    diary.created_at AT TIME ZONE 'UTC')) AS latest_activity_at
+                FROM diary_entries diary
+                JOIN contents content ON content.id = diary.content_id AND content.type = 'EPISODE'
+                LEFT JOIN valid_seasons valid ON valid.series_tmdb_id = content.series_tmdb_id
+                  AND valid.season_number = content.season_number
+                WHERE diary.user_id = :userId AND content.season_number > 0 AND valid.season_number IS NULL
+                GROUP BY content.series_tmdb_id, content.season_number
             )
-            SELECT DISTINCT content.series_tmdb_id AS seriesTmdbId,
-                            content.season_number AS seasonNumber
-            FROM diary_entries diary
-            JOIN contents content ON content.id = diary.content_id AND content.type = 'EPISODE'
-            LEFT JOIN valid_seasons valid ON valid.series_tmdb_id = content.series_tmdb_id
-              AND valid.season_number = content.season_number
-            WHERE diary.user_id = :userId AND content.season_number > 0 AND valid.season_number IS NULL
-            ORDER BY content.series_tmdb_id, content.season_number
-            LIMIT :limit OFFSET :offset
+            SELECT series_tmdb_id AS seriesTmdbId, season_number AS seasonNumber,
+                   latest_activity_at AS latestActivityAt
+            FROM candidates
+            WHERE CAST(:afterActivityAt AS timestamptz) IS NULL OR latest_activity_at < :afterActivityAt
+               OR (latest_activity_at = :afterActivityAt
+                   AND (series_tmdb_id, season_number) > (:afterSeriesId, :afterSeasonNumber))
+            ORDER BY latest_activity_at DESC, series_tmdb_id, season_number
+            LIMIT :limit
             """, nativeQuery = true)
     List<SeasonScheduleRepairCandidate> findSeasonScheduleRepairCandidates(
             @Param("userId") UUID userId,
             @Param("checkedAt") LocalDateTime checkedAt,
             @Param("limit") int limit,
-            @Param("offset") int offset);
+            @Param("afterActivityAt") Instant afterActivityAt,
+            @Param("afterSeriesId") String afterSeriesId,
+            @Param("afterSeasonNumber") Integer afterSeasonNumber);
 
     interface SeasonScheduleRepairCandidate {
         String getSeriesTmdbId();
         Integer getSeasonNumber();
+        Instant getLatestActivityAt();
     }
 
     @Query(value = """

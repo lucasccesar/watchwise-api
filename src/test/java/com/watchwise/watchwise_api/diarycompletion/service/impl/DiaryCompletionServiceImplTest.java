@@ -25,6 +25,7 @@ import com.watchwise.watchwise_api.diaryentry.repository.DiaryEntryRepository;
 import com.watchwise.watchwise_api.user.entity.User;
 import com.watchwise.watchwise_api.user.repository.UserRepository;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -49,7 +50,9 @@ import static org.mockito.ArgumentMatchers.anyCollection;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.nullable;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -94,7 +97,8 @@ class DiaryCompletionServiceImplTest {
     private DiaryCompletionServiceImpl service;
 
     @Test
-    void shouldRotateSeasonRepairCandidatesBetweenBoundedDiaryReads() {
+    @DisplayName("[refreshStaleSeasonScopes] Should Resume At The First Unchecked Candidate - When Admission Limit Is Reached")
+    void shouldResumeSeasonRepairsAtFirstUncheckedCandidate() {
         org.springframework.test.util.ReflectionTestUtils.setField(
                 service, "calendarScheduleRefreshService", calendarScheduleRefreshService);
         User owner = User.builder()
@@ -110,8 +114,6 @@ class DiaryCompletionServiceImplTest {
                 .validUntil(Instant.parse("2099-01-01T00:00:00Z"))
                 .build();
         LocalDateTime checkedAt = LocalDateTime.of(2026, 10, 23, 0, 0);
-        List<DiaryEntryRepository.SeasonScheduleRepairCandidate> firstPage = repairCandidates(0);
-        List<DiaryEntryRepository.SeasonScheduleRepairCandidate> secondPage = repairCandidates(32);
 
         when(userRepository.findById(OWNER_ID)).thenReturn(Optional.of(owner));
         when(diaryEntryRepository.findSeriesTmdbIdsForDiaryView(OWNER_ID)).thenReturn(List.of(SERIES_ID));
@@ -121,24 +123,29 @@ class DiaryCompletionServiceImplTest {
                 any(), anyCollection(), anyString(), anyString())).thenReturn(List.of());
         when(projectionRepository.findSeasonProjectionVersions(OWNER_ID)).thenReturn(List.of());
         when(scopeLoader.supportsPersistedSchedules()).thenReturn(true);
-        when(diaryEntryRepository.findSeasonScheduleRepairCandidates(OWNER_ID, checkedAt, 32, 0))
-                .thenReturn(firstPage);
-        when(diaryEntryRepository.findSeasonScheduleRepairCandidates(OWNER_ID, checkedAt, 32, 32))
-                .thenReturn(secondPage);
+        when(diaryEntryRepository.findSeasonScheduleRepairCandidates(eq(OWNER_ID), eq(checkedAt), eq(32),
+                nullable(Instant.class), nullable(String.class), nullable(Integer.class)))
+                .thenAnswer(invocation -> {
+                    String afterSeries = invocation.getArgument(4);
+                    int first = afterSeries == null ? 0 : Integer.parseInt(afterSeries.substring("repair-".length())) + 1;
+                    return repairCandidates(first);
+                });
         when(diaryEntryRepository.findSeasonCompletionCandidates(
                 eq(OWNER_ID), any(LocalDate.class), any(LocalDateTime.class), any(Instant.class), anyInt()))
                 .thenReturn(List.of());
         when(calendarScheduleRefreshService.refreshSeasonInBackground(
-                anyString(), anyInt(), anyString(), anyString())).thenReturn(false);
+                anyString(), anyInt(), anyString(), anyString())).thenReturn(true);
 
         Instant now = checkedAt.toInstant(ZoneOffset.UTC);
         service.refreshStaleSeasonScopes(OWNER_ID, now);
         service.refreshStaleSeasonScopes(OWNER_ID, now);
 
-        verify(diaryEntryRepository).findSeasonScheduleRepairCandidates(OWNER_ID, checkedAt, 32, 0);
-        verify(diaryEntryRepository).findSeasonScheduleRepairCandidates(OWNER_ID, checkedAt, 32, 32);
-        verify(calendarScheduleRefreshService, times(64)).refreshSeasonInBackground(
-                anyString(), eq(1), eq("US"), eq("en-US"));
+        ArgumentCaptor<String> scheduledSeries = ArgumentCaptor.forClass(String.class);
+        verify(calendarScheduleRefreshService, times(8)).refreshSeasonInBackground(
+                scheduledSeries.capture(), eq(1), eq("US"), eq("en-US"));
+        assertThat(scheduledSeries.getAllValues()).containsExactly(
+                "repair-0", "repair-1", "repair-2", "repair-3",
+                "repair-4", "repair-5", "repair-6", "repair-7");
     }
 
     @ParameterizedTest(name = "regular={0}, specials={1}")
@@ -314,8 +321,9 @@ class DiaryCompletionServiceImplTest {
         for (int index = firstIndex; index < firstIndex + 32; index++) {
             DiaryEntryRepository.SeasonScheduleRepairCandidate candidate = mock(
                     DiaryEntryRepository.SeasonScheduleRepairCandidate.class);
-            when(candidate.getSeriesTmdbId()).thenReturn("repair-" + index);
-            when(candidate.getSeasonNumber()).thenReturn(1);
+            lenient().when(candidate.getSeriesTmdbId()).thenReturn("repair-" + index);
+            lenient().when(candidate.getSeasonNumber()).thenReturn(1);
+            lenient().when(candidate.getLatestActivityAt()).thenReturn(Instant.EPOCH.minusSeconds(index));
             candidates.add(candidate);
         }
         return List.copyOf(candidates);

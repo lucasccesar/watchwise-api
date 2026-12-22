@@ -87,6 +87,34 @@ class DiaryViewRepositoryTest {
         assertThat(candidates).isEmpty();
     }
 
+    @Test
+    @DisplayName("[findSeasonScheduleRepairCandidates] Should Resume In Activity Order - When Season Ids And Dates Differ")
+    void shouldReadSeasonRepairCandidatesInActivityOrder() throws Exception {
+        RegisteredUser owner = registerUser();
+        User user = userRepository.findById(owner.id()).orElseThrow();
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        String olderSeries = "1" + suffix;
+        String newerSeries = "9" + suffix;
+        LocalDate latestDate = LocalDate.of(2026, 1, 3);
+        persistEntry(user, persistContent(ContentType.EPISODE, null, olderSeries, 1, 1), latestDate.minusDays(2), EPISODE_RECORDED_AT);
+        persistEntry(user, persistContent(ContentType.EPISODE, null, newerSeries, 1, 1), latestDate, EPISODE_RECORDED_AT);
+        persistEntry(user, persistContent(ContentType.EPISODE, null, newerSeries, 2, 1), latestDate, EPISODE_RECORDED_AT);
+
+        LocalDateTime now = LocalDateTime.now(ZoneOffset.UTC);
+        var first = diaryEntryRepository.findSeasonScheduleRepairCandidates(
+                owner.id(), now, 1, null, null, null).getFirst();
+        assertThat(first.getSeriesTmdbId()).isEqualTo(newerSeries);
+        assertThat(first.getSeasonNumber()).isEqualTo(1);
+        assertThat(first.getLatestActivityAt()).isEqualTo(Instant.parse("2026-01-03T00:00:00Z"));
+
+        var remaining = diaryEntryRepository.findSeasonScheduleRepairCandidates(
+                owner.id(), now, 2, first.getLatestActivityAt(), first.getSeriesTmdbId(), first.getSeasonNumber());
+        assertThat(remaining).extracting(DiaryEntryRepository.SeasonScheduleRepairCandidate::getSeriesTmdbId)
+                .containsExactly(newerSeries, olderSeries);
+        assertThat(remaining).extracting(DiaryEntryRepository.SeasonScheduleRepairCandidate::getSeasonNumber)
+                .containsExactly(2, 1);
+    }
+
     @Container
     static PostgreSQLContainer<?> postgres = new PostgreSQLContainer<>("postgres:16-alpine");
 

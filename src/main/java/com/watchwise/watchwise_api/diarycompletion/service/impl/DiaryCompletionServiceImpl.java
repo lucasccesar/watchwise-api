@@ -38,6 +38,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -74,7 +75,7 @@ public class DiaryCompletionServiceImpl implements DiaryCompletionService {
     private final UserContentMutationLock userContentMutationLock;
     private final NewTransactionExecutor newTransactionExecutor;
     private final AtomicInteger seasonScopeCursor = new AtomicInteger();
-    private final Cache<UUID, Integer> seasonRepairOffsets = Caffeine.newBuilder()
+    private final Cache<SeasonRepairScope, SeasonRepairCursor> seasonRepairCursors = Caffeine.newBuilder()
             .maximumSize(10_000)
             .expireAfterAccess(Duration.ofHours(1))
             .build();
@@ -273,50 +274,44 @@ public class DiaryCompletionServiceImpl implements DiaryCompletionService {
         return selected;
     }
 
-    private boolean scheduleMissingSeasonRepairs(UUID ownerId, String region, String language, Instant now) {
-        if (!scopeLoader.supportsPersistedSchedules()) {
-            return false;
+    private void scheduleMissingSeasonRepairs(UUID ownerId, String region, String language, Instant now) {
+        if (!scopeLoader.supportsPersistedSchedules() || calendarScheduleRefreshService == null) {
+            return;
         }
-        java.time.LocalDateTime checkedAt = java.time.LocalDateTime.ofInstant(now, ZoneOffset.UTC);
-        int offset = Objects.requireNonNullElse(seasonRepairOffsets.getIfPresent(ownerId), 0);
-        List<DiaryEntryRepository.SeasonScheduleRepairCandidate> pending = diaryEntryRepository
-                .findSeasonScheduleRepairCandidates(ownerId, checkedAt,
-                        MAX_SEASON_REPAIR_CANDIDATES_PER_READ, offset);
-        if (pending.isEmpty() && offset > 0) {
-            offset = 0;
-            pending = diaryEntryRepository.findSeasonScheduleRepairCandidates(ownerId, checkedAt,
-                    MAX_SEASON_REPAIR_CANDIDATES_PER_READ, offset);
+        LocalDateTime checkedAt = LocalDateTime.ofInstant(now, ZoneOffset.UTC);
+        SeasonRepairScope scope = new SeasonRepairScope(ownerId, region, language);
+        SeasonRepairCursor cursor = seasonRepairCursors.getIfPresent(scope);
+        List<DiaryEntryRepository.SeasonScheduleRepairCandidate> pending =
+                findSeasonRepairCandidates(ownerId, checkedAt, cursor);
+        if (pending.isEmpty() && cursor != null) {
+            pending = findSeasonRepairCandidates(ownerId, checkedAt, null);
         }
-        if (pending.size() < MAX_SEASON_REPAIR_CANDIDATES_PER_READ) {
-            seasonRepairOffsets.invalidate(ownerId);
-        } else {
-            seasonRepairOffsets.put(ownerId, offset + pending.size());
-        }
-        if (pending.isEmpty()) {
-            return false;
-        }
-        List<String> keys = pending.stream().filter(Objects::nonNull)
-                .filter(candidate -> candidate.getSeriesTmdbId() != null && candidate.getSeasonNumber() != null)
-                .map(candidate -> candidate.getSeriesTmdbId() + "\n" + candidate.getSeasonNumber())
-                .distinct().toList();
         int admitted = 0;
-        for (String selected : keys) {
+        int inspected = 0;
+        for (var candidate : pending) {
+            inspected++;
+            if (calendarScheduleRefreshService.refreshSeasonInBackground(
+                    candidate.getSeriesTmdbId(), candidate.getSeasonNumber(), region, language)) {
+                admitted++;
+            }
             if (admitted == MAX_SEASON_SCOPE_CANDIDATES_PER_READ) {
                 break;
             }
-            String[] parts = selected.split("\\n", 2);
-            int seasonNumber;
-            try {
-                seasonNumber = Integer.parseInt(parts[1]);
-            } catch (NumberFormatException ignored) {
-                continue;
-            }
-            if (calendarScheduleRefreshService != null && calendarScheduleRefreshService.refreshSeasonInBackground(
-                    parts[0], seasonNumber, region, language)) {
-                admitted++;
-            }
         }
-        return admitted > 0;
+        if (inspected == pending.size() && pending.size() < MAX_SEASON_REPAIR_CANDIDATES_PER_READ) {
+            seasonRepairCursors.invalidate(scope);
+        } else {
+            var last = pending.get(inspected - 1);
+            seasonRepairCursors.put(scope, new SeasonRepairCursor(
+                    last.getLatestActivityAt(), last.getSeriesTmdbId(), last.getSeasonNumber()));
+        }
+    }
+
+    private List<DiaryEntryRepository.SeasonScheduleRepairCandidate> findSeasonRepairCandidates(
+            UUID ownerId, LocalDateTime checkedAt, SeasonRepairCursor cursor) {
+        return diaryEntryRepository.findSeasonScheduleRepairCandidates(ownerId, checkedAt,
+                MAX_SEASON_REPAIR_CANDIDATES_PER_READ, cursor == null ? null : cursor.latestActivityAt(),
+                cursor == null ? null : cursor.seriesId(), cursor == null ? null : cursor.seasonNumber());
     }
 
     private boolean isStaleSeasonProjection(
@@ -921,4 +916,8 @@ public class DiaryCompletionServiceImpl implements DiaryCompletionService {
     }
 
     private record SeasonCandidateKey(String seriesTmdbId, int seasonNumber) { }
+
+    private record SeasonRepairScope(UUID ownerId, String region, String language) { }
+
+    private record SeasonRepairCursor(Instant latestActivityAt, String seriesId, int seasonNumber) { }
 }
