@@ -15,6 +15,7 @@ import com.watchwise.watchwise_api.calendar.repository.CalendarScheduleSnapshotR
 import com.watchwise.watchwise_api.common.exception.BadRequestException;
 import com.watchwise.watchwise_api.common.exception.NotFoundException;
 import com.watchwise.watchwise_api.common.exception.TmdbUnavailableException;
+import com.watchwise.watchwise_api.common.tmdb.TmdbLookupOrigin;
 import com.watchwise.watchwise_api.content.dto.MediaReference;
 import com.watchwise.watchwise_api.content.entity.ContentType;
 import com.watchwise.watchwise_api.diarycompletion.model.CompletionScope;
@@ -310,8 +311,49 @@ public class CalendarCompletionScopeLoader implements CompletionScopeLoader {
                 || reference.seasonNumber() == null || reference.seasonNumber() <= 0) {
             throw new BadRequestException("Prepared completion scopes require a regular season reference");
         }
-        return scopeForSeason(reference, region, language, now,
-                requireDirectSeason(new CalendarScheduleLookup.Found(preparedSeason), reference, region, language));
+        CalendarScheduleBatch batch = requireDirectSeason(
+                new CalendarScheduleLookup.Found(preparedSeason), reference, region, language);
+        VersionedCompletionScope prepared = scopeForSeason(reference, region, language, now, batch);
+        if (!canConfirmCachedSeason(batch, now)) {
+            return prepared;
+        }
+        return matchingPersistedScope(prepared, loadPersisted(reference, region, language, now).orElse(null));
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public Map<Integer, VersionedCompletionScope> confirmPreparedCachedSeasons(
+            String seriesTmdbId, String region, String language, Instant now,
+            Map<Integer, CalendarScheduleBatch> preparedSeasons) {
+        List<Integer> candidates = preparedSeasons.entrySet().stream()
+                .filter(entry -> canConfirmCachedSeason(entry.getValue(), now))
+                .map(Map.Entry::getKey).toList();
+        if (candidates.isEmpty()) {
+            return Map.of();
+        }
+        var persisted = loadPersistedSeasons(seriesTmdbId, candidates, region, language, now).scopes();
+        return candidates.stream().collect(Collectors.toMap(number -> number, number -> {
+            MediaReference reference = MediaReference.season(seriesTmdbId, number);
+            CalendarScheduleBatch batch = requireDirectSeason(
+                    new CalendarScheduleLookup.Found(preparedSeasons.get(number)), reference, region, language);
+            return matchingPersistedScope(scopeForSeason(reference, region, language, now, batch), persisted.get(number));
+        }));
+    }
+
+    private boolean canConfirmCachedSeason(CalendarScheduleBatch batch, Instant now) {
+        return batch.origin() == TmdbLookupOrigin.CACHE
+                && seasonReleaseComplete(batch.season(), batch.expectedEpisodeCount(),
+                        LocalDate.ofInstant(now, ZoneId.systemDefault()));
+    }
+
+    private VersionedCompletionScope matchingPersistedScope(
+            VersionedCompletionScope prepared, VersionedCompletionScope persisted) {
+        if (persisted != null && persisted.scope().releaseComplete()
+                && persisted.scope().reference().equals(prepared.scope().reference())
+                && persisted.scope().episodes().equals(prepared.scope().episodes())) {
+            return persisted;
+        }
+        return prepared;
     }
 
     @Override
@@ -326,9 +368,15 @@ public class CalendarCompletionScopeLoader implements CompletionScopeLoader {
         if (reference.type() != com.watchwise.watchwise_api.content.entity.ContentType.SERIES) {
             throw new BadRequestException("Prepared series completion scopes require a series reference");
         }
-        return scopeForSeries(reference, region, language, now,
-                requireSeriesSchedule(new CalendarScheduleLookup.FoundSeries(preparedSeries),
-                        reference.tmdbId(), region, language));
+        CalendarSeriesSchedule schedule = requireSeriesSchedule(new CalendarScheduleLookup.FoundSeries(preparedSeries),
+                reference.tmdbId(), region, language);
+        VersionedCompletionScope prepared = scopeForSeries(reference, region, language, now, schedule);
+        if (prepared.scope().releaseComplete()
+                || !scopeForSeries(reference, region, language, now, schedule, true).scope().releaseComplete()) {
+            return prepared;
+        }
+        return matchingPersistedScope(prepared,
+                loadPersistedSeries(reference.tmdbId(), region, language, now).orElse(null));
     }
 
     private VersionedCompletionScope loadSeries(
@@ -348,11 +396,21 @@ public class CalendarCompletionScopeLoader implements CompletionScopeLoader {
             String language,
             Instant now,
             CalendarSeriesSchedule schedule) {
+        return scopeForSeries(reference, region, language, now, schedule, false);
+    }
+
+    private VersionedCompletionScope scopeForSeries(
+            MediaReference reference,
+            String region,
+            String language,
+            Instant now,
+            CalendarSeriesSchedule schedule,
+            boolean checkReleaseWithoutOrigin) {
         LocalDate today = LocalDate.ofInstant(now, ZoneId.systemDefault());
         Set<EpisodeCoordinate> episodes = new LinkedHashSet<>();
-        boolean releaseComplete = schedule.hasRemoteSummaryAuthority()
+        boolean releaseComplete = (checkReleaseWithoutOrigin || (schedule.hasRemoteSummaryAuthority()
                 && schedule.seasons().stream()
-                .allMatch(season -> season.origin() == com.watchwise.watchwise_api.common.tmdb.TmdbLookupOrigin.REMOTE)
+                .allMatch(season -> season.origin() == TmdbLookupOrigin.REMOTE)))
                 && isCompleteSeriesCalendar(schedule);
         boolean hasLaunchedRegularEpisode = false;
 
@@ -416,7 +474,7 @@ public class CalendarCompletionScopeLoader implements CompletionScopeLoader {
         CalendarSeasonSchedule season = batch.season();
         Integer expectedEpisodeCount = batch.expectedEpisodeCount();
         LocalDate today = LocalDate.ofInstant(now, ZoneId.systemDefault());
-        boolean releaseComplete = batch.origin() == com.watchwise.watchwise_api.common.tmdb.TmdbLookupOrigin.REMOTE
+        boolean releaseComplete = batch.origin() == TmdbLookupOrigin.REMOTE
                 && seasonReleaseComplete(season, expectedEpisodeCount, today);
 
         return new VersionedCompletionScope(

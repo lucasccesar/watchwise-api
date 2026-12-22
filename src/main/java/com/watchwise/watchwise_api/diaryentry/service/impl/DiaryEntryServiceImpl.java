@@ -2311,7 +2311,14 @@ public class DiaryEntryServiceImpl implements DiaryEntryService {
                     .collect(Collectors.toMap(season -> season.schedule().seasonNumber(), season -> new CalendarScheduleBatch(
                             preparedSeries.key(), season.origin(), loadedAt, null, season.schedule(),
                             season.expectedEpisodeCount())));
+            Map<Integer, VersionedCompletionScope> confirmedSeasons = completionScopeLoader.confirmPreparedCachedSeasons(
+                    seriesTmdbId, region, language, loadedAt, preparedSeasons);
             for (int seasonNumber = 1; seasonNumber <= finaleSeasonNumber; seasonNumber++) {
+                VersionedCompletionScope confirmed = confirmedSeasons.get(seasonNumber);
+                if (confirmed != null) {
+                    completionScopes.add(confirmed);
+                    continue;
+                }
                 CalendarScheduleBatch preparedSeason = preparedSeasons.get(seasonNumber);
                 if (preparedSeason == null) {
                     completionScopes.add(completionScopeLoader.load(

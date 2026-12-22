@@ -57,6 +57,12 @@ public interface CompletionScopeLoader {
         return load(reference, region, language, now);
     }
 
+    default Map<Integer, VersionedCompletionScope> confirmPreparedCachedSeasons(
+            String seriesTmdbId, String region, String language, Instant now,
+            Map<Integer, CalendarScheduleBatch> preparedSeasons) {
+        return Map.of();
+    }
+
     default VersionedCompletionScope loadPreparedSeries(
             MediaReference reference,
             String region,

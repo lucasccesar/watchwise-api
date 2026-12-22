@@ -650,6 +650,34 @@ class CalendarCompletionScopeLoaderTest {
     }
 
     @Test
+    @DisplayName("[loadPrepared] Should Confirm A Cached Season - When Fresh Persisted Coordinates Match")
+    void shouldConfirmPreparedCacheSeasonOnlyWhenReleasedCoordinatesMatchFreshPersistedCalendar() {
+        loader = new CalendarCompletionScopeLoader(scheduleProvider, completenessRepository, snapshotRepository);
+        CalendarScheduleCompleteness marker = CalendarScheduleCompleteness.builder()
+                .groupType(CalendarScheduleCompleteness.GroupType.SEASON)
+                .seriesTmdbId(SERIES_ID).seasonNumber(1).region(REGION).language(LANGUAGE)
+                .expectedEpisodeCount(2).complete(true).scopeVersion(8L).build();
+        var released = List.of(snapshot(1), snapshot(3));
+        CalendarScheduleSnapshot expired = snapshot(3, NOW);
+        when(completenessRepository.findSeasonIdentity(SERIES_ID, 1, REGION, LANGUAGE))
+                .thenReturn(Optional.of(marker));
+        when(snapshotRepository.findByEventTypeAndSeriesTmdbIdAndSeasonNumberAndRegionAndLanguage(
+                CalendarScheduleSnapshot.EventType.EPISODE, SERIES_ID, 1, REGION, LANGUAGE))
+                .thenReturn(released, List.of(snapshot(1), expired), List.of(snapshot(1), snapshot(2)));
+        CalendarScheduleBatch cached = CalendarScheduleBatch.season(
+                new CalendarScheduleKey(ContentType.SERIES, SERIES_ID, LANGUAGE, REGION),
+                TmdbLookupOrigin.CACHE, seasonSchedule(1, episode(1, TODAY), episode(3, TODAY)), 2);
+        MediaReference reference = MediaReference.season(SERIES_ID, 1);
+
+        var confirmed = loader.loadPrepared(reference, REGION, LANGUAGE, NOW, cached);
+        assertThat(confirmed.scope().releaseComplete()).isTrue();
+        assertThat(confirmed.scheduleVersion()).isEqualTo("8");
+        assertThat(loader.loadPrepared(reference, REGION, LANGUAGE, NOW, cached).scope().releaseComplete()).isFalse();
+        assertThat(loader.loadPrepared(reference, REGION, LANGUAGE, NOW, cached).scope().releaseComplete()).isFalse();
+        verifyNoInteractions(scheduleProvider);
+    }
+
+    @Test
     void shouldLoadSeriesCompletionLocallyWhenSeriesAndSeasonMarkersCoverAllEpisodes() {
         loader = new CalendarCompletionScopeLoader(scheduleProvider, completenessRepository, snapshotRepository);
         CalendarScheduleCompleteness seriesMarker = CalendarScheduleCompleteness.builder()
@@ -677,6 +705,10 @@ class CalendarCompletionScopeLoaderTest {
         assertThat(result.scope().episodes()).containsExactlyInAnyOrder(
                 new EpisodeCoordinate(1, 1), new EpisodeCoordinate(1, 3));
         assertThat(result.scheduleVersion()).isEqualTo("11");
+        CalendarSeriesSchedule cached = seriesSchedule(false, new CalendarSeriesSchedule.Season(
+                seasonSchedule(1, episode(1, TODAY), episode(3, TODAY)), 2, TmdbLookupOrigin.CACHE));
+        assertThat(loader.loadPreparedSeries(MediaReference.series(SERIES_ID), REGION, LANGUAGE, NOW, cached))
+                .isEqualTo(result);
         verifyNoInteractions(scheduleProvider);
     }
 
@@ -767,12 +799,16 @@ class CalendarCompletionScopeLoaderTest {
     }
 
     private CalendarScheduleSnapshot snapshot(int episodeNumber) {
+        return snapshot(episodeNumber, NOW.plusSeconds(60));
+    }
+
+    private CalendarScheduleSnapshot snapshot(int episodeNumber, Instant nextCheck) {
         return CalendarScheduleSnapshot.builder()
                 .id(UUID.randomUUID()).eventType(CalendarScheduleSnapshot.EventType.EPISODE)
                 .seriesTmdbId(SERIES_ID).seasonNumber(1).episodeNumber(episodeNumber)
                 .region(REGION).language(LANGUAGE).releaseDate(LocalDate.parse("2026-10-01"))
                 .title("Episode " + episodeNumber).lastCheckedAt(LocalDateTime.ofInstant(NOW.minusSeconds(10), ZoneOffset.UTC))
-                .nextCheckAt(LocalDateTime.ofInstant(NOW.plusSeconds(60), ZoneOffset.UTC))
+                .nextCheckAt(LocalDateTime.ofInstant(nextCheck, ZoneOffset.UTC))
                 .presentInLastTmdbSnapshot(true).build();
     }
 }
