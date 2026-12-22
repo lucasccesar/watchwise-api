@@ -21,6 +21,7 @@ import com.watchwise.watchwise_api.platformimport.service.ImportLedger;
 import com.watchwise.watchwise_api.platformimport.service.ImportUnitApplier;
 import com.watchwise.watchwise_api.platformimport.service.ImportUnitTerminalListener;
 import com.watchwise.watchwise_api.user.repository.UserRepository;
+import jakarta.persistence.EntityManager;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
@@ -56,6 +57,8 @@ public class ImportUnitTransaction {
     private final ImportReviewQueue reviewQueue;
     private final ObjectMapper objectMapper;
     private final Clock clock;
+    private final ImportPublicationControl publicationControl;
+    private final EntityManager entityManager;
 
     public ImportUnitTransaction(ImportJobRepository jobRepository, ImportItemRepository itemRepository,
                                  UserRepository userRepository, ImportLedger ledger,
@@ -64,7 +67,8 @@ public class ImportUnitTransaction {
                                  List<ImportUnitTerminalListener> terminalListeners,
                                  DeferredOpinionReplayStager deferredOpinionReplayStager,
                                  WatchedSummaryImportApplier watchedSummaryImportApplier,
-                                 ImportReviewQueue reviewQueue, ObjectMapper objectMapper, Clock clock) {
+                                 ImportReviewQueue reviewQueue, ObjectMapper objectMapper, Clock clock,
+                                 ImportPublicationControl publicationControl, EntityManager entityManager) {
         this.jobRepository = jobRepository;
         this.itemRepository = itemRepository;
         this.userRepository = userRepository;
@@ -77,6 +81,8 @@ public class ImportUnitTransaction {
         this.reviewQueue = reviewQueue;
         this.objectMapper = objectMapper;
         this.clock = clock;
+        this.publicationControl = publicationControl;
+        this.entityManager = entityManager;
     }
 
     @Transactional(propagation = Propagation.REQUIRES_NEW)
@@ -234,6 +240,124 @@ public class ImportUnitTransaction {
         checkpointAfterUnit(job, item);
         return true;
     }
+
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
+    public void publish(ImportExecutionContext context) {
+        if (lockRunnableJob(context, ImportJobState.IMPORTING) == null) return;
+        publicationControl.reportStagedItems(context.jobId(), 0);
+        long reported = 0;
+        while (true) {
+            var pending = itemRepository.findApplyPending(
+                    context.jobId(), context.planGeneration(), PageRequest.of(0, NORMALIZE_BATCH_SIZE));
+            if (pending.isEmpty()) break;
+            for (ImportItem item : pending) {
+                if (publicationControl.isCancellationRequested(context.jobId())) {
+                    throw new PublicationCancelled();
+                }
+                ImportJob job = lockRunnableJob(context, ImportJobState.IMPORTING);
+                if (job == null || !apply(context, item.getId())) {
+                    throw new ConflictException("Import lost its publication lease");
+                }
+                if (job.getState() == ImportJobState.READY) {
+                    itemRepository.flush();
+                    var waiting = itemRepository.findByJobIdAndPlanGenerationAndReviewPendingTrueOrderByOrdinalAscIdAsc(
+                            context.jobId(), context.planGeneration());
+                    var issues = waiting.stream()
+                            .map(candidate -> new PublicationIssue(candidate.getId(), candidate.getOutcome(),
+                                    candidate.getIssue(), candidate.getDecision())).toList();
+                    if (issues.isEmpty()) throw new ConflictException("Import publication paused without a review item");
+                    throw new PublicationPaused(issues);
+                }
+                long staged = job.getProgressAppliedItems() + job.getProgressSkippedItems();
+                if (staged - reported >= 20) {
+                    publicationControl.reportStagedItems(context.jobId(), staged);
+                    reported = staged;
+                }
+            }
+            entityManager.flush();
+            entityManager.clear();
+        }
+        ImportJob job = lockRunnableJob(context, ImportJobState.IMPORTING);
+        if (job == null) throw new ConflictException("Import lost its publication lease");
+        publicationControl.reportStagedItems(context.jobId(),
+                job.getProgressAppliedItems() + job.getProgressSkippedItems());
+        while (itemRepository.compactAppliedPayloads(context.jobId(), context.planGeneration(), COMPACTION_BATCH_SIZE) > 0) {
+            if (publicationControl.isCancellationRequested(context.jobId())) throw new PublicationCancelled();
+        }
+        if (!publicationControl.fencePublication(context.jobId())) throw new PublicationCancelled();
+        if (!finishApplyChunk(context, false)) throw new ConflictException("Import lost its publication lease");
+    }
+
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
+    public void settlePublicationPause(ImportExecutionContext context, PublicationPaused pause) {
+        ImportJob job = lockPublicationOutcome(context);
+        if (job == null) return;
+        List<UUID> ids = pause.issues().stream().map(PublicationIssue::itemId).toList();
+        var items = itemRepository.findAllByJobIdAndPlanGenerationAndIdIn(
+                context.jobId(), context.planGeneration(), ids);
+        if (items.size() != ids.size()) throw new IllegalStateException("Import review items changed after rollback");
+        var issuesById = pause.issues().stream().collect(java.util.stream.Collectors.toMap(
+                PublicationIssue::itemId, issue -> issue));
+        for (ImportItem item : items) {
+            var issue = issuesById.get(item.getId());
+            item.setOutcome(issue.outcome());
+            item.setIssue(issue.issue());
+            item.setDecision(issue.decision());
+        }
+        ensureLateReviewProgress(job, context.planGeneration());
+        reviewQueue.synchronize(job, items, true);
+        itemRepository.saveAll(items);
+        job.setState(ImportJobState.READY);
+        job.setWorkPending(false);
+        job.setNextRunAt(null);
+        releaseLease(job);
+    }
+
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
+    public void settlePublicationCancellation(ImportExecutionContext context) {
+        ImportJob job = lockPublicationOutcome(context);
+        if (job == null) return;
+        job.setState(ImportJobState.CANCELLED);
+        job.setWorkPhase(null);
+        job.setWorkPending(false);
+        job.setNextRunAt(null);
+        releaseLease(job);
+    }
+
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
+    public void settlePublicationFailure(ImportExecutionContext context, Duration retryDelay) {
+        ImportJob job = lockPublicationOutcome(context);
+        if (job == null) return;
+        job.setState(retryDelay == null ? ImportJobState.FAILED : ImportJobState.IMPORTING);
+        job.setWorkPending(retryDelay != null);
+        job.setNextRunAt(retryDelay == null ? null : now().plus(retryDelay));
+        releaseLease(job);
+    }
+
+    private ImportJob lockPublicationOutcome(ImportExecutionContext context) {
+        ImportJob job = jobRepository.findByIdForUpdate(context.jobId()).orElse(null);
+        if (job == null || job.getState() != ImportJobState.IMPORTING
+                || !job.getUserId().equals(context.ownerId()) || !context.leaseToken().equals(job.getLeaseToken())
+                || job.getPreviewVersion() != context.previewVersion()
+                || readPlanGeneration(job.getSelectionJson()) != context.planGeneration()) return null;
+        return job;
+    }
+
+    public static final class PublicationCancelled extends RuntimeException { }
+
+    public static final class PublicationPaused extends RuntimeException {
+        private final List<PublicationIssue> issues;
+
+        private PublicationPaused(List<PublicationIssue> issues) {
+            this.issues = List.copyOf(issues);
+        }
+
+        private List<PublicationIssue> issues() {
+            return issues;
+        }
+    }
+
+    private record PublicationIssue(UUID itemId, String outcome, String issue, ImportDecision decision) { }
 
     @Transactional(propagation = Propagation.REQUIRES_NEW)
     public boolean saveNormalized(ImportExecutionContext context, List<NormalizedImportRecord> records,

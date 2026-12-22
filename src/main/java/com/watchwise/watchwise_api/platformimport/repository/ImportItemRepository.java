@@ -31,6 +31,9 @@ public interface ImportItemRepository extends JpaRepository<ImportItem, UUID> {
     long countByJobId(UUID jobId);
     long countByJobIdAndPlanGeneration(UUID jobId, long planGeneration);
 
+    List<ImportItem> findByJobIdAndPlanGenerationAndReviewPendingTrueOrderByOrdinalAscIdAsc(
+            UUID jobId, long planGeneration);
+
     @Query(value = """
             SELECT COUNT(*) AS "totalItems",
                    COUNT(*) FILTER (WHERE outcome = 'APPLIED') AS "appliedItems",

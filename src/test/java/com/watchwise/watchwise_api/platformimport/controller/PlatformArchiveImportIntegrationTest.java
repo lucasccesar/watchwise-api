@@ -30,6 +30,7 @@ import com.watchwise.watchwise_api.platformimport.service.ImportModeRegistry;
 import com.watchwise.watchwise_api.platformimport.service.ImportPreviewService;
 import com.watchwise.watchwise_api.platformimport.service.ExternalContentAliasService;
 import com.watchwise.watchwise_api.platformimport.service.impl.ImportWorker;
+import com.watchwise.watchwise_api.platformimport.service.impl.ImportPublicationControl;
 import com.watchwise.watchwise_api.platformimport.storage.ImportFileStore;
 import com.watchwise.watchwise_api.diarycompletion.model.CompletionScope;
 import com.watchwise.watchwise_api.diarycompletion.model.EpisodeCoordinate;
@@ -49,6 +50,8 @@ import com.watchwise.watchwise_api.userlist.service.UserListService;
 import com.watchwise.watchwise_api.watchlist.repository.WatchlistEntryRepository;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.mock.web.MockMultipartFile;
@@ -56,6 +59,10 @@ import org.springframework.data.domain.PageRequest;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.testcontainers.containers.PostgreSQLContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
@@ -76,6 +83,7 @@ import java.util.zip.ZipOutputStream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.clearInvocations;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -124,6 +132,8 @@ class PlatformArchiveImportIntegrationTest {
     @Autowired private JdbcTemplate jdbc;
     @Autowired private ObjectMapper objectMapper;
     @Autowired private ExternalContentAliasService aliasService;
+    @Autowired private PlatformTransactionManager transactionManager;
+    @MockitoSpyBean private ImportPublicationControl publicationControl;
     @MockitoBean private TmdbClient tmdbClient;
     @MockitoBean private CompletionScopeLoader completionScopeLoader;
 
@@ -132,6 +142,55 @@ class PlatformArchiveImportIntegrationTest {
         for (ImportJob job : jobs.findAll()) fileStore.delete(job.getStorageKey());
         jdbc.execute("TRUNCATE import_items, external_import_links, external_content_aliases, imported_watch_assertions, import_deferred_records, import_file_cleanup_tasks, import_jobs CASCADE");
         clearInvocations(tmdbClient);
+    }
+
+    @ParameterizedTest(name = "[publish] Should Preserve Existing Diary - When Publication Is Interrupted With Cancellation {0}")
+    @ValueSource(booleans = {true, false})
+    void preservesDiaryWhenPublicationIsCancelledOrFails(boolean cancel) throws Exception {
+        User owner = createUser();
+        String movieId = cancel ? "67041" : "67042";
+        seedMovie(movieId);
+        var movie = contents.findByTmdbIdAndType(movieId, ContentType.MOVIE).orElseThrow();
+        LocalDateTime now = LocalDateTime.now();
+        diaryEntries.saveAndFlush(DiaryEntry.builder().user(owner).content(movie).watchNumber(1)
+                .watchedDate(LocalDate.of(2025, 1, 2)).createdAt(now).updatedAt(now).build());
+        aliasService.remember(owner.getId(), new AliasQuery("Primer", 2004, ContentType.MOVIE),
+                new ImportTarget.ContentTarget(MediaReference.movie(movieId)), AliasTrust.USER_CONFIRMED);
+        byte[] archive = zip(Map.of("data/diary.csv",
+                "Date,Name,Year,Letterboxd URI,Rating,Rewatch,Tags,Watched Date\n"
+                        + "2025-06-01,Primer,2004,https://letterboxd.com/film/primer/,3.5,true,cinema,2025-05-30\n"));
+        ImportJobDTO job = createAndInspect(owner, archive,
+                ImportSourceFormat.LETTERBOXD_ZIP, ImportPlatform.LETTERBOXD, null);
+        UUID jobId = job.id();
+        jobService.select(owner.getId(), jobId, new ImportSelectionDTO(job.previewVersion(),
+                true, false, List.of(), objectMapper.createObjectNode().put("sourceAccount", "publication-test")));
+        driveUntil(jobId, ImportJobState.READY);
+        ImportJobDTO preview = jobService.get(owner.getId(), jobId);
+        jobService.commit(owner.getId(), jobId, new ImportCommitDTO(preview.previewVersion(), preview.previewDigest()));
+
+        TransactionTemplate outsidePublication = new TransactionTemplate(transactionManager);
+        outsidePublication.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+        String count = "SELECT count(*) FROM diary_entries WHERE user_id = ?";
+        doAnswer(invocation -> {
+            assertThat(jdbc.queryForObject(count, Long.class, owner.getId())).isEqualTo(2L);
+            outsidePublication.executeWithoutResult(status -> {
+                assertThat(jdbc.queryForObject(count, Long.class, owner.getId())).isEqualTo(1L);
+                var progress = jobService.get(owner.getId(), jobId).progress();
+                assertThat(progress.stagedItems()).isEqualTo(1L);
+                assertThat(progress.appliedItems()).isZero();
+                if (cancel) {
+                    publicationControl.requestCancellation(jobId, owner.getId());
+                }
+            });
+            if (!cancel) throw new IllegalStateException("Publication failed before commit");
+            return invocation.callRealMethod();
+        }).when(publicationControl).fencePublication(jobId);
+
+        driveUntil(jobId, cancel ? ImportJobState.CANCELLED : ImportJobState.FAILED);
+        assertThat(jdbc.queryForObject(count, Long.class, owner.getId())).isEqualTo(1L);
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM external_import_links WHERE user_id = ?",
+                Long.class, owner.getId())).isZero();
+        verify(publicationControl).fencePublication(jobId);
     }
 
     @Test
@@ -339,13 +398,6 @@ class PlatformArchiveImportIntegrationTest {
 
         job = jobService.get(owner.getId(), job.id());
         jobService.commit(owner.getId(), job.id(), new ImportCommitDTO(job.previewVersion(), job.previewDigest()));
-        worker.runAvailable(1);
-
-        ImportJob afterFirstBatch = jobs.findById(job.id()).orElseThrow();
-        assertThat(afterFirstBatch.getProgressAppliedItems() + afterFirstBatch.getProgressSkippedItems())
-                .isGreaterThan(0);
-        assertThat(afterFirstBatch.getState()).isEqualTo(ImportJobState.IMPORTING);
-
         worker.runAvailable(1);
 
         ImportJob completed = jobs.findById(job.id()).orElseThrow();

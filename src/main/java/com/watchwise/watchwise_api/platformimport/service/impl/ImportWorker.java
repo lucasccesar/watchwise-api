@@ -89,6 +89,7 @@ public class ImportWorker {
     private final StandaloneListIdentityResolver standaloneListIdentityResolver;
     private final ImportListContentGroupReviewer listContentGroupReviewer;
     private final ImportReviewPolicy reviewPolicy;
+    private final ImportPublicationControl publicationControl;
     private final boolean enabled;
 
     public ImportWorker(JdbcTemplate jdbc, PlatformTransactionManager transactionManager,
@@ -101,7 +102,7 @@ public class ImportWorker {
                         ObjectMapper objectMapper, Clock clock,
                         ImportLimits importLimits, StandaloneListIdentityResolver standaloneListIdentityResolver,
                         ImportListContentGroupReviewer listContentGroupReviewer,
-                        ImportReviewPolicy reviewPolicy,
+                        ImportReviewPolicy reviewPolicy, ImportPublicationControl publicationControl,
                         @Value("${app.import.worker.enabled:true}") boolean enabled) {
         this.jdbc = jdbc;
         this.transactionTemplate = new TransactionTemplate(transactionManager);
@@ -119,6 +120,7 @@ public class ImportWorker {
         this.standaloneListIdentityResolver = standaloneListIdentityResolver;
         this.listContentGroupReviewer = listContentGroupReviewer;
         this.reviewPolicy = reviewPolicy;
+        this.publicationControl = publicationControl;
         this.enabled = enabled;
     }
 
@@ -609,6 +611,21 @@ public class ImportWorker {
     private void apply(ClaimedJob job, ImportExecutionContext context) {
         if (job.progressMissing() && !unitTransaction.initializeApplyProgress(context)) return;
         modeRegistry.prepareForApply(modeKey(job), context);
+        if (publicationControl.exists(job.id())) {
+            try {
+                unitTransaction.publish(context);
+            } catch (ImportUnitTransaction.PublicationPaused pause) {
+                unitTransaction.settlePublicationPause(context, pause);
+            } catch (ImportUnitTransaction.PublicationCancelled cancelled) {
+                unitTransaction.settlePublicationCancellation(context);
+            } catch (ImportUnitTransaction.WaitForOtherJobException | TmdbUnavailableException retry) {
+                unitTransaction.settlePublicationFailure(context, FAILURE_BACKOFF);
+            } catch (RuntimeException failure) {
+                unitTransaction.settlePublicationFailure(context, null);
+                log.warn("Import publication failed for job {}", job.id(), failure);
+            }
+            return;
+        }
         List<ImportItem> units = itemRepository.findApplyPending(
                 job.id(), context.planGeneration(), PageRequest.of(0, MAX_BATCH_SIZE));
         for (ImportItem item : units) {

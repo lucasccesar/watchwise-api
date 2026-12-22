@@ -64,13 +64,14 @@ public class ImportJobServiceImpl implements ImportJobService {
     private final ImportLimits importLimits;
     private final Clock clock;
     private final ObjectMapper objectMapper;
+    private final ImportPublicationControl publicationControl;
 
     public ImportJobServiceImpl(ImportJobRepository importJobRepository, ImportModeRegistry importModeRegistry,
                                 ImportPreviewService importPreviewService,
                                 ImportUploadQuotaService uploadQuotaService, ImportFileStore importFileStore,
                                 ImportArtifactReader importArtifactReader,
                                 ImportJobMapper importJobMapper, ImportLimits importLimits, Clock clock,
-                                ObjectMapper objectMapper) {
+                                ObjectMapper objectMapper, ImportPublicationControl publicationControl) {
         this.importJobRepository = importJobRepository;
         this.importModeRegistry = importModeRegistry;
         this.importPreviewService = importPreviewService;
@@ -81,6 +82,7 @@ public class ImportJobServiceImpl implements ImportJobService {
         this.importLimits = importLimits;
         this.clock = clock;
         this.objectMapper = objectMapper;
+        this.publicationControl = publicationControl;
     }
 
     @Override
@@ -208,12 +210,17 @@ public class ImportJobServiceImpl implements ImportJobService {
             }
             throw exception;
         }
+        if (job.getPlatform() != null
+                && (job.getProgressAppliedItems() == null || job.getProgressAppliedItems() == 0)) {
+            publicationControl.register(job.getId());
+        }
         return mapDto(job, currentVersion.digest());
     }
 
     @Override
     @Transactional
     public ImportJobDTO cancel(UUID ownerId, UUID jobId) {
+        publicationControl.requestCancellation(jobId, ownerId);
         ImportJob job = importJobRepository.findOwnedByIdForUpdate(jobId, ownerId)
                 .orElseThrow(() -> new NotFoundException("Import job not found"));
         if (job.getState() == ImportJobState.CANCELLED) return toDto(job);
@@ -278,6 +285,15 @@ public class ImportJobServiceImpl implements ImportJobService {
 
     private ImportJobDTO mapDto(ImportJob job, String digest) {
         ImportJobDTO dto = importJobMapper.toDto(job, digest);
+        var progress = dto.progress();
+        if (job.getState() == ImportJobState.IMPORTING && progress != null) {
+            Long staged = publicationControl.stagedItems(job.getId());
+            if (staged != null) {
+                progress = new com.watchwise.watchwise_api.platformimport.dto.ImportProgressDTO(progress.totalItems(),
+                        progress.processedItems(), progress.appliedItems(), progress.skippedItems(),
+                        Math.min(staged, progress.totalItems()));
+            }
+        }
         ImportInventory inventory = null;
         if (job.getState() == ImportJobState.AWAITING_SELECTION && job.getCheckpoint() != null) {
             try {
@@ -288,7 +304,7 @@ public class ImportJobServiceImpl implements ImportJobService {
         }
         return new ImportJobDTO(dto.id(), dto.inputKind(), dto.sourceFormat(), dto.platform(), dto.state(),
                 dto.version(), dto.previewVersion(), dto.previewDigest(), dto.createdAt(), dto.updatedAt(),
-                dto.expiresAt(), inventory, dto.resolutionProgressAvailable(), dto.progress(), dto.resolutionProgress());
+                dto.expiresAt(), inventory, dto.resolutionProgressAvailable(), progress, dto.resolutionProgress());
     }
 
     private ImportJob findOwned(UUID ownerId, UUID jobId) {
