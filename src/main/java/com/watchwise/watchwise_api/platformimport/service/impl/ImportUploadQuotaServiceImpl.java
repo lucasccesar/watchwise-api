@@ -57,12 +57,14 @@ public class ImportUploadQuotaServiceImpl implements ImportUploadQuotaService {
     private final ImportFileStore importFileStore;
     private final ImportLimits importLimits;
     private final Clock clock;
+    private final ImportPublicationControl publicationControl;
 
     public ImportUploadQuotaServiceImpl(AdvisoryLock advisoryLock, JdbcTemplate jdbc,
                                         ImportJobRepository importJobRepository,
                                         ImportFileCleanupTaskRepository cleanupTaskRepository,
                                         ImportFileStore importFileStore,
-                                        ImportLimits importLimits, Clock clock) {
+                                        ImportLimits importLimits, Clock clock,
+                                        ImportPublicationControl publicationControl) {
         this.advisoryLock = advisoryLock;
         this.jdbc = jdbc;
         this.importJobRepository = importJobRepository;
@@ -70,6 +72,7 @@ public class ImportUploadQuotaServiceImpl implements ImportUploadQuotaService {
         this.importFileStore = importFileStore;
         this.importLimits = importLimits;
         this.clock = clock;
+        this.publicationControl = publicationControl;
     }
 
     @Override
@@ -199,6 +202,11 @@ public class ImportUploadQuotaServiceImpl implements ImportUploadQuotaService {
             case "APPLY" -> ImportJobState.IMPORTING;
             default -> ImportJobState.RESOLVING;
         });
+        if (publicationControl.exists(jobId)
+                || (job.getState() == ImportJobState.IMPORTING && job.getPlatform() != null
+                && (job.getProgressAppliedItems() == null || job.getProgressAppliedItems() == 0))) {
+            publicationControl.resetForPublication(jobId);
+        }
         job.setWorkPhase(phase);
         job.setPreviewVersion(Math.addExact(job.getPreviewVersion(), 1));
         job.setWorkPending(true);

@@ -33,6 +33,9 @@ import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseCookie;
 import org.springframework.mock.web.MockMultipartFile;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
@@ -106,6 +109,12 @@ class ImportControllerIntegrationTest {
 
     @Autowired
     private MockMvc mockMvc;
+
+    @Autowired
+    private JdbcTemplate jdbc;
+
+    @Autowired
+    private PlatformTransactionManager transactionManager;
 
     @Autowired
     private UserRepository userRepository;
@@ -958,6 +967,129 @@ class ImportControllerIntegrationTest {
 
         assertThat(importJobRepository.findById(failedJob.getId()).orElseThrow().getUploadSizeBytes()).isZero();
         assertThat(cleanupTaskRepository.findAll()).isEmpty();
+    }
+
+    @Test
+    @DisplayName("[cancelImport] Should Return 202 Without Waiting - When Publication Holds The Job Lock")
+    void shouldReturnAcceptedWithoutWaitingWhenPublicationHoldsTheJobLock() throws Exception {
+        RegisteredUser owner = createUser();
+        UUID jobId = uploadAndReturnJobId(owner, new byte[]{'[', ']'});
+        prepareCancellationFixture(jobId, ImportJobState.IMPORTING, false);
+
+        CountDownLatch locked = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        try (ExecutorService executor = Executors.newFixedThreadPool(2)) {
+            Future<?> publication = executor.submit(() -> new TransactionTemplate(transactionManager)
+                    .executeWithoutResult(status -> {
+                        ImportJob job = importJobRepository.findByIdForUpdate(jobId).orElseThrow();
+                        locked.countDown();
+                        try {
+                            assertThat(release.await(10, TimeUnit.SECONDS)).isTrue();
+                        } catch (InterruptedException failure) {
+                            Thread.currentThread().interrupt();
+                            throw new AssertionError(failure);
+                        }
+                        assertThat(cancellationRequested(jobId)).isTrue();
+                        job.setState(ImportJobState.CANCELLED);
+                        job.setWorkPending(false);
+                    }));
+            try {
+                assertThat(locked.await(10, TimeUnit.SECONDS)).isTrue();
+                Future<?> cancel = executor.submit(() -> {
+                    mockMvc.perform(post("/imports/{importId}/cancel", jobId)
+                                    .cookie(owner.accessToken(), owner.csrfToken())
+                                    .header("X-XSRF-TOKEN", owner.csrfToken().getValue()))
+                            .andExpect(status().isAccepted())
+                            .andExpect(jsonPath("$.state").value("IMPORTING"));
+                    return null;
+                });
+                cancel.get(1, TimeUnit.SECONDS);
+            } finally {
+                release.countDown();
+            }
+            publication.get(10, TimeUnit.SECONDS);
+        }
+
+        mockMvc.perform(post("/imports/{importId}/cancel", jobId)
+                        .cookie(owner.accessToken(), owner.csrfToken())
+                        .header("X-XSRF-TOKEN", owner.csrfToken().getValue()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.state").value("CANCELLED"));
+    }
+
+    @Test
+    @DisplayName("[cancelImport] Should Return 409 Without Waiting - When Publication Has Locked Its Final Cancellation Check")
+    void shouldReturnConflictWithoutWaitingWhenPublicationHasLockedItsFinalCancellationCheck() throws Exception {
+        RegisteredUser owner = createUser();
+        UUID jobId = uploadAndReturnJobId(owner, new byte[]{'[', ']'});
+        prepareCancellationFixture(jobId, ImportJobState.IMPORTING, false);
+
+        try (ExecutorService executor = Executors.newSingleThreadExecutor()) {
+            new TransactionTemplate(transactionManager).executeWithoutResult(transaction -> {
+                ImportJob publishing = importJobRepository.findByIdForUpdate(jobId).orElseThrow();
+                assertThat(jdbc.queryForObject("SELECT cancellation_requested FROM import_publication_control "
+                        + "WHERE job_id = ? FOR UPDATE", Boolean.class, jobId)).isFalse();
+                Future<Integer> response = executor.submit(() -> mockMvc.perform(post("/imports/{importId}/cancel", jobId)
+                                .cookie(owner.accessToken(), owner.csrfToken())
+                                .header("X-XSRF-TOKEN", owner.csrfToken().getValue()))
+                        .andReturn().getResponse().getStatus());
+                try {
+                    assertThat(response.get(2, TimeUnit.SECONDS)).isEqualTo(409);
+                    assertThat(cancellationRequested(jobId)).isFalse();
+                } catch (Exception failure) {
+                    throw new AssertionError("Cancellation must return while the final check is locked", failure);
+                }
+                publishing.setState(ImportJobState.COMPLETED);
+                publishing.setWorkPending(false);
+            });
+        }
+    }
+
+    @Test
+    @DisplayName("[cancelImport] Should Return 409 And Clear Stale Cancellation - When The Import Has Failed")
+    void shouldReturnConflictAndClearStaleCancellationWhenTheImportHasFailed() throws Exception {
+        RegisteredUser owner = createUser();
+        UUID jobId = uploadAndReturnJobId(owner, new byte[]{'[', ']'});
+        prepareCancellationFixture(jobId, ImportJobState.FAILED, true);
+
+        mockMvc.perform(post("/imports/{importId}/cancel", jobId)
+                        .cookie(owner.accessToken(), owner.csrfToken())
+                        .header("X-XSRF-TOKEN", owner.csrfToken().getValue()))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.status").value(409));
+
+        assertThat(cancellationRequested(jobId)).isFalse();
+    }
+
+    @Test
+    @DisplayName("[retryImport] Should Clear The Previous Cancellation Flag - When Retrying A Failed Publication")
+    void shouldClearPreviousCancellationFlagWhenRetryingAFailedPublication() throws Exception {
+        RegisteredUser owner = createUser();
+        UUID jobId = uploadAndReturnJobId(owner, new byte[]{'[', ']'});
+        prepareCancellationFixture(jobId, ImportJobState.FAILED, true);
+
+        mockMvc.perform(post("/imports/{importId}/retry", jobId)
+                        .cookie(owner.accessToken(), owner.csrfToken())
+                        .header("X-XSRF-TOKEN", owner.csrfToken().getValue()))
+                .andExpect(status().isAccepted())
+                .andExpect(jsonPath("$.state").value("IMPORTING"));
+
+        assertThat(cancellationRequested(jobId)).isFalse();
+    }
+
+    private void prepareCancellationFixture(UUID jobId, ImportJobState state, boolean cancelled) {
+        ImportJob job = importJobRepository.findById(jobId).orElseThrow();
+        job.setState(state);
+        job.setWorkPending(state == ImportJobState.IMPORTING);
+        job.setWorkPhase("APPLY");
+        importJobRepository.saveAndFlush(job);
+        jdbc.update("INSERT INTO import_publication_control (job_id, cancellation_requested) VALUES (?, ?)",
+                jobId, cancelled);
+    }
+
+    private boolean cancellationRequested(UUID jobId) {
+        return Boolean.TRUE.equals(jdbc.queryForObject(
+                "SELECT cancellation_requested FROM import_publication_control WHERE job_id = ?", Boolean.class, jobId));
     }
 
     @Test

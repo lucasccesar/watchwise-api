@@ -324,6 +324,35 @@ class PlatformArchiveImportIntegrationTest {
     }
 
     @Test
+    @DisplayName("[retry] Should Publish The Diary Entries - When An Earlier Cancellation Left A Stale Flag")
+    void shouldPublishTheDiaryEntriesWhenAnEarlierCancellationLeftAStaleFlag() throws Exception {
+        User owner = createUser();
+        String movieId = "67043";
+        seedMovie(movieId);
+        aliasService.remember(owner.getId(), new AliasQuery("Primer", 2004, ContentType.MOVIE),
+                new ImportTarget.ContentTarget(MediaReference.movie(movieId)), AliasTrust.USER_CONFIRMED);
+        byte[] archive = zip(Map.of("data/diary.csv",
+                "Date,Name,Year,Letterboxd URI,Rating,Rewatch,Tags,Watched Date\n"
+                        + "2025-06-01,Primer,2004,https://letterboxd.com/film/primer/,3.5,false,,2025-05-30\n"));
+        ImportJobDTO job = createAndInspect(owner, archive,
+                ImportSourceFormat.LETTERBOXD_ZIP, ImportPlatform.LETTERBOXD, null);
+        UUID jobId = job.id();
+        jobService.select(owner.getId(), jobId, new ImportSelectionDTO(job.previewVersion(),
+                true, false, List.of(), objectMapper.createObjectNode().put("sourceAccount", "cancel-retry")));
+        driveUntil(jobId, ImportJobState.READY);
+        ImportJobDTO preview = jobService.get(owner.getId(), jobId);
+        jobService.commit(owner.getId(), jobId, new ImportCommitDTO(preview.previewVersion(), preview.previewDigest()));
+        jdbc.update("UPDATE import_jobs SET state = 'FAILED', work_pending = FALSE WHERE id = ?", jobId);
+        jdbc.update("UPDATE import_publication_control SET cancellation_requested = TRUE WHERE job_id = ?", jobId);
+
+        assertThat(jobService.retry(owner.getId(), jobId).state()).isEqualTo(ImportJobState.IMPORTING);
+        driveUntil(jobId, ImportJobState.COMPLETED);
+
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM diary_entries WHERE user_id = ?", Long.class, owner.getId()))
+                .isEqualTo(1L);
+    }
+
+    @Test
     @DisplayName("[publish] Should Report Every Late Issue In One Pause - When Multiple Selected Lists Have Different Counts")
     void shouldReportEveryLateIssueInOnePauseWhenMultipleSelectedListsHaveDifferentCounts() throws Exception {
         User owner = createUser();

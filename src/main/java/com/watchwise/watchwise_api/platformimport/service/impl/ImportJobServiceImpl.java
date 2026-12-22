@@ -3,6 +3,8 @@ package com.watchwise.watchwise_api.platformimport.service.impl;
 import com.watchwise.watchwise_api.common.exception.BadRequestException;
 import com.watchwise.watchwise_api.common.exception.ConflictException;
 import com.watchwise.watchwise_api.common.exception.NotFoundException;
+import com.watchwise.watchwise_api.common.transaction.NewTransactionExecutor;
+import jakarta.persistence.LockTimeoutException;
 import com.watchwise.watchwise_api.platformimport.dto.ImportCommitDTO;
 import com.watchwise.watchwise_api.platformimport.dto.ImportJobDTO;
 import com.watchwise.watchwise_api.platformimport.dto.ImportPreviewDTO;
@@ -34,6 +36,7 @@ import com.watchwise.watchwise_api.platformimport.storage.ImportStorageUnavailab
 import com.watchwise.watchwise_api.platformimport.storage.ImportStorageKeyCollisionException;
 import org.springframework.data.domain.Page;
 import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.dao.PessimisticLockingFailureException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
@@ -65,13 +68,15 @@ public class ImportJobServiceImpl implements ImportJobService {
     private final Clock clock;
     private final ObjectMapper objectMapper;
     private final ImportPublicationControl publicationControl;
+    private final NewTransactionExecutor transactions;
 
     public ImportJobServiceImpl(ImportJobRepository importJobRepository, ImportModeRegistry importModeRegistry,
                                 ImportPreviewService importPreviewService,
                                 ImportUploadQuotaService uploadQuotaService, ImportFileStore importFileStore,
                                 ImportArtifactReader importArtifactReader,
                                 ImportJobMapper importJobMapper, ImportLimits importLimits, Clock clock,
-                                ObjectMapper objectMapper, ImportPublicationControl publicationControl) {
+                                ObjectMapper objectMapper, ImportPublicationControl publicationControl,
+                                NewTransactionExecutor transactions) {
         this.importJobRepository = importJobRepository;
         this.importModeRegistry = importModeRegistry;
         this.importPreviewService = importPreviewService;
@@ -83,6 +88,7 @@ public class ImportJobServiceImpl implements ImportJobService {
         this.clock = clock;
         this.objectMapper = objectMapper;
         this.publicationControl = publicationControl;
+        this.transactions = transactions;
     }
 
     @Override
@@ -212,21 +218,48 @@ public class ImportJobServiceImpl implements ImportJobService {
         }
         if (job.getPlatform() != null
                 && (job.getProgressAppliedItems() == null || job.getProgressAppliedItems() == 0)) {
-            publicationControl.register(job.getId());
+            publicationControl.resetForPublication(job.getId());
         }
         return mapDto(job, currentVersion.digest());
     }
 
     @Override
-    @Transactional
     public ImportJobDTO cancel(UUID ownerId, UUID jobId) {
         publicationControl.requestCancellation(jobId, ownerId);
-        ImportJob job = importJobRepository.findOwnedByIdForUpdate(jobId, ownerId)
-                .orElseThrow(() -> new NotFoundException("Import job not found"));
-        if (job.getState() == ImportJobState.CANCELLED) return toDto(job);
-        if (job.getState() == ImportJobState.COMPLETED || job.getState() == ImportJobState.COMPLETED_WITH_WARNINGS
-                || job.getState() == ImportJobState.FAILED || job.getState() == ImportJobState.EXPIRED) {
+        ImportJobDTO result;
+        try {
+            result = transactions.runInNewTransaction(() -> cancelLocked(importJobRepository
+                    .findOwnedByIdForUpdateNoWait(jobId, ownerId)
+                    .orElseThrow(() -> new NotFoundException("Import job not found"))));
+        } catch (PessimisticLockingFailureException | LockTimeoutException contention) {
+            ImportJob current = findOwned(ownerId, jobId);
+            if (current.getState() == ImportJobState.IMPORTING && publicationControl.exists(jobId)) {
+                if (publicationControl.requestCancellation(jobId, ownerId)
+                        || publicationControl.isCancellationRequested(jobId)) {
+                    return toDto(current);
+                }
+                throw new ConflictException("Import publication is finishing");
+            }
+            result = transactions.runInNewTransaction(() -> cancelLocked(importJobRepository
+                    .findOwnedByIdForUpdate(jobId, ownerId)
+                    .orElseThrow(() -> new NotFoundException("Import job not found"))));
+        }
+        if (result.state() != ImportJobState.CANCELLED) {
             throw new ConflictException("Import job cannot be cancelled in its current state");
+        }
+        return result;
+    }
+
+    private ImportJobDTO cancelLocked(ImportJob job) {
+        switch (job.getState()) {
+            case FAILED -> {
+                publicationControl.clearCancellation(job.getId());
+                return toDto(job);
+            }
+            case CANCELLED, COMPLETED, COMPLETED_WITH_WARNINGS, EXPIRED -> {
+                return toDto(job);
+            }
+            default -> { }
         }
         job.setState(ImportJobState.CANCELLED);
         job.setWorkPending(false);

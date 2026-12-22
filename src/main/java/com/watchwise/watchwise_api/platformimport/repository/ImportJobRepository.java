@@ -37,6 +37,10 @@ public interface ImportJobRepository extends JpaRepository<ImportJob, UUID> {
     @Query("SELECT job FROM ImportJob job WHERE job.id = :jobId AND job.userId = :ownerId")
     Optional<ImportJob> findOwnedByIdForUpdate(@Param("jobId") UUID jobId, @Param("ownerId") UUID ownerId);
 
+    @Query(value = "SELECT * FROM import_jobs WHERE id = :jobId AND user_id = :ownerId FOR UPDATE NOWAIT",
+            nativeQuery = true)
+    Optional<ImportJob> findOwnedByIdForUpdateNoWait(@Param("jobId") UUID jobId, @Param("ownerId") UUID ownerId);
+
     List<ImportJob> findAllByUserId(UUID userId);
 
     Optional<ImportJob> findByStorageKey(String storageKey);

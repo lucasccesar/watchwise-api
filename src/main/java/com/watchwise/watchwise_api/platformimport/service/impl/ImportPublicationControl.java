@@ -20,11 +20,13 @@ public class ImportPublicationControl implements UserImportPublicationStatus {
     private final ConcurrentMap<UUID, Set<UUID>> activeOwnerPublications = new ConcurrentHashMap<>();
     private final Set<UUID> cancelledJobs = ConcurrentHashMap.newKeySet();
 
-    public void register(UUID jobId) {
+    public void resetForPublication(UUID jobId) {
         jdbc.sql("""
-                INSERT INTO import_publication_control(job_id) VALUES (:jobId)
-                ON CONFLICT DO NOTHING
+                INSERT INTO import_publication_control(job_id, staged_items, cancellation_requested)
+                VALUES (:jobId, 0, FALSE)
+                ON CONFLICT (job_id) DO UPDATE SET staged_items = 0, cancellation_requested = FALSE
                 """).param("jobId", jobId).update();
+        cancelledJobs.remove(jobId);
     }
 
     public boolean exists(UUID jobId) {
@@ -85,15 +87,22 @@ public class ImportPublicationControl implements UserImportPublicationStatus {
     }
 
     @Transactional(propagation = Propagation.REQUIRES_NEW)
-    public void requestCancellation(UUID jobId, UUID ownerId) {
+    public boolean requestCancellation(UUID jobId, UUID ownerId) {
         int updated = jdbc.sql("""
+                WITH requested AS (
+                    SELECT control.job_id
+                    FROM import_publication_control control
+                    JOIN import_jobs job ON job.id = control.job_id
+                    WHERE job.id = :jobId AND job.user_id = :ownerId AND job.state = 'IMPORTING'
+                    FOR UPDATE OF control SKIP LOCKED
+                )
                 UPDATE import_publication_control control
                 SET cancellation_requested = TRUE
-                FROM import_jobs job
-                WHERE control.job_id = :jobId AND job.id = control.job_id
-                  AND job.user_id = :ownerId AND job.state = 'IMPORTING'
+                FROM requested
+                WHERE control.job_id = requested.job_id
                 """).param("jobId", jobId).param("ownerId", ownerId).update();
         if (updated == 1) markActiveCancellation(jobId);
+        return updated == 1;
     }
 
     private void markActiveCancellation(UUID jobId) {
@@ -105,7 +114,7 @@ public class ImportPublicationControl implements UserImportPublicationStatus {
 
     public boolean isCancellationRequested(UUID jobId) {
         return jdbc.sql("SELECT cancellation_requested FROM import_publication_control WHERE job_id = :jobId")
-                .param("jobId", jobId).query(Boolean.class).single();
+                .param("jobId", jobId).query(Boolean.class).optional().orElse(false);
     }
 
     public boolean fencePublication(UUID jobId) {

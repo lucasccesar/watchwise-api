@@ -8,12 +8,14 @@ import com.watchwise.watchwise_api.platformimport.dto.ImportResolutionDTO;
 import com.watchwise.watchwise_api.platformimport.dto.ImportReviewPageDTO;
 import com.watchwise.watchwise_api.platformimport.dto.ImportSelectionDTO;
 import com.watchwise.watchwise_api.platformimport.model.ImportInputKind;
+import com.watchwise.watchwise_api.platformimport.model.ImportJobState;
 import com.watchwise.watchwise_api.platformimport.model.ImportPlatform;
 import com.watchwise.watchwise_api.platformimport.model.ImportSourceFormat;
 import com.watchwise.watchwise_api.platformimport.service.ImportJobService;
 import jakarta.validation.Valid;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.validation.annotation.Validated;
@@ -90,8 +92,10 @@ public class ImportController {
     }
 
     @PostMapping("/{importId}/cancel")
-    public ImportJobDTO cancelImport(@PathVariable UUID importId) {
-        return importJobService.cancel(ownerId(), importId);
+    public ResponseEntity<ImportJobDTO> cancelImport(@PathVariable UUID importId) {
+        ImportJobDTO job = importJobService.cancel(ownerId(), importId);
+        HttpStatus status = job.state() == ImportJobState.CANCELLED ? HttpStatus.OK : HttpStatus.ACCEPTED;
+        return ResponseEntity.status(status).body(job);
     }
 
     @GetMapping("/{importId}/result")

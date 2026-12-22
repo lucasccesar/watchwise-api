@@ -6,6 +6,7 @@ import com.watchwise.watchwise_api.platformimport.model.ImportSourceFormat;
 import com.watchwise.watchwise_api.platformimport.repository.ImportFileCleanupTaskRepository;
 import com.watchwise.watchwise_api.platformimport.repository.ImportJobRepository;
 import com.watchwise.watchwise_api.platformimport.service.impl.ImportUploadQuotaServiceImpl;
+import com.watchwise.watchwise_api.platformimport.service.impl.ImportPublicationControl;
 import com.watchwise.watchwise_api.platformimport.storage.ImportFileStore;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -27,7 +28,7 @@ class ImportTemplateUploadLimitTest {
     private final ImportUploadQuotaServiceImpl service = new ImportUploadQuotaServiceImpl(
             mock(AdvisoryLock.class), mock(JdbcTemplate.class), jobs,
             mock(ImportFileCleanupTaskRepository.class), mock(ImportFileStore.class), new ImportLimits(),
-            Clock.fixed(Instant.parse("2026-10-22T00:00:00Z"), ZoneOffset.UTC));
+            Clock.fixed(Instant.parse("2026-10-22T00:00:00Z"), ZoneOffset.UTC), mock(ImportPublicationControl.class));
 
     @Test
     @DisplayName("[reserve] Should Reject Oversized Template - When It Exceeds Five MiB")
