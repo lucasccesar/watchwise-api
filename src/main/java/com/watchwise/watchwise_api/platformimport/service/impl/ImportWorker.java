@@ -473,15 +473,10 @@ public class ImportWorker {
                     PageRequest.of(0, WATCH_SCOPE_PREPARATION_BATCH_SIZE));
             if (page.isEmpty()) break;
             List<ImportUnitTransaction.WatchScopePreparation> prepared = new ArrayList<>();
-            for (ImportItem item : page) {
-                afterOrdinal = item.getOrdinal();
-                afterId = item.getId();
-                if (item.getDecision() == com.watchwise.watchwise_api.platformimport.model.ImportDecision.SKIP_ITEM) {
-                    continue;
-                }
-                WatchScopeSnapshotPreparer.Prepared result =
-                        watchScopeSnapshotPreparer.prepare(context.ownerId(), item, cache);
-                if (result == null) continue;
+            afterOrdinal = page.getLast().getOrdinal();
+            afterId = page.getLast().getId();
+            for (WatchScopeSnapshotPreparer.Prepared result :
+                    watchScopeSnapshotPreparer.prepareBatch(context.ownerId(), page, cache)) {
                 prepared.add(new ImportUnitTransaction.WatchScopePreparation(result.itemId(), result.payloadJson(),
                         result.outcome(), result.issue()));
                 waitingForUser |= result.waitingForUser();

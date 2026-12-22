@@ -4,6 +4,7 @@ import com.watchwise.watchwise_api.calendar.service.CalendarEpisodeSchedule;
 import com.watchwise.watchwise_api.calendar.service.CalendarScheduleKey;
 import com.watchwise.watchwise_api.calendar.service.CalendarScheduleLookup;
 import com.watchwise.watchwise_api.calendar.service.CalendarScheduleProvider;
+import com.watchwise.watchwise_api.calendar.service.CalendarScheduleSynchronizer;
 import com.watchwise.watchwise_api.calendar.service.CalendarSeasonSchedule;
 import com.watchwise.watchwise_api.calendar.service.CalendarSeriesSchedule;
 import com.watchwise.watchwise_api.calendar.repository.CalendarScheduleCompletenessRepository;
@@ -234,7 +235,7 @@ class LetterboxdExpansionIntegrationTest {
                 new com.watchwise.watchwise_api.platformimport.service.impl.TheaterTagMatcher(), stagedItems, limits,
                 new WatchScopeSnapshotPreparer(new CalendarCompletionScopeLoader(calendar), calendar,
                         scheduleCompleteness, users, mapper, Clock.fixed(Instant.parse("2026-10-24T18:00:00Z"),
-                                ZoneOffset.UTC)));
+                                ZoneOffset.UTC), mock(CalendarScheduleSynchronizer.class)));
     }
 
     private ImportItem seriesSource(String watchedDate, String sourceId) throws Exception {

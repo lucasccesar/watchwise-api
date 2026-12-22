@@ -281,6 +281,26 @@ class SafeImportReaderTest {
     }
 
     @Test
+    @DisplayName("[entryNames] Should Preserve The Lists Directory - When It Is The Archive Root")
+    void shouldPreserveTheListsDirectoryWhenItIsTheArchiveRoot() throws Exception {
+        assertLetterboxdEntryNames("lists/favorites.csv");
+    }
+
+    @Test
+    @DisplayName("[entryNames] Should Strip Only The Wrapper - When Lists Are In An Export Folder")
+    void shouldStripOnlyTheWrapperWhenListsAreInAnExportFolder() throws Exception {
+        assertLetterboxdEntryNames("letterboxd-user/lists/favorites.csv");
+    }
+
+    private void assertLetterboxdEntryNames(String path) throws Exception {
+        SafeImportReader safeReader = reader(zip(new String[]{path}, new byte[][]{{1}}),
+                new ImportLimits(), new java.util.ArrayList<>());
+        assertThat(safeReader.entryNames(artifact(safeReader),
+                com.watchwise.watchwise_api.platformimport.parser.impl.LetterboxdArchiveInspector.EXPORT_DIRECTORIES))
+                .containsExactly("lists/favorites.csv");
+    }
+
+    @Test
     void readsNamesAndEntriesWithOneRemoteDownload() throws Exception {
         String key = UUID.randomUUID().toString();
         byte[] archive = zip(new String[]{"watchlist.csv"},

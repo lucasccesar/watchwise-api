@@ -31,6 +31,10 @@ public class SafeImportReader {
     }
 
     public List<String> entryNames(ReadableImportArtifact artifact) {
+        return entryNames(artifact, Set.of());
+    }
+
+    public List<String> entryNames(ReadableImportArtifact artifact, Set<String> archiveDirectories) {
         try {
             Path path = artifact.path();
             if (Files.size(path) > limits.maxUploadBytes()) throw new BadRequestException("Import archive exceeds compressed byte limit");
@@ -41,7 +45,7 @@ public class SafeImportReader {
                 while (entries.hasMoreElements()) javaNames.add(normalize(entries.nextElement().getName()));
                 try (ZipFile zip = ZipFile.builder().setPath(path).get()) {
                     List<ZipArchiveEntry> checked = validate(zip, javaNames);
-                    String root = commonRoot(checked);
+                    String root = effectiveCommonRoot(checked, archiveDirectories);
                     Set<String> names = new HashSet<>();
                     List<String> result = new ArrayList<>();
                     for (ZipArchiveEntry entry : checked) {
@@ -80,8 +84,7 @@ public class SafeImportReader {
                     List<ZipArchiveEntry> checked = validate(zip, javaNames);
                     checked.sort(java.util.Comparator.comparing(
                             entry -> normalize(entry.getName()), SafeImportReader::compareNatural));
-                    String root = commonRoot(checked);
-                    if (root != null && archiveDirectories.contains(root.toLowerCase(java.util.Locale.ROOT))) root = null;
+                    String root = effectiveCommonRoot(checked, archiveDirectories);
                     Set<String> strippedNames = new HashSet<>();
                     for (ZipArchiveEntry entry : checked) {
                         if (entry.isDirectory()) continue;
@@ -132,6 +135,11 @@ public class SafeImportReader {
             }
         }
         return checked;
+    }
+
+    private String effectiveCommonRoot(List<ZipArchiveEntry> checked, Set<String> archiveDirectories) {
+        String root = commonRoot(checked);
+        return root != null && archiveDirectories.contains(root.toLowerCase(java.util.Locale.ROOT)) ? null : root;
     }
 
     private String commonRoot(List<ZipArchiveEntry> entries) {

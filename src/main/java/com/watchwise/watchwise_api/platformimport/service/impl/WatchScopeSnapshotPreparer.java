@@ -4,7 +4,9 @@ import com.watchwise.watchwise_api.calendar.entity.CalendarScheduleCompleteness;
 import com.watchwise.watchwise_api.calendar.repository.CalendarScheduleCompletenessRepository;
 import com.watchwise.watchwise_api.calendar.service.CalendarScheduleLookup;
 import com.watchwise.watchwise_api.calendar.service.CalendarScheduleProvider;
+import com.watchwise.watchwise_api.calendar.service.CalendarScheduleSynchronizer;
 import com.watchwise.watchwise_api.calendar.service.CalendarSeriesSchedule;
+import com.watchwise.watchwise_api.common.tmdb.TmdbLookupOrigin;
 import com.watchwise.watchwise_api.common.exception.NotFoundException;
 import com.watchwise.watchwise_api.common.exception.TmdbUnavailableException;
 import com.watchwise.watchwise_api.content.dto.MediaReference;
@@ -21,6 +23,8 @@ import com.watchwise.watchwise_api.platformimport.model.ImportResolutionOperatio
 import com.watchwise.watchwise_api.platformimport.model.ImportTarget;
 import com.watchwise.watchwise_api.user.entity.User;
 import com.watchwise.watchwise_api.user.repository.UserRepository;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
@@ -36,9 +40,11 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.BooleanSupplier;
 
 @Component
 public class WatchScopeSnapshotPreparer {
+    private static final Logger log = LoggerFactory.getLogger(WatchScopeSnapshotPreparer.class);
     private static final int OVERLAY_SCHEMA_VERSION = 1;
 
     private final CompletionScopeLoader completionScopeLoader;
@@ -47,6 +53,7 @@ public class WatchScopeSnapshotPreparer {
     private final UserRepository userRepository;
     private final ObjectMapper objectMapper;
     private final Clock clock;
+    private final CalendarScheduleSynchronizer scheduleSynchronizer;
 
     public WatchScopeSnapshotPreparer(
             CompletionScopeLoader completionScopeLoader,
@@ -54,26 +61,45 @@ public class WatchScopeSnapshotPreparer {
             CalendarScheduleCompletenessRepository scheduleCompletenessRepository,
             UserRepository userRepository,
             ObjectMapper objectMapper,
-            Clock clock) {
+            Clock clock,
+            CalendarScheduleSynchronizer scheduleSynchronizer) {
         this.completionScopeLoader = completionScopeLoader;
         this.scheduleProvider = scheduleProvider;
         this.scheduleCompletenessRepository = scheduleCompletenessRepository;
         this.userRepository = userRepository;
         this.objectMapper = objectMapper;
         this.clock = clock;
+        this.scheduleSynchronizer = scheduleSynchronizer;
     }
 
     public Prepared prepare(UUID ownerId, ImportItem item, Map<MediaReference, LoadedScope> cache) {
-        if (!supports(item) || item.getDecision() == ImportDecision.SKIP_ITEM
-                || !List.of("MATCHED", "RESOLVED").contains(item.getOutcome())) return null;
-        MediaReference target = target(item.getResolvedTargetJson());
-        if (target == null) return null;
-        LoadedScope loaded = cache.get(target);
-        if (loaded == null) {
+        return prepareBatch(ownerId, List.of(item), cache).stream().findFirst().orElse(null);
+    }
+
+    public List<Prepared> prepareBatch(UUID ownerId, List<ImportItem> items, Map<MediaReference, LoadedScope> cache) {
+        List<ScopeRequest> requests = items.stream()
+                .filter(item -> supports(item) && item.getDecision() != ImportDecision.SKIP_ITEM
+                        && List.of("MATCHED", "RESOLVED").contains(item.getOutcome()))
+                .map(item -> new ScopeRequest(item, target(item.getResolvedTargetJson())))
+                .filter(request -> request.target() != null)
+                .toList();
+        List<MediaReference> missingTargets = requests.stream().map(ScopeRequest::target).distinct()
+                .filter(target -> !cache.containsKey(target))
+                .sorted(Comparator.comparing(target -> target.type() == ContentType.SEASON))
+                .toList();
+        if (!missingTargets.isEmpty()) {
             User owner = userRepository.findById(ownerId).orElseThrow();
-            loaded = load(target, owner);
-            cache.put(target, loaded);
+            for (MediaReference target : missingTargets) {
+                LoadedScope parent = target.type() == ContentType.SEASON
+                        ? cache.get(MediaReference.series(target.seriesTmdbId())) : null;
+                cache.put(target, load(target, owner, parent != null && parent.synchronizedLocal()));
+            }
         }
+        return requests.stream().map(request -> prepare(request.item(), request.target(), cache.get(request.target())))
+                .toList();
+    }
+
+    private Prepared prepare(ImportItem item, MediaReference target, LoadedScope loaded) {
         JsonNode original = read(item.getPayloadJson());
         ObjectNode envelope = envelope(original);
         ObjectNode resolution = (ObjectNode) envelope.get("resolution");
@@ -121,64 +147,96 @@ public class WatchScopeSnapshotPreparer {
             throw new IllegalStateException("Prepared series completion scope is stale or mismatched");
         }
         Optional<CalendarScheduleCompleteness> marker = localMarker(target, region, language);
-        List<EpisodeCoordinate> episodes = loaded.scope().episodes().stream()
-                .sorted(Comparator.comparingInt(EpisodeCoordinate::seasonNumber)
-                        .thenComparingInt(EpisodeCoordinate::episodeNumber)).toList();
-        return new ConfirmedWatchScopeSnapshot(target, loaded.scheduleVersion(), loaded.validUntil(),
-                loaded.scope().releaseComplete(), episodes, marker.isPresent(),
-                marker.map(CalendarScheduleCompleteness::getScopeVersion).orElse(0L));
+        return loadedScope(target, loaded, marker, false).snapshot();
     }
 
-    private LoadedScope load(MediaReference target, User owner) {
+    private LoadedScope load(MediaReference target, User owner, boolean synchronizedParent) {
         Instant now = clock.instant();
-        try {
-            VersionedCompletionScope loaded = completionScopeLoader.load(target, owner.getPreferredRegion(),
-                    owner.getPreferredLanguage(), now);
-            if (!target.equals(loaded.scope().reference()) || !loaded.validUntil().isAfter(now)) {
-                return new LoadedScope(null, "WATCH_SCOPE_SCHEDULE_UNAVAILABLE");
-            }
-            Optional<CalendarScheduleCompleteness> marker = localMarker(
-                    target, owner.getPreferredRegion(), owner.getPreferredLanguage());
-            if (!loaded.scope().releaseComplete()
-                    && marker.filter(value -> Boolean.TRUE.equals(value.getComplete())).isPresent()) {
-                loaded = matchingCompleteLocalScope(target, owner, now, loaded, marker.orElseThrow())
-                        .orElse(loaded);
-            }
-            if (!loaded.scope().releaseComplete() && !loaded.scope().episodes().isEmpty()) {
-                loaded = refreshUnverifiedScope(target, owner, now).orElse(loaded);
-            }
-            ConfirmedWatchScopeSnapshot snapshot = new ConfirmedWatchScopeSnapshot(target,
-                    loaded.scheduleVersion(), loaded.validUntil(), loaded.scope().releaseComplete(),
-                    loaded.scope().episodes().stream().sorted(Comparator
-                            .comparingInt(EpisodeCoordinate::seasonNumber)
-                            .thenComparingInt(EpisodeCoordinate::episodeNumber)).toList(),
-                    marker.isPresent(), marker.map(CalendarScheduleCompleteness::getScopeVersion).orElse(0L));
-            return new LoadedScope(snapshot, null);
-        } catch (NotFoundException | TmdbUnavailableException unavailable) {
-            return new LoadedScope(null, "WATCH_SCOPE_SCHEDULE_UNAVAILABLE");
-        }
-    }
-
-    private Optional<VersionedCompletionScope> refreshUnverifiedScope(MediaReference target, User owner, Instant now) {
         String region = owner.getPreferredRegion();
         String language = owner.getPreferredLanguage();
         try {
-            return switch (target.type()) {
-                case SERIES -> scheduleProvider.loadSeriesFresh(target.tmdbId(), region, language)
-                        instanceof CalendarScheduleLookup.FoundSeries found
-                        ? completeFreshScope(target, completionScopeLoader.loadPreparedSeries(
-                                target, region, language, now, found.schedule()), now)
-                        : Optional.empty();
-                case SEASON -> scheduleProvider.loadSeasonFresh(
-                        target.seriesTmdbId(), target.seasonNumber(), region, language)
-                        instanceof CalendarScheduleLookup.Found found
-                        ? completeFreshScope(target, completionScopeLoader.loadPrepared(
-                                target, region, language, now, found.batch()), now)
-                        : Optional.empty();
-                default -> Optional.empty();
-            };
+            if (synchronizedParent) {
+                Optional<VersionedCompletionScope> local = completionScopeLoader.loadPersisted(
+                        target, region, language, now).flatMap(scope -> completeFreshScope(target, scope, now));
+                if (local.isPresent()) {
+                    Optional<CalendarScheduleCompleteness> marker = localMarker(target, region, language);
+                    if (hasMarkerVersion(local.orElseThrow(), marker)) {
+                        return loadedScope(target, local.orElseThrow(), marker, false);
+                    }
+                }
+            }
+            VersionedCompletionScope loaded = completionScopeLoader.load(target, region, language, now);
+            if (!target.equals(loaded.scope().reference()) || !loaded.validUntil().isAfter(now)) {
+                return new LoadedScope(null, "WATCH_SCOPE_SCHEDULE_UNAVAILABLE", false);
+            }
+            Optional<CalendarScheduleCompleteness> marker = localMarker(target, region, language);
+            if (!loaded.scope().releaseComplete()) {
+                loaded = matchingCompleteLocalScope(target, owner, now, loaded, marker).orElse(loaded);
+            }
+            if (!loaded.scope().releaseComplete() && !loaded.scope().episodes().isEmpty()) {
+                Optional<RefreshedScope> refreshed = refreshUnverifiedScope(target, owner, now);
+                if (refreshed.isPresent()) {
+                    RefreshedScope refresh = refreshed.orElseThrow();
+                    loaded = refresh.scope();
+                    if (refresh.synchronizedLocal()) {
+                        marker = localMarker(target, region, language);
+                        loaded = matchingCompleteLocalScope(target, owner, now, loaded, marker).orElse(loaded);
+                    }
+                    return loadedScope(target, loaded, marker, refresh.synchronizedLocal());
+                }
+            }
+            return loadedScope(target, loaded, marker, false);
+        } catch (NotFoundException | TmdbUnavailableException unavailable) {
+            return new LoadedScope(null, "WATCH_SCOPE_SCHEDULE_UNAVAILABLE", false);
+        }
+    }
+
+    private LoadedScope loadedScope(MediaReference target, VersionedCompletionScope scope,
+                                    Optional<CalendarScheduleCompleteness> marker, boolean synchronizedLocal) {
+        ConfirmedWatchScopeSnapshot snapshot = new ConfirmedWatchScopeSnapshot(target,
+                scope.scheduleVersion(), scope.validUntil(), scope.scope().releaseComplete(),
+                scope.scope().episodes().stream().sorted(Comparator.comparingInt(EpisodeCoordinate::seasonNumber)
+                        .thenComparingInt(EpisodeCoordinate::episodeNumber)).toList(),
+                marker.isPresent(), marker.map(CalendarScheduleCompleteness::getScopeVersion).orElse(0L));
+        return new LoadedScope(snapshot, null, synchronizedLocal);
+    }
+
+    private Optional<RefreshedScope> refreshUnverifiedScope(MediaReference target, User owner, Instant now) {
+        String region = owner.getPreferredRegion();
+        String language = owner.getPreferredLanguage();
+        try {
+            if (target.type() == ContentType.SERIES
+                    && scheduleProvider.loadSeriesFresh(target.tmdbId(), region, language)
+                    instanceof CalendarScheduleLookup.FoundSeries found) {
+                return completeFreshScope(target, completionScopeLoader.loadPreparedSeries(
+                        target, region, language, now, found.schedule()), now).map(scope -> {
+                    boolean synchronizedLocal = found.schedule().hasRemoteResults() && synchronize(target, () -> {
+                        scheduleSynchronizer.synchronizeSeries(found.schedule(), now);
+                        return true;
+                    });
+                    return new RefreshedScope(scope, synchronizedLocal);
+                });
+            }
+            if (target.type() == ContentType.SEASON
+                    && scheduleProvider.loadSeasonFresh(target.seriesTmdbId(), target.seasonNumber(), region, language)
+                    instanceof CalendarScheduleLookup.Found found) {
+                return completeFreshScope(target, completionScopeLoader.loadPrepared(
+                        target, region, language, now, found.batch()), now).map(scope ->
+                        new RefreshedScope(scope, found.batch().origin() == TmdbLookupOrigin.REMOTE
+                                && synchronize(target, () -> scheduleSynchronizer.synchronize(found.batch(), now))));
+            }
+            return Optional.empty();
         } catch (NotFoundException | TmdbUnavailableException unavailable) {
             return Optional.empty();
+        }
+    }
+
+    private boolean synchronize(MediaReference target, BooleanSupplier synchronization) {
+        try {
+            return synchronization.getAsBoolean();
+        } catch (RuntimeException failure) {
+            log.warn("Could not synchronize the watch scope for {}", target, failure);
+            return false;
         }
     }
 
@@ -190,17 +248,21 @@ public class WatchScopeSnapshotPreparer {
 
     private Optional<VersionedCompletionScope> matchingCompleteLocalScope(
             MediaReference target, User owner, Instant now, VersionedCompletionScope queried,
-            CalendarScheduleCompleteness marker) {
+            Optional<CalendarScheduleCompleteness> marker) {
+        if (marker.filter(value -> Boolean.TRUE.equals(value.getComplete())).isEmpty()) return Optional.empty();
         String region = owner.getPreferredRegion();
         String language = owner.getPreferredLanguage();
         Optional<VersionedCompletionScope> local = target.type() == ContentType.SERIES
                 ? completionScopeLoader.loadPersistedSeries(target.tmdbId(), region, language, now)
                 : completionScopeLoader.loadPersisted(target, region, language, now);
-        return local.filter(scope -> target.equals(scope.scope().reference())
-                && scope.scope().releaseComplete()
-                && scope.validUntil().isAfter(now)
-                && scope.scheduleVersion().equals(String.valueOf(marker.getScopeVersion()))
-                && scope.scope().episodes().equals(queried.scope().episodes()));
+        return local.flatMap(scope -> completeFreshScope(target, scope, now))
+                .filter(scope -> hasMarkerVersion(scope, marker)
+                        && scope.scope().episodes().equals(queried.scope().episodes()));
+    }
+
+    private boolean hasMarkerVersion(VersionedCompletionScope scope, Optional<CalendarScheduleCompleteness> marker) {
+        return marker.map(CalendarScheduleCompleteness::getScopeVersion)
+                .map(String::valueOf).filter(scope.scheduleVersion()::equals).isPresent();
     }
 
     private String confirmationIssue(MediaReference target, ImportResolutionOperation.ConfirmWatchScope confirmation,
@@ -316,5 +378,9 @@ public class WatchScopeSnapshotPreparer {
 
     public record Prepared(UUID itemId, String payloadJson, String outcome, String issue, boolean waitingForUser) { }
 
-    public record LoadedScope(ConfirmedWatchScopeSnapshot snapshot, String issue) { }
+    private record ScopeRequest(ImportItem item, MediaReference target) { }
+
+    private record RefreshedScope(VersionedCompletionScope scope, boolean synchronizedLocal) { }
+
+    public record LoadedScope(ConfirmedWatchScopeSnapshot snapshot, String issue, boolean synchronizedLocal) { }
 }
