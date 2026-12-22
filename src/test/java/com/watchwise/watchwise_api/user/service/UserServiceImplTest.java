@@ -34,7 +34,6 @@ import com.watchwise.watchwise_api.user.service.EmailConfirmationService;
 import com.watchwise.watchwise_api.user.service.RegistrationStartResult;
 import com.watchwise.watchwise_api.user.service.UserVisibilityService;
 import org.hibernate.exception.ConstraintViolationException;
-import jakarta.persistence.EntityManager;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -66,8 +65,6 @@ import static org.mockito.Mockito.*;
 
 @ExtendWith(MockitoExtension.class)
 class UserServiceImplTest {
-    @Mock
-    private EntityManager entityManager;
 
     @Mock
     private UserMapper userMapper;
@@ -120,7 +117,6 @@ class UserServiceImplTest {
 
     @BeforeEach
     void setUp() {
-        ReflectionTestUtils.setField(userService, "entityManager", entityManager);
         postUserDTO = new PostUserDTO(
                 "  JohnDoe  ",
                 "  JOHN.DOE@EMAIL.COM  ",
@@ -833,7 +829,7 @@ class UserServiceImplTest {
 
         ArgumentCaptor<User> userCaptor = ArgumentCaptor.forClass(User.class);
 
-        userService.updateUser(savedUser, patchUserDTO);
+        userService.updateUser(savedUser.getId(), patchUserDTO);
 
         verify(userRepository).saveAndFlush(userCaptor.capture());
         User capturedUser = userCaptor.getValue();
@@ -856,7 +852,7 @@ class UserServiceImplTest {
 
         ArgumentCaptor<User> userCaptor = ArgumentCaptor.forClass(User.class);
 
-        userService.updateUser(savedUser, patchUserDTO);
+        userService.updateUser(savedUser.getId(), patchUserDTO);
 
         verify(userRepository).saveAndFlush(userCaptor.capture());
         assertThat(userCaptor.getValue().getUsername()).isEqualTo("NewUsername");
@@ -871,7 +867,7 @@ class UserServiceImplTest {
 
         ArgumentCaptor<User> userCaptor = ArgumentCaptor.forClass(User.class);
 
-        userService.updateUser(savedUser, patchUserDTO);
+        userService.updateUser(savedUser.getId(), patchUserDTO);
 
         verify(userRepository).saveAndFlush(userCaptor.capture());
         assertThat(userCaptor.getValue().getUsername()).isEqualTo(savedUser.getUsername());
@@ -882,7 +878,7 @@ class UserServiceImplTest {
     void shouldThrowBadRequestExceptionWhenTrimmedUsernameIsShorterThanTheMinimumLengthOnUpdate() {
         PatchUserDTO patchUserDTO = new PatchUserDTO(" ab ", null, null, null, null, null, null);
 
-        assertThatThrownBy(() -> userService.updateUser(savedUser, patchUserDTO))
+        assertThatThrownBy(() -> userService.updateUser(savedUser.getId(), patchUserDTO))
                 .isInstanceOf(BadRequestException.class)
                 .hasMessage("Username must be at least 3 characters long");
 
@@ -899,7 +895,7 @@ class UserServiceImplTest {
 
         ArgumentCaptor<User> userCaptor = ArgumentCaptor.forClass(User.class);
 
-        userService.updateUser(savedUser, patchUserDTO);
+        userService.updateUser(savedUser.getId(), patchUserDTO);
 
         verify(userRepository).saveAndFlush(userCaptor.capture());
         assertThat(userCaptor.getValue().getEmail()).isEqualTo("john.doe@email.com");
@@ -915,7 +911,7 @@ class UserServiceImplTest {
         when(userRepository.existsEmailOrPendingEmailByAnotherUser(savedUser.getId(), "new.email@email.com"))
                 .thenReturn(true);
 
-        assertThatThrownBy(() -> userService.updateUser(savedUser, patchUserDTO))
+        assertThatThrownBy(() -> userService.updateUser(savedUser.getId(), patchUserDTO))
                 .isInstanceOf(ConflictException.class)
                 .hasMessage("Email already in use");
 
@@ -936,7 +932,7 @@ class UserServiceImplTest {
         when(userMapper.userToUserResponseDto(savedUser, 0L, 0L, 0L, 0L, 0L, List.of(), List.of(), 0L, 0L))
                 .thenReturn(userResponseDTO);
 
-        userService.updateUser(savedUser, patchUserDTO);
+        userService.updateUser(savedUser.getId(), patchUserDTO);
 
         assertThat(savedUser.getEmail()).isEqualTo("john.doe@email.com");
         assertThat(savedUser.getPendingEmail()).isEqualTo("new.email@email.com");
@@ -955,7 +951,7 @@ class UserServiceImplTest {
         doThrow(new ServiceUnavailableException("Email confirmation is not configured"))
                 .when(emailConfirmationService).requireDeliveryConfigured();
 
-        assertThatThrownBy(() -> userService.updateUser(savedUser, patchUserDTO))
+        assertThatThrownBy(() -> userService.updateUser(savedUser.getId(), patchUserDTO))
                 .isInstanceOf(ServiceUnavailableException.class)
                 .hasMessage("Email confirmation is not configured");
 
@@ -970,7 +966,7 @@ class UserServiceImplTest {
     void shouldRejectWhitespaceEmailWithoutChangingCurrentOrPendingEmail() {
         PatchUserDTO patchUserDTO = new PatchUserDTO(null, "   ", null, null, null, null, "Password123");
 
-        assertThatThrownBy(() -> userService.updateUser(savedUser, patchUserDTO))
+        assertThatThrownBy(() -> userService.updateUser(savedUser.getId(), patchUserDTO))
                 .isInstanceOf(BadRequestException.class)
                 .hasMessage("Email must not be blank");
 
@@ -989,7 +985,7 @@ class UserServiceImplTest {
 
         ArgumentCaptor<User> userCaptor = ArgumentCaptor.forClass(User.class);
 
-        userService.updateUser(savedUser, patchUserDTO);
+        userService.updateUser(savedUser.getId(), patchUserDTO);
 
         verify(userRepository).saveAndFlush(userCaptor.capture());
         assertThat(userCaptor.getValue().getEmail()).isEqualTo(savedUser.getEmail());
@@ -1005,7 +1001,7 @@ class UserServiceImplTest {
 
         ArgumentCaptor<User> userCaptor = ArgumentCaptor.forClass(User.class);
 
-        userService.updateUser(savedUser, patchUserDTO);
+        userService.updateUser(savedUser.getId(), patchUserDTO);
 
         verify(passwordEncoder, never()).encode(any());
         verify(userRepository).saveAndFlush(userCaptor.capture());
@@ -1024,7 +1020,7 @@ class UserServiceImplTest {
 
         ArgumentCaptor<User> userCaptor = ArgumentCaptor.forClass(User.class);
 
-        userService.updateUser(savedUser, patchUserDTO);
+        userService.updateUser(savedUser.getId(), patchUserDTO);
 
         verify(userRepository).saveAndFlush(userCaptor.capture());
         assertThat(userCaptor.getValue().getPassword()).isEqualTo("newHashedPassword");
@@ -1042,7 +1038,7 @@ class UserServiceImplTest {
         when(userRepository.saveAndFlush(any(User.class))).thenReturn(savedUser);
         when(userMapper.userToUserResponseDto(savedUser, 0L, 0L, 0L, 0L, 0L, List.of(), List.of(), 0L, 0L)).thenReturn(userResponseDTO);
 
-        userService.updateUser(savedUser, patchUserDTO);
+        userService.updateUser(savedUser.getId(), patchUserDTO);
 
         assertThat(savedUser.getAuthVersion()).isEqualTo(5L);
         assertThat(savedUser.getSessionsInvalidatedAt()).isNotNull();
@@ -1058,7 +1054,7 @@ class UserServiceImplTest {
         when(userRepository.saveAndFlush(any(User.class))).thenReturn(savedUser);
         when(userMapper.userToUserResponseDto(savedUser, 0L, 0L, 0L, 0L, 0L, List.of(), List.of(), 0L, 0L)).thenReturn(userResponseDTO);
 
-        userService.updateUser(savedUser, patchUserDTO);
+        userService.updateUser(savedUser.getId(), patchUserDTO);
 
         verifyNoInteractions(refreshTokenService);
     }
@@ -1066,10 +1062,6 @@ class UserServiceImplTest {
     @Test
     void shouldApplyPatchToFreshLockedUserInsteadOfRestoringStaleEmailConfirmationState() {
         UUID id = savedUser.getId();
-        User staleSnapshot = User.builder().id(id).email("john.doe@email.com")
-                .pendingEmail("new.email@email.com").isEmailVerified(true).authVersion(0L)
-                .emailConfirmationTokenHash("stale-token-hash")
-                .emailConfirmationExpiresAt(LocalDateTime.now().plusMinutes(10)).build();
         User latestPersisted = User.builder().id(id).email("new.email@email.com")
                 .pendingEmail(null).isEmailVerified(true).authVersion(1L)
                 .emailConfirmationTokenHash(null).emailConfirmationExpiresAt(null)
@@ -1080,15 +1072,27 @@ class UserServiceImplTest {
         when(userMapper.userToUserResponseDto(eq(latestPersisted), anyLong(), anyLong(), anyLong(), anyLong(),
                 anyLong(), any(), any(), anyLong(), anyLong())).thenReturn(userResponseDTO);
 
-        userService.updateUser(staleSnapshot, patchUserDTO);
+        userService.updateUser(id, patchUserDTO);
 
         assertThat(latestPersisted.getEmail()).isEqualTo("new.email@email.com");
         assertThat(latestPersisted.getPendingEmail()).isNull();
         assertThat(latestPersisted.getEmailConfirmationTokenHash()).isNull();
         assertThat(latestPersisted.getAuthVersion()).isEqualTo(1L);
         assertThat(latestPersisted.getDescription()).isEqualTo("Updated after confirmation");
+        verify(userRepository).findByIdForUpdate(id);
         verify(userRepository).saveAndFlush(latestPersisted);
-        verify(userRepository, never()).saveAndFlush(staleSnapshot);
+    }
+
+    @Test
+    @DisplayName("[updateUser] Should Throw NotFoundException - When User Does Not Exist")
+    void shouldThrowNotFoundExceptionWhenUserDoesNotExistDuringUpdate() {
+        UUID userId = UUID.randomUUID();
+        PatchUserDTO patchUserDTO = new PatchUserDTO(null, null, null, "Updated bio", null, null, null);
+        when(userRepository.findByIdForUpdate(userId)).thenReturn(Optional.empty());
+
+        assertThatThrownBy(() -> userService.updateUser(userId, patchUserDTO))
+                .isInstanceOf(NotFoundException.class)
+                .hasMessage("User not found");
     }
 
     @Test
@@ -1098,7 +1102,7 @@ class UserServiceImplTest {
         when(userRepository.saveAndFlush(any(User.class))).thenReturn(savedUser);
         when(userMapper.userToUserResponseDto(savedUser, 0L, 0L, 0L, 0L, 0L, List.of(), List.of(), 0L, 0L)).thenReturn(userResponseDTO);
 
-        userService.updateUser(savedUser, patchUserDTO);
+        userService.updateUser(savedUser.getId(), patchUserDTO);
 
         verifyNoInteractions(refreshTokenService);
     }
@@ -1112,7 +1116,7 @@ class UserServiceImplTest {
 
         ArgumentCaptor<User> userCaptor = ArgumentCaptor.forClass(User.class);
 
-        userService.updateUser(savedUser, patchUserDTO);
+        userService.updateUser(savedUser.getId(), patchUserDTO);
 
         verify(userRepository).saveAndFlush(userCaptor.capture());
         assertThat(userCaptor.getValue().getDescription()).isEqualTo("New description");
@@ -1127,7 +1131,7 @@ class UserServiceImplTest {
 
         ArgumentCaptor<User> userCaptor = ArgumentCaptor.forClass(User.class);
 
-        userService.updateUser(savedUser, patchUserDTO);
+        userService.updateUser(savedUser.getId(), patchUserDTO);
 
         verify(userRepository).saveAndFlush(userCaptor.capture());
         assertThat(userCaptor.getValue().getProfilePicture()).isEqualTo("https://new-picture.com/pic.png");
@@ -1142,7 +1146,7 @@ class UserServiceImplTest {
 
         ArgumentCaptor<User> userCaptor = ArgumentCaptor.forClass(User.class);
 
-        userService.updateUser(savedUser, patchUserDTO);
+        userService.updateUser(savedUser.getId(), patchUserDTO);
 
         verify(userRepository).saveAndFlush(userCaptor.capture());
         assertThat(userCaptor.getValue().getBanner()).isEqualTo("https://new-banner.com/banner.png");
@@ -1156,7 +1160,7 @@ class UserServiceImplTest {
         when(userRepository.saveAndFlush(any(User.class))).thenReturn(savedUser);
         when(userMapper.userToUserResponseDto(savedUser, 0L, 0L, 0L, 0L, 0L, List.of(), List.of(), 0L, 0L)).thenReturn(userResponseDTO);
 
-        userService.updateUser(savedUser, patchUserDTO);
+        userService.updateUser(savedUser.getId(), patchUserDTO);
 
         assertThat(savedUser.getBanner()).isEqualTo("https://picture.com/banner.png");
     }
@@ -1170,7 +1174,7 @@ class UserServiceImplTest {
 
         ArgumentCaptor<User> userCaptor = ArgumentCaptor.forClass(User.class);
 
-        userService.updateUser(savedUser, patchUserDTO);
+        userService.updateUser(savedUser.getId(), patchUserDTO);
 
         verify(userRepository).saveAndFlush(userCaptor.capture());
         assertThat(userCaptor.getValue().getPreferredLanguage()).isEqualTo("pt-BR");
@@ -1185,7 +1189,7 @@ class UserServiceImplTest {
         when(userRepository.saveAndFlush(any(User.class))).thenReturn(savedUser);
         when(userMapper.userToUserResponseDto(savedUser, 0L, 0L, 0L, 0L, 0L, List.of(), List.of(), 0L, 0L)).thenReturn(userResponseDTO);
 
-        userService.updateUser(savedUser, patchUserDTO);
+        userService.updateUser(savedUser.getId(), patchUserDTO);
 
         assertThat(savedUser.getPreferredLanguage()).isEqualTo("en-US");
         verifyNoInteractions(diaryCompletionService);
@@ -1196,7 +1200,7 @@ class UserServiceImplTest {
     void shouldThrowBadRequestExceptionWhenPreferredLanguageHasAWellFormedButNonexistentLanguageOrRegion() {
         PatchUserDTO patchUserDTO = new PatchUserDTO(null, null, null, null, null, null, null, null, "zz-ZZ", null);
 
-        assertThatThrownBy(() -> userService.updateUser(savedUser, patchUserDTO))
+        assertThatThrownBy(() -> userService.updateUser(savedUser.getId(), patchUserDTO))
                 .isInstanceOf(BadRequestException.class)
                 .hasMessage("preferredLanguage must be a real language-region combination, e.g. en-US");
 
@@ -1212,7 +1216,7 @@ class UserServiceImplTest {
 
         ArgumentCaptor<User> userCaptor = ArgumentCaptor.forClass(User.class);
 
-        userService.updateUser(savedUser, patchUserDTO);
+        userService.updateUser(savedUser.getId(), patchUserDTO);
 
         verify(userRepository).saveAndFlush(userCaptor.capture());
         assertThat(userCaptor.getValue().getPreferredRegion()).isEqualTo("BR");
@@ -1227,7 +1231,7 @@ class UserServiceImplTest {
         when(userRepository.saveAndFlush(any(User.class))).thenReturn(savedUser);
         when(userMapper.userToUserResponseDto(savedUser, 0L, 0L, 0L, 0L, 0L, List.of(), List.of(), 0L, 0L)).thenReturn(userResponseDTO);
 
-        userService.updateUser(savedUser, patchUserDTO);
+        userService.updateUser(savedUser.getId(), patchUserDTO);
 
         assertThat(savedUser.getPreferredRegion()).isEqualTo("US");
         verifyNoInteractions(diaryCompletionService);
@@ -1238,7 +1242,7 @@ class UserServiceImplTest {
     void shouldThrowBadRequestExceptionWhenPreferredRegionIsWellFormedButNonexistent() {
         PatchUserDTO patchUserDTO = new PatchUserDTO(null, null, null, null, null, null, null, null, null, "ZZ");
 
-        assertThatThrownBy(() -> userService.updateUser(savedUser, patchUserDTO))
+        assertThatThrownBy(() -> userService.updateUser(savedUser.getId(), patchUserDTO))
                 .isInstanceOf(BadRequestException.class)
                 .hasMessage("preferredRegion must be a real ISO 3166-1 alpha-2 code, e.g. US");
 
@@ -1254,7 +1258,7 @@ class UserServiceImplTest {
 
         ArgumentCaptor<User> userCaptor = ArgumentCaptor.forClass(User.class);
 
-        userService.updateUser(savedUser, patchUserDTO);
+        userService.updateUser(savedUser.getId(), patchUserDTO);
 
         verify(userRepository).saveAndFlush(userCaptor.capture());
         assertThat(userCaptor.getValue().getIsProfilePublic()).isFalse();
@@ -1270,7 +1274,7 @@ class UserServiceImplTest {
         when(userRepository.saveAndFlush(any(User.class))).thenReturn(savedUser);
         when(userMapper.userToUserResponseDto(savedUser, 0L, 0L, 0L, 0L, 0L, List.of(), List.of(), 0L, 0L)).thenReturn(userResponseDTO);
 
-        userService.updateUser(savedUser, patchUserDTO);
+        userService.updateUser(savedUser.getId(), patchUserDTO);
 
         InOrder order = inOrder(userRepository, followerService);
         order.verify(userRepository).saveAndFlush(savedUser);
@@ -1285,7 +1289,7 @@ class UserServiceImplTest {
         when(userRepository.saveAndFlush(any(User.class))).thenReturn(savedUser);
         when(userMapper.userToUserResponseDto(savedUser, 0L, 0L, 0L, 0L, 0L, List.of(), List.of(), 0L, 0L)).thenReturn(userResponseDTO);
 
-        userService.updateUser(savedUser, patchUserDTO);
+        userService.updateUser(savedUser.getId(), patchUserDTO);
 
         verifyNoInteractions(followerService);
     }
@@ -1297,7 +1301,7 @@ class UserServiceImplTest {
         when(userRepository.saveAndFlush(any(User.class)))
                 .thenThrow(buildDataIntegrityViolationException("uq_users_username"));
 
-        assertThatThrownBy(() -> userService.updateUser(savedUser, patchUserDTO))
+        assertThatThrownBy(() -> userService.updateUser(savedUser.getId(), patchUserDTO))
                 .isInstanceOf(ConflictException.class)
                 .hasMessage("Username already in use");
 
@@ -1312,7 +1316,7 @@ class UserServiceImplTest {
         when(userRepository.saveAndFlush(any(User.class)))
                 .thenThrow(buildDataIntegrityViolationException("uq_users_email"));
 
-        assertThatThrownBy(() -> userService.updateUser(savedUser, patchUserDTO))
+        assertThatThrownBy(() -> userService.updateUser(savedUser.getId(), patchUserDTO))
                 .isInstanceOf(ConflictException.class)
                 .hasMessage("Email already in use");
 
@@ -1325,7 +1329,7 @@ class UserServiceImplTest {
         PatchUserDTO patchUserDTO = new PatchUserDTO(null, null, "NewPassword123", null, null, null, null);
         when(passwordEncoder.matches("NewPassword123", savedUser.getPassword())).thenReturn(false);
 
-        assertThatThrownBy(() -> userService.updateUser(savedUser, patchUserDTO))
+        assertThatThrownBy(() -> userService.updateUser(savedUser.getId(), patchUserDTO))
                 .isInstanceOf(BadRequestException.class)
                 .hasMessage("currentPassword must be provided to change password or email");
 
@@ -1339,7 +1343,7 @@ class UserServiceImplTest {
         when(passwordEncoder.matches("NewPassword123", savedUser.getPassword())).thenReturn(false);
         when(passwordEncoder.matches("WrongCurrentPass1", savedUser.getPassword())).thenReturn(false);
 
-        assertThatThrownBy(() -> userService.updateUser(savedUser, patchUserDTO))
+        assertThatThrownBy(() -> userService.updateUser(savedUser.getId(), patchUserDTO))
                 .isInstanceOf(UnauthorizedException.class)
                 .hasMessage("Invalid password");
 
@@ -1351,7 +1355,7 @@ class UserServiceImplTest {
     void shouldThrowBadRequestExceptionWhenChangingEmailWithoutCurrentPassword() {
         PatchUserDTO patchUserDTO = new PatchUserDTO(null, "new.email@email.com", null, null, null, null, null);
 
-        assertThatThrownBy(() -> userService.updateUser(savedUser, patchUserDTO))
+        assertThatThrownBy(() -> userService.updateUser(savedUser.getId(), patchUserDTO))
                 .isInstanceOf(BadRequestException.class)
                 .hasMessage("currentPassword must be provided to change password or email");
 
@@ -1364,7 +1368,7 @@ class UserServiceImplTest {
         PatchUserDTO patchUserDTO = new PatchUserDTO(null, "new.email@email.com", null, null, null, null, "WrongCurrentPass1");
         when(passwordEncoder.matches("WrongCurrentPass1", savedUser.getPassword())).thenReturn(false);
 
-        assertThatThrownBy(() -> userService.updateUser(savedUser, patchUserDTO))
+        assertThatThrownBy(() -> userService.updateUser(savedUser.getId(), patchUserDTO))
                 .isInstanceOf(UnauthorizedException.class)
                 .hasMessage("Invalid password");
 
@@ -1384,7 +1388,7 @@ class UserServiceImplTest {
     }
 
     @Test
-    @DisplayName("[checkCredentialChanges] Should Return The Loaded User And False - When No Field Is Provided")
+    @DisplayName("[checkCredentialChanges] Should Return False - When No Credential Field Is Provided")
     void shouldReturnFalseWhenCheckingCredentialChangesWithNoFieldProvided() {
         UUID id = savedUser.getId();
         PatchUserDTO patchUserDTO = new PatchUserDTO(null, null, null, "Updated bio", null, null, null);
@@ -1393,7 +1397,6 @@ class UserServiceImplTest {
         UserService.CredentialCheck result = userService.checkCredentialChanges(id, patchUserDTO);
 
         assertThat(result.touchesCredentials()).isFalse();
-        assertThat(result.user()).isEqualTo(savedUser);
     }
 
     @Test

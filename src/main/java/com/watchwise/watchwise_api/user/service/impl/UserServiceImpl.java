@@ -35,8 +35,6 @@ import com.watchwise.watchwise_api.user.service.UserVisibilityService;
 import com.watchwise.watchwise_api.userblock.entity.UserBlockRelationship;
 import com.watchwise.watchwise_api.userblock.service.UserBlockAccessService;
 import io.micrometer.common.util.StringUtils;
-import jakarta.persistence.EntityManager;
-import jakarta.persistence.PersistenceContext;
 import lombok.RequiredArgsConstructor;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.domain.Page;
@@ -74,9 +72,6 @@ public class UserServiceImpl implements UserService {
     private final UserAccountDeletionService userAccountDeletionService;
     private final EmailConfirmationService emailConfirmationService;
     private final DiaryCompletionService diaryCompletionService;
-
-    @PersistenceContext
-    private EntityManager entityManager;
 
     static final int MIN_USERNAME_LENGTH = 3;
     static final int WATCH_TIME_WINDOW_DAYS = 30;
@@ -116,10 +111,9 @@ public class UserServiceImpl implements UserService {
 
     @Override
     @Transactional
-    public UserResponseDTO updateUser(User user, PatchUserDTO patchUserDTO) {
-        User currentUser = userRepository.findByIdForUpdate(user.getId())
+    public UserResponseDTO updateUser(UUID userId, PatchUserDTO patchUserDTO) {
+        User currentUser = userRepository.findByIdForUpdate(userId)
                 .orElseThrow(() -> new NotFoundException("User not found"));
-        entityManager.refresh(currentUser);
         boolean becamePublic = Boolean.TRUE.equals(patchUserDTO.isProfilePublic())
                 && !Boolean.TRUE.equals(currentUser.getIsProfilePublic());
         boolean calendarPreferencesChanged = (patchUserDTO.preferredLanguage() != null
@@ -183,7 +177,7 @@ public class UserServiceImpl implements UserService {
     public CredentialCheck checkCredentialChanges(UUID id, PatchUserDTO patchUserDTO) {
         User user = userRepository.findById(id).orElseThrow(() -> new NotFoundException("User not found"));
         boolean touchesCredentials = resolveCredentialChanges(user, patchUserDTO).touchesCredentials();
-        return new CredentialCheck(user, touchesCredentials);
+        return new CredentialCheck(touchesCredentials);
     }
 
     private void applyPatch(User user, PatchUserDTO patchUserDTO, CredentialChanges credentialChanges) {

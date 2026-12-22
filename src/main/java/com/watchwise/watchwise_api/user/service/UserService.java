@@ -8,7 +8,6 @@ import com.watchwise.watchwise_api.user.dto.PublicUserProfileDTO;
 import com.watchwise.watchwise_api.user.dto.UserPreviewDTO;
 import com.watchwise.watchwise_api.user.dto.UserResponseDTO;
 import com.watchwise.watchwise_api.user.dto.SessionIdentityDTO;
-import com.watchwise.watchwise_api.user.entity.User;
 import org.springframework.data.domain.Page;
 
 import java.util.Optional;
@@ -28,11 +27,11 @@ public interface UserService {
 
     Page<UserPreviewDTO> getUsersByUsername(String username, Integer pageNumber, Integer pageSize);
 
-    UserResponseDTO updateUser(User user, PatchUserDTO patchUserDTO);
+    UserResponseDTO updateUser(UUID userId, PatchUserDTO patchUserDTO);
 
     CredentialCheck checkCredentialChanges(UUID id, PatchUserDTO patchUserDTO);
 
-    record CredentialCheck(User user, boolean touchesCredentials) {
+    record CredentialCheck(boolean touchesCredentials) {
     }
 
     UserResponseDTO login(LoginUserDTO loginUserDTO);

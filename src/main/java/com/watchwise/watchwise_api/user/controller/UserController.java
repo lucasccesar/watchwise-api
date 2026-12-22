@@ -120,7 +120,7 @@ public class UserController {
         UserResponseDTO user;
         try {
             user = new TransactionTemplate(transactionManager).execute(status -> {
-                UserResponseDTO updated = userService.updateUser(credentialCheck.user(), patchUserDTO);
+                UserResponseDTO updated = userService.updateUser(currentUserId, patchUserDTO);
                 if (touchesCredentials) {
                     attemptLockout.recordSuccess(lockoutKey);
                 }

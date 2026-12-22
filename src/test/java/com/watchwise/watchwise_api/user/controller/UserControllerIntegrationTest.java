@@ -23,7 +23,6 @@ import com.watchwise.watchwise_api.user.entity.User;
 import com.watchwise.watchwise_api.user.repository.PendingRegistrationRepository;
 import com.watchwise.watchwise_api.user.repository.UserRepository;
 import com.watchwise.watchwise_api.user.service.TestEmailConfirmationSender;
-import com.watchwise.watchwise_api.user.service.UserService;
 import com.watchwise.watchwise_api.userblock.entity.UserBlock;
 import com.watchwise.watchwise_api.userblock.repository.UserBlockRepository;
 import com.watchwise.watchwise_api.userlist.entity.UserList;
@@ -31,7 +30,6 @@ import com.watchwise.watchwise_api.userlist.entity.UserListItem;
 import com.watchwise.watchwise_api.userlist.entity.UserListVisibility;
 import com.watchwise.watchwise_api.userlist.repository.UserListItemRepository;
 import com.watchwise.watchwise_api.userlist.repository.UserListRepository;
-import jakarta.persistence.EntityManagerFactory;
 import jakarta.servlet.http.Cookie;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -41,15 +39,14 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.orm.jpa.EntityManagerHolder;
 import org.springframework.data.domain.PageRequest;
+import org.springframework.core.env.Environment;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
-import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.testcontainers.containers.PostgreSQLContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
@@ -84,35 +81,29 @@ class UserControllerIntegrationTest {
     private static final String DATABASE = "ww_settings_7p4";
 
     @Autowired
-    private EntityManagerFactory entityManagerFactory;
-
-    @Autowired
-    private UserService userService;
+    private Environment environment;
 
     @Test
-    @DisplayName("[updateUser] Should Preserve A Committed Profile Edit - When Request Context Is Stale")
-    void shouldPreserveAnInterleavedProfileEditWithAnExistingRequestContext() throws Exception {
-        String username = "overlapprofile";
-        registerAndGetAccessToken(username, "overlapprofile@example.invalid");
-        UUID userId = jdbcTemplate.queryForObject("SELECT id FROM users WHERE username = ?", UUID.class, username);
+    @DisplayName("[updateCurrentUser] Should Preserve Interleaved Profile Edits - When Open In View Is Disabled")
+    void shouldPreserveInterleavedProfileEditsWhenOpenInViewIsDisabled() throws Exception {
+        assertThat(environment.getProperty("spring.jpa.open-in-view", Boolean.class)).isFalse();
+        MvcResult registration = registerConfirmAndLogin("overlapprofile", "overlapprofile@example.invalid");
+        Cookie accessToken = registration.getResponse().getCookie(CookieUtil.ACCESS_TOKEN_COOKIE);
+        Cookie csrfToken = registration.getResponse().getCookie(CookieUtil.CSRF_TOKEN_COOKIE);
+        assertThat(accessToken).isNotNull();
+        assertThat(csrfToken).isNotNull();
 
-        try (var requestContext = entityManagerFactory.createEntityManager()) {
-            User requestUser = requestContext.find(User.class, userId);
-            assertThat(requestUser.getDescription()).isNull();
-            assertThat(jdbcTemplate.update("UPDATE users SET description = ? WHERE id = ?",
-                    "Descrição da primeira edição", userId)).isEqualTo(1);
+        mockMvc.perform(patchMeRequest(accessToken, csrfToken,
+                        "{ \"description\": \"Descrição da primeira edição\" }"))
+                .andExpect(status().isOk());
+        mockMvc.perform(patchMeRequest(accessToken, csrfToken,
+                        "{ \"name\": \"Nome da segunda edição\" }"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.description").value("Descrição da primeira edição"))
+                .andExpect(jsonPath("$.name").value("Nome da segunda edição"));
 
-            TransactionSynchronizationManager.bindResource(
-                    entityManagerFactory, new EntityManagerHolder(requestContext));
-            try {
-                userService.updateUser(requestUser, new PatchUserDTO(
-                        null, "Nome da segunda edição", null, null, null, null, null, null, null, null, null));
-            } finally {
-                TransactionSynchronizationManager.unbindResource(entityManagerFactory);
-            }
-        }
-
-        User saved = userRepository.findById(userId).orElseThrow();
+        User saved = userRepository.findByUsernameIgnoreCaseOrEmailIgnoreCase("overlapprofile", "overlapprofile")
+                .orElseThrow();
         assertThat(saved.getName()).isEqualTo("Nome da segunda edição");
         assertThat(saved.getDescription()).isEqualTo("Descrição da primeira edição");
     }
