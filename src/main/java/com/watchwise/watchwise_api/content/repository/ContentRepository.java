@@ -4,6 +4,7 @@ import com.watchwise.watchwise_api.content.entity.Content;
 import com.watchwise.watchwise_api.content.entity.ContentType;
 import jakarta.persistence.LockModeType;
 import org.springframework.data.jpa.repository.Lock;
+import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import org.springframework.data.jpa.repository.JpaRepository;
@@ -20,6 +21,15 @@ public interface ContentRepository extends JpaRepository<Content, UUID>, Content
     Optional<Content> findByIdForUpdate(@Param("contentId") UUID contentId);
 
     Optional<Content> findByTmdbIdAndType(String tmdbId, ContentType type);
+
+    @Modifying
+    @Query(value = """
+            INSERT INTO contents (id, type, tmdb_id, series_tmdb_id, season_number)
+            VALUES (gen_random_uuid(), :type, :tmdbId, :seriesTmdbId, :seasonNumber)
+            ON CONFLICT DO NOTHING
+            """, nativeQuery = true)
+    void insertReferenceIfAbsent(@Param("type") String type, @Param("tmdbId") String tmdbId,
+            @Param("seriesTmdbId") String seriesTmdbId, @Param("seasonNumber") Integer seasonNumber);
 
     Optional<Content> findBySeriesTmdbIdAndSeasonNumberAndEpisodeNumberAndType(
             String seriesTmdbId, Integer seasonNumber, Integer episodeNumber, ContentType type);

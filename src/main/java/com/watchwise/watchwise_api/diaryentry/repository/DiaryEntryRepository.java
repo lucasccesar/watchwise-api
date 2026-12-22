@@ -1768,7 +1768,7 @@ public interface DiaryEntryRepository extends JpaRepository<DiaryEntry, UUID>, D
                 JOIN user_series_history_states state ON state.user_id = owner.id
                   AND state.series_tmdb_id = marker.series_tmdb_id
                   AND state.history_revision = state.computed_revision
-                JOIN contents content ON content.type = 'SEASON'
+                LEFT JOIN contents content ON content.type = 'SEASON'
                   AND content.series_tmdb_id = marker.series_tmdb_id
                   AND content.season_number = marker.season_number
                 JOIN calendar_schedule_snapshots snapshot ON snapshot.event_type = 'EPISODE'

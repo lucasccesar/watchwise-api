@@ -61,6 +61,7 @@ public class DiaryCompletionServiceImpl implements DiaryCompletionService {
     private static final Duration SERIES_MARKER_REFRESH_COOLDOWN = Duration.ofHours(1);
     private static final int MAX_SEASON_SCOPE_CANDIDATES_PER_READ = 4;
     private static final int MAX_SEASON_REPAIR_CANDIDATES_PER_READ = 32;
+    private static final int MAX_SERIES_REPAIRS_PER_READ = 2;
 
     private final CompletionScopeLoader scopeLoader;
     private final CompletionCalculator completionCalculator;
@@ -131,8 +132,52 @@ public class DiaryCompletionServiceImpl implements DiaryCompletionService {
                     ownerId, seriesId, owner.getPreferredRegion(), owner.getPreferredLanguage(), now,
                     allowPendingSeries);
         }
-        scheduleMissingSeasonRepairs(ownerId, owner.getPreferredRegion(), owner.getPreferredLanguage(), now);
         refreshMissingSeasonCandidates(ownerId, owner, now, false);
+        if (allowPendingSeries && scopeLoader.supportsPersistedSchedules()) {
+            scheduleMissingSeriesRepairs(owner, now, seriesMarkers, seasonMarkers, states);
+        }
+        scheduleMissingSeasonRepairs(ownerId, owner.getPreferredRegion(), owner.getPreferredLanguage(), now);
+    }
+
+    private void scheduleMissingSeriesRepairs(
+            User owner, Instant now, Map<String, CalendarScheduleCompleteness> seriesMarkers,
+            Map<String, List<CalendarScheduleCompleteness>> seasonMarkers,
+            Map<String, UserSeriesHistoryState> states) {
+        if (calendarScheduleRefreshService == null) {
+            return;
+        }
+        Set<String> pendingSeries = seasonMarkers.keySet().stream()
+                .filter(seriesId -> {
+                    CalendarScheduleCompleteness marker = seriesMarkers.get(seriesId);
+                    return marker == null || (!Boolean.TRUE.equals(marker.getComplete())
+                            && !recentlyChecked(marker.getLastDiscoveredAt(), now));
+                }).collect(Collectors.toSet());
+        if (pendingSeries.isEmpty()) {
+            return;
+        }
+        List<String> candidates = projectionRepository.findSeasonProjectionVersions(owner.getId()).stream()
+                .filter(projection -> pendingSeries.contains(projection.getSeriesTmdbId()))
+                .filter(projection -> {
+                    String seriesId = projection.getSeriesTmdbId();
+                    List<CalendarScheduleCompleteness> markers = seasonMarkers.get(seriesId);
+                    return markers.stream().anyMatch(marker -> Boolean.TRUE.equals(marker.getComplete())
+                                && Objects.equals(marker.getSeasonNumber(), projection.getSeasonNumber()))
+                            && !isStaleSeasonProjection(projection, markers, states.get(seriesId), now);
+                })
+                .map(DiaryCompletionProjectionRepository.SeasonProjectionVersion::getSeriesTmdbId)
+                .distinct()
+                .sorted()
+                .toList();
+        int admitted = 0;
+        for (String seriesId : candidates) {
+            if (calendarScheduleRefreshService.refreshSeriesInBackground(
+                    seriesId, owner.getPreferredRegion(), owner.getPreferredLanguage())) {
+                admitted++;
+            }
+            if (admitted == MAX_SERIES_REPAIRS_PER_READ) {
+                break;
+            }
+        }
     }
 
     @Override
@@ -375,12 +420,8 @@ public class DiaryCompletionServiceImpl implements DiaryCompletionService {
         }
         CalendarScheduleCompleteness marker = completenessRepository
                 .findSeriesIdentity(seriesId, region, language).orElse(null);
-        if (marker != null && Boolean.TRUE.equals(marker.getComplete())) {
-            return;
-        }
-        if (marker != null && marker.getLastCheckedAt() != null
-                && marker.getLastCheckedAt().toInstant(ZoneOffset.UTC)
-                        .isAfter(now.minus(SERIES_MARKER_REFRESH_COOLDOWN))) {
+        if (marker != null && (Boolean.TRUE.equals(marker.getComplete())
+                || recentlyChecked(marker.getLastCheckedAt(), now))) {
             return;
         }
         if (calendarScheduleRefreshService == null
@@ -405,6 +446,10 @@ public class DiaryCompletionServiceImpl implements DiaryCompletionService {
                 || hasStaleSeasonProjection(ownerId, seriesId, seasonMarkers)) {
             refreshSeriesWithRetry(ownerId, seriesId, region, language, now, false);
         }
+    }
+
+    private boolean recentlyChecked(java.time.LocalDateTime checkedAt, Instant now) {
+        return checkedAt != null && checkedAt.toInstant(ZoneOffset.UTC).isAfter(now.minus(SERIES_MARKER_REFRESH_COOLDOWN));
     }
 
     private void refreshSeriesWithRetry(
@@ -434,7 +479,8 @@ public class DiaryCompletionServiceImpl implements DiaryCompletionService {
                     .findEpisodeCompletionWatches(ownerId, List.of(seriesId));
             LoadedSeasonScopes seasonScopes = loadSeasonScopes(
                     seriesId, watches, region, language, now, seasonMarkers, true);
-            if (!publishSeasonScopes(ownerId, seriesId, historyRevision, seasonScopes, seriesMarker, now, false)) {
+            if (!allowPendingSeries
+                    && !publishSeasonScopes(ownerId, seriesId, historyRevision, seasonScopes, seriesMarker, now, false)) {
                 continue;
             }
             LoadedScopes loaded = loadScopes(
@@ -666,24 +712,15 @@ public class DiaryCompletionServiceImpl implements DiaryCompletionService {
                     return true;
                 }
             }
-            contentRepository.findByTmdbIdAndType(seriesId, ContentType.SERIES)
-                    .ifPresent(series -> projectionRepository.deleteByUserIdAndContentId(ownerId, series.getId()));
+            if (loaded.replaceAll()) {
+                contentRepository.findByTmdbIdAndType(seriesId, ContentType.SERIES)
+                        .ifPresent(series -> projectionRepository.deleteByUserIdAndContentId(ownerId, series.getId()));
+            }
             seasons.forEach(content -> projectionRepository.deleteByUserIdAndContentId(ownerId, content.getId()));
             projectionRepository.flush();
-            Map<Integer, Content> byNumber = seasons.stream().collect(Collectors.toMap(
-                    Content::getSeasonNumber, Function.identity(), (first, ignored) -> first));
             List<DiaryCompletionProjection> projections = new ArrayList<>();
-            loaded.seasons().forEach((seasonNumber, scope) -> {
-                Content content = byNumber.get(seasonNumber);
-                if (content == null) {
-                    return;
-                }
-                completionCalculator.calculate(scope.scope(), loaded.watchesBySeason()
-                                .getOrDefault(seasonNumber, List.of()))
-                        .forEach(pass -> projections.add(projection(ownerId, content, pass,
-                                expectedHistoryRevision, loaded.seasonVersions().getOrDefault(seasonNumber, 0L),
-                                scope.validUntil())));
-            });
+            addSeasonProjections(projections, ownerId, expectedHistoryRevision, seasons,
+                    loaded.seasons(), loaded.watchesBySeason(), loaded.seasonVersions());
             projectionRepository.saveAll(projections);
             if (markComputed) {
                 Instant validUntil = loaded.seasons().values().stream()
@@ -741,34 +778,19 @@ public class DiaryCompletionServiceImpl implements DiaryCompletionService {
                 return false;
             }
 
-            List<Content> contents = new ArrayList<>();
-            contentRepository.findByTmdbIdAndType(seriesId, ContentType.SERIES).ifPresent(contents::add);
-            contents.addAll(contentRepository.findByTypeAndSeriesTmdbIdIn(ContentType.SEASON, List.of(seriesId)));
-            contents.forEach(content -> projectionRepository.deleteByUserIdAndContentId(ownerId, content.getId()));
+            Content seriesContent = contentRepository.findByTmdbIdAndType(seriesId, ContentType.SERIES).orElse(null);
+            List<Content> seasons = contentRepository.findByTypeAndSeriesTmdbIdIn(ContentType.SEASON, List.of(seriesId));
+            if (seriesContent != null) {
+                projectionRepository.deleteByUserIdAndContentId(ownerId, seriesContent.getId());
+            }
+            seasons.forEach(content -> projectionRepository.deleteByUserIdAndContentId(ownerId, content.getId()));
             projectionRepository.flush();
 
             List<DiaryCompletionProjection> projections = new ArrayList<>();
-            Content seriesContent = contents.stream()
-                    .filter(content -> content.getType() == ContentType.SERIES)
-                    .findFirst().orElse(null);
-            if (seriesContent != null) {
-                completionCalculator.calculate(loaded.series.scope(), loaded.watches).forEach(pass ->
-                        projections.add(projection(ownerId, seriesContent, pass, expectedHistoryRevision, loaded.seriesVersion,
-                                loaded.series.validUntil())));
-            }
-            Map<Integer, Content> seasonsByNumber = contents.stream()
-                    .filter(content -> content.getType() == ContentType.SEASON)
-                    .collect(Collectors.toMap(Content::getSeasonNumber, Function.identity(), (left, right) -> left));
-            loaded.seasons.forEach((seasonNumber, scope) -> {
-                Content seasonContent = seasonsByNumber.get(seasonNumber);
-                if (seasonContent == null) {
-                    return;
-                }
-                completionCalculator.calculate(scope.scope(), loaded.watchesBySeason
-                                .getOrDefault(seasonNumber, List.of()))
-                        .forEach(pass -> projections.add(projection(ownerId, seasonContent, pass, expectedHistoryRevision,
-                                loaded.seasonVersions.getOrDefault(seasonNumber, 0L), scope.validUntil())));
-            });
+            addProjections(projections, ownerId, expectedHistoryRevision, seriesContent, loaded.series(),
+                    loaded.watches(), loaded.seriesVersion());
+            addSeasonProjections(projections, ownerId, expectedHistoryRevision, seasons,
+                    loaded.seasons(), loaded.watchesBySeason(), loaded.seasonVersions());
             projectionRepository.saveAll(projections);
 
             if (state == null) {
@@ -785,6 +807,39 @@ public class DiaryCompletionServiceImpl implements DiaryCompletionService {
             historyStateRepository.saveAndFlush(state);
             return true;
         });
+    }
+
+    private void addSeasonProjections(
+            List<DiaryCompletionProjection> projections, UUID ownerId, long historyRevision,
+            List<Content> seasons, Map<Integer, VersionedCompletionScope> scopes,
+            Map<Integer, List<EpisodeWatch>> watchesBySeason, Map<Integer, Long> seasonVersions) {
+        Map<Integer, Content> byNumber = seasons.stream()
+                .collect(Collectors.toMap(Content::getSeasonNumber, Function.identity()));
+        // Different owners may need the same references. Acquire them in the same order.
+        scopes.entrySet().stream().sorted(Map.Entry.comparingByKey()).forEach(entry -> {
+            int seasonNumber = entry.getKey();
+            addProjections(projections, ownerId, historyRevision, byNumber.get(seasonNumber), entry.getValue(),
+                    watchesBySeason.getOrDefault(seasonNumber, List.of()), seasonVersions.getOrDefault(seasonNumber, 0L));
+        });
+    }
+
+    private void addProjections(
+            List<DiaryCompletionProjection> projections, UUID ownerId, long historyRevision,
+            Content existing, VersionedCompletionScope scope, List<EpisodeWatch> watches, long scheduleVersion) {
+        List<CompletedPass> passes = completionCalculator.calculate(scope.scope(), watches);
+        if (passes.isEmpty()) {
+            return;
+        }
+        Content content = existing;
+        if (content == null) {
+            MediaReference reference = scope.scope().reference();
+            contentRepository.insertReferenceIfAbsent(reference.type().name(), reference.tmdbId(),
+                    reference.seriesTmdbId(), reference.seasonNumber());
+            content = contentFor(reference).orElseThrow();
+        }
+        for (CompletedPass pass : passes) {
+            projections.add(projection(ownerId, content, pass, historyRevision, scheduleVersion, scope.validUntil()));
+        }
     }
 
     private DiaryCompletionProjection projection(

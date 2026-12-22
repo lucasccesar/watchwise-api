@@ -156,12 +156,27 @@ class CalendarScheduleRefreshServiceTest {
                     "1396", seasonNumber, "BR", "pt-BR")).isTrue();
         }
         assertThat(refreshService.refreshSeasonInBackground("1396", 33, "BR", "pt-BR")).isFalse();
+        assertThat(refreshService.refreshSeriesInBackground("1396", "BR", "pt-BR")).isFalse();
         assertThat(firstWorkersStarted.await(2, TimeUnit.SECONDS)).isTrue();
 
         releaseWorkers.countDown();
 
         assertThat(allSeasonsLoaded.await(2, TimeUnit.SECONDS)).isTrue();
         verify(scheduleProvider, times(32)).loadSeasonFresh(any(), any(), any(), any());
+    }
+
+    @Test
+    void shouldPersistFreshSeriesSchedulesFromBackgroundRepair() throws InterruptedException {
+        var fresh = remoteSeries("1396", "BR", "pt-BR");
+        CountDownLatch synchronizedSchedule = new CountDownLatch(1);
+        when(scheduleProvider.loadSeriesFresh("1396", "BR", "pt-BR")).thenReturn(fresh);
+        doAnswer(invocation -> {
+            synchronizedSchedule.countDown();
+            return null;
+        }).when(scheduleSynchronizer).synchronizeSeries(fresh.schedule(), NOW);
+
+        assertThat(refreshService.refreshSeriesInBackground("1396", "BR", "pt-BR")).isTrue();
+        assertThat(synchronizedSchedule.await(2, TimeUnit.SECONDS)).isTrue();
     }
 
     @Test

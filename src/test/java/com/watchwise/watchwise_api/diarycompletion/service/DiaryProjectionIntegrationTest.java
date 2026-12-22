@@ -549,19 +549,17 @@ class DiaryProjectionIntegrationTest {
     }
 
     @Test
-    @DisplayName("[refreshMissingSeasonCandidates] Should Rebuild The Series Projection - When A Complete Season Pass Is Discovered")
-    void shouldRebuildSeriesProjectionWhenACompleteSeasonPassIsDiscovered() throws Exception {
+    @DisplayName("[refreshMissingSeasonCandidates] Should Recover Season And Series Completions From Episode-Only History")
+    void shouldRecoverSeasonAndSeriesCompletionsFromEpisodeOnlyHistory() throws Exception {
         RegisteredUser owner = registerUser();
         User user = userRepository.findById(owner.id()).orElseThrow();
         String seriesId = "94" + UUID.randomUUID().toString().replace("-", "").substring(0, 8);
-        Content series = persistContent(ContentType.SERIES, seriesId, null, null, null);
-        Content season = persistContent(ContentType.SEASON, null, seriesId, 1, null);
         Content episode = persistContent(ContentType.EPISODE, null, seriesId, 1, 1);
         persistEntry(user, episode, LocalDate.of(2026, 1, 1));
         LocalDateTime checkedAt = LocalDateTime.now();
-        completenessRepository.saveAndFlush(markerForSeries(
+        CalendarScheduleCompleteness incompleteSeries = completenessRepository.saveAndFlush(markerForSeries(
                 seriesId, CalendarScheduleCompleteness.GroupType.SERIES, null).toBuilder()
-                .expectedEpisodeCount(1).scopeVersion(1L).lastCheckedAt(checkedAt).build());
+                .complete(false).scopeVersion(1L).lastCheckedAt(checkedAt).build());
         completenessRepository.saveAndFlush(markerForSeries(
                 seriesId, CalendarScheduleCompleteness.GroupType.SEASON, 1).toBuilder()
                 .expectedEpisodeCount(1).scopeVersion(1L).lastCheckedAt(checkedAt).build());
@@ -583,7 +581,7 @@ class DiaryProjectionIntegrationTest {
         var seriesScope = new VersionedCompletionScope(
                 new CompletionScope(com.watchwise.watchwise_api.content.dto.MediaReference.series(seriesId),
                         Set.of(new EpisodeCoordinate(1, 1)), true),
-                "1", Instant.parse("2099-01-01T00:00:00Z"));
+                "2", Instant.parse("2099-01-01T00:00:00Z"));
         when(completionScopeLoader.supportsPersistedSchedules()).thenReturn(true);
         when(completionScopeLoader.loadPersistedSeasons(
                 eq(seriesId), anyCollection(), eq(user.getPreferredRegion()), eq(user.getPreferredLanguage()), any()))
@@ -591,18 +589,33 @@ class DiaryProjectionIntegrationTest {
                         .PersistedSeasonScopes.supported(java.util.Map.of(1, seasonScope)));
         when(completionScopeLoader.loadPersistedSeries(
                 eq(seriesId), eq(user.getPreferredRegion()), eq(user.getPreferredLanguage()), any()))
-                .thenReturn(java.util.Optional.of(seriesScope));
+                .thenAnswer(invocation -> completenessRepository.findSeriesIdentity(
+                                seriesId, user.getPreferredRegion(), user.getPreferredLanguage())
+                        .filter(marker -> Boolean.TRUE.equals(marker.getComplete()))
+                        .map(marker -> seriesScope));
+
+        mockMvc.perform(get("/users/{userId}/diary", owner.id())
+                        .param("type", "SEASON").param("includeCompletions", "true").cookie(owner.accessToken()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalElements").value(1))
+                .andExpect(jsonPath("$.content[0].completion.content.type").value("SEASON"));
 
         mockMvc.perform(get("/users/{userId}/diary/view", owner.id())
-                        .param("type", "SEASON").cookie(owner.accessToken()))
+                        .param("type", "SERIES").cookie(owner.accessToken()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalElements").value(0));
+        verify(calendarScheduleRefreshService).refreshSeriesInBackground(
+                seriesId, user.getPreferredRegion(), user.getPreferredLanguage());
+
+        completenessRepository.saveAndFlush(incompleteSeries.toBuilder()
+                .complete(true).scopeVersion(2L).lastDiscoveredAt(checkedAt).build());
+
+        mockMvc.perform(get("/users/{userId}/diary/view", owner.id())
+                        .param("type", "SERIES").cookie(owner.accessToken()))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.totalElements").value(1))
                 .andExpect(jsonPath("$.content[0].kind").value("DERIVED_COMPLETION"));
-
-        assertThat(projectionRepository.findByUserIdAndContentIdOrderByWatchNumber(owner.id(), season.getId()))
-                .hasSize(1);
-        assertThat(projectionRepository.findByUserIdAndContentIdOrderByWatchNumber(owner.id(), series.getId()))
-                .hasSize(1);
+        assertThat(diaryEntryRepository.findEpisodeCompletionWatches(owner.id(), List.of(seriesId))).hasSize(1);
     }
 
     @Test
