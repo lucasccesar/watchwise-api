@@ -24,6 +24,16 @@ public class ImportPublicationControl {
         return stagedItems(jobId) != null;
     }
 
+    public boolean isPublishingFor(UUID ownerId) {
+        return jdbc.sql("""
+                SELECT EXISTS (
+                    SELECT 1 FROM import_jobs job
+                    JOIN import_publication_control control ON control.job_id = job.id
+                    WHERE job.user_id = :ownerId AND job.state = 'IMPORTING'
+                )
+                """).param("ownerId", ownerId).query(Boolean.class).single();
+    }
+
     public Long stagedItems(UUID jobId) {
         return jdbc.sql("SELECT staged_items FROM import_publication_control WHERE job_id = :jobId")
                 .param("jobId", jobId).query(Long.class).optional().orElse(null);

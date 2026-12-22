@@ -27,6 +27,7 @@ import com.watchwise.watchwise_api.diarycompletion.service.CompletionCalculator;
 import com.watchwise.watchwise_api.diarycompletion.service.CompletionScopeLoader;
 import com.watchwise.watchwise_api.diarycompletion.service.DiaryCompletionService;
 import com.watchwise.watchwise_api.diaryentry.repository.DiaryEntryRepository;
+import com.watchwise.watchwise_api.platformimport.service.impl.ImportPublicationControl;
 import com.watchwise.watchwise_api.user.entity.User;
 import com.watchwise.watchwise_api.user.repository.UserRepository;
 import lombok.RequiredArgsConstructor;
@@ -82,9 +83,12 @@ public class DiaryCompletionServiceImpl implements DiaryCompletionService {
 
     @Autowired
     private CalendarScheduleRefreshService calendarScheduleRefreshService;
+    @Autowired
+    private ImportPublicationControl publicationControl;
 
     @Override
     public void refreshStaleScopes(UUID ownerId, Instant now) {
+        if (publicationInProgress(ownerId)) return;
         refreshStaleScopesInternal(ownerId, now, false);
     }
 
@@ -183,6 +187,7 @@ public class DiaryCompletionServiceImpl implements DiaryCompletionService {
 
     @Override
     public void refreshStaleSeasonScopes(UUID ownerId, Instant now) {
+        if (publicationInProgress(ownerId)) return;
         User owner = userRepository.findById(ownerId).orElseThrow();
         List<String> seriesIds = diaryEntryRepository.findSeriesTmdbIdsForDiaryView(ownerId).stream()
                 .filter(Objects::nonNull).distinct().toList();
@@ -245,11 +250,16 @@ public class DiaryCompletionServiceImpl implements DiaryCompletionService {
             refreshStaleSeasonScopes(ownerId, now);
             return;
         }
+        if (publicationInProgress(ownerId)) return;
         try {
             refreshStaleScopesInternal(ownerId, now, true);
         } catch (TmdbUnavailableException unavailable) {
             refreshStaleSeasonScopes(ownerId, now);
         }
+    }
+
+    private boolean publicationInProgress(UUID ownerId) {
+        return publicationControl != null && publicationControl.isPublishingFor(ownerId);
     }
 
     @Override

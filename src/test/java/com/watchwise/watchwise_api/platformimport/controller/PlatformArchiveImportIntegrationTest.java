@@ -37,7 +37,9 @@ import com.watchwise.watchwise_api.diarycompletion.model.EpisodeCoordinate;
 import com.watchwise.watchwise_api.diarycompletion.model.VersionedCompletionScope;
 import com.watchwise.watchwise_api.diarycompletion.service.CompletionScopeLoader;
 import com.watchwise.watchwise_api.diaryentry.entity.DiaryEntry;
+import com.watchwise.watchwise_api.diaryentry.dto.DiaryViewFilter;
 import com.watchwise.watchwise_api.diaryentry.repository.DiaryEntryRepository;
+import com.watchwise.watchwise_api.diaryentry.service.DiaryViewService;
 import com.watchwise.watchwise_api.user.entity.User;
 import com.watchwise.watchwise_api.user.repository.UserRepository;
 import com.watchwise.watchwise_api.userlist.entity.UserList;
@@ -124,6 +126,7 @@ class PlatformArchiveImportIntegrationTest {
     @Autowired private ImportFileStore fileStore;
     @Autowired private UserRepository users;
     @Autowired private DiaryEntryRepository diaryEntries;
+    @Autowired private DiaryViewService diaryViewService;
     @Autowired private ContentRepository contents;
     @Autowired private UserListRepository lists;
     @Autowired private UserListItemService listItems;
@@ -175,6 +178,9 @@ class PlatformArchiveImportIntegrationTest {
             assertThat(jdbc.queryForObject(count, Long.class, owner.getId())).isEqualTo(2L);
             outsidePublication.executeWithoutResult(status -> {
                 assertThat(jdbc.queryForObject(count, Long.class, owner.getId())).isEqualTo(1L);
+                var filter = new DiaryViewFilter(null, null, null, null, null, null);
+                assertThat(diaryViewService.getTimelineKeys(owner.getId(), owner.getId(), filter, 0, 20).getTotalElements())
+                        .isEqualTo(1L);
                 var progress = jobService.get(owner.getId(), jobId).progress();
                 assertThat(progress.stagedItems()).isEqualTo(1L);
                 assertThat(progress.appliedItems()).isZero();
