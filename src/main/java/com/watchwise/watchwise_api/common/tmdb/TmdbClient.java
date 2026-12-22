@@ -549,6 +549,26 @@ public class TmdbClient {
         return cacheCardMetadata(key, language, result, this::movieCardMetadata);
     }
 
+    public TmdbLookupResult<TmdbMovieRuntimeDetails> getMovieRuntimeDetails(String tmdbId, String language) {
+        String key = tmdbId + "|" + language;
+        TmdbLookupResult<TmdbMovieFullDetails> fullDetails = tmdbMovieFullDetailsCache.getIfPresent(key);
+        if (fullDetails instanceof TmdbLookupResult.Found<TmdbMovieFullDetails> found) {
+            return new TmdbLookupResult.Found<>(
+                    new TmdbMovieRuntimeDetails(found.value().id(), found.value().runtime()),
+                    TmdbLookupOrigin.CACHE);
+        }
+        if (fullDetails instanceof TmdbLookupResult.NotFound<TmdbMovieFullDetails>) {
+            return new TmdbLookupResult.NotFound<>();
+        }
+        return callWithRetry(() -> tmdbRestClient.get()
+                        .uri(uriBuilder -> uriBuilder.path("/movie/{id}")
+                                .queryParam("language", language)
+                                .build(tmdbId))
+                        .retrieve()
+                        .body(TmdbMovieRuntimeDetails.class),
+                "movie runtime details " + tmdbId);
+    }
+
     public TmdbLookupResult<TmdbTvFullDetails> getTvFullDetails(String tmdbId, String language) {
         TmdbCardMetadataKey key = new TmdbCardMetadataKey(
                 TmdbCardMetadataKey.Type.SERIES, tmdbId, null, null, null);

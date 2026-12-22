@@ -3,7 +3,7 @@ package com.watchwise.watchwise_api.platformimport.controller;
 import com.watchwise.watchwise_api.common.tmdb.TmdbClient;
 import com.watchwise.watchwise_api.common.tmdb.TmdbEpisodeSummary;
 import com.watchwise.watchwise_api.common.tmdb.TmdbLookupResult;
-import com.watchwise.watchwise_api.common.tmdb.TmdbMovieFullDetails;
+import com.watchwise.watchwise_api.common.tmdb.TmdbMovieRuntimeDetails;
 import com.watchwise.watchwise_api.common.tmdb.TmdbMovieSearchResult;
 import com.watchwise.watchwise_api.common.tmdb.TmdbSearchPage;
 import com.watchwise.watchwise_api.common.tmdb.TmdbSeasonFullDetails;
@@ -85,6 +85,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 import java.util.zip.ZipEntry;
@@ -196,11 +197,13 @@ class PlatformArchiveImportIntegrationTest {
             assertThat(TransactionSynchronizationManager.isActualTransactionActive()).isFalse();
             return new TmdbLookupResult.Found<>(season);
         });
-        var movie = mock(TmdbMovieFullDetails.class);
-        when(movie.id()).thenReturn(movieId);
-        when(movie.runtime()).thenReturn(105);
-        when(tmdbClient.getMovieFullDetails(movieId, "en-US"))
-                .thenReturn(new TmdbLookupResult.Unavailable<>(), new TmdbLookupResult.Found<>(movie));
+        AtomicInteger movieLookups = new AtomicInteger();
+        when(tmdbClient.getMovieRuntimeDetails(movieId, "en-US")).thenAnswer(invocation -> {
+            assertThat(TransactionSynchronizationManager.isActualTransactionActive()).isFalse();
+            return movieLookups.incrementAndGet() == 1
+                    ? new TmdbLookupResult.Unavailable<>()
+                    : new TmdbLookupResult.Found<>(new TmdbMovieRuntimeDetails(movieId, 105));
+        });
 
         assertThat(runtimeWorker.runNext()).isTrue();
         assertThat(runtimeWorker.runNext()).isTrue();
@@ -211,7 +214,8 @@ class PlatformArchiveImportIntegrationTest {
         assertThat(runtimeWorker.runNext()).isFalse();
 
         verify(tmdbClient).getCalendarSeasonDetails(seriesId, 1, "en-US");
-        verify(tmdbClient, times(2)).getMovieFullDetails(movieId, "en-US");
+        verify(tmdbClient, times(2)).getMovieRuntimeDetails(movieId, "en-US");
+        verify(tmdbClient, org.mockito.Mockito.never()).getMovieFullDetails(anyString(), anyString());
         assertThat(contents.findBySeriesTmdbIdAndSeasonNumberAndEpisodeNumberAndType(seriesId, 1, 3, ContentType.EPISODE)
                 .orElseThrow().getRuntimeMinutes()).isNull();
         for (User owner : List.of(first, second)) {
@@ -220,6 +224,14 @@ class PlatformArchiveImportIntegrationTest {
             assertThat(summary.getTotalMinutesWatchedEpisodes()).isEqualTo(54);
             assertThat(summary.getTotalMinutesWatchedMovies()).isEqualTo(105);
         }
+
+        jdbc.update("""
+                INSERT INTO import_content_runtime_tasks (kind, tmdb_id, season_number, ready_at, attempts)
+                VALUES ('MOVIE', '999999999', -1, CURRENT_TIMESTAMP - INTERVAL '1 minute', 10)
+                """);
+        assertThat(runtimeWorker.runNext()).isFalse();
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM import_content_runtime_tasks WHERE tmdb_id = '999999999'",
+                Long.class)).isZero();
     }
 
     @ParameterizedTest(name = "[publish] Should Preserve Existing Diary - When Publication Is Interrupted With Cancellation {0}")

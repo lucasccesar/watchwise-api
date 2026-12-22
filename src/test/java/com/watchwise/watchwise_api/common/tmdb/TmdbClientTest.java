@@ -540,6 +540,76 @@ class TmdbClientTest {
     }
 
     @Test
+    @DisplayName("[getMovieRuntimeDetails] Should Return Cached Runtime Details Without HTTP - When Full Details Are Cached")
+    void shouldReturnCachedMovieRuntimeDetailsWithoutHttpWhenFullDetailsCached() {
+        mockServer.expect(requestTo(
+                        "https://api.themoviedb.org/3/movie/603?append_to_response=credits,watch/providers,alternative_titles,videos,external_ids,release_dates&language=en-US"))
+                .andRespond(withSuccess("""
+                        {"id":"603","title":"The Matrix","runtime":136}
+                        """, MediaType.APPLICATION_JSON));
+
+        tmdbClient.getMovieFullDetails("603", "en-US");
+        TmdbLookupResult<TmdbMovieRuntimeDetails> result = tmdbClient.getMovieRuntimeDetails("603", "en-US");
+
+        assertThat(result).isInstanceOfSatisfying(TmdbLookupResult.Found.class, found -> {
+            assertThat(found.value()).isEqualTo(new TmdbMovieRuntimeDetails("603", 136));
+            assertThat(found.origin()).isEqualTo(TmdbLookupOrigin.CACHE);
+        });
+        mockServer.verify();
+    }
+
+    @Test
+    @DisplayName("[getMovieRuntimeDetails] Should Request Bare Movie Endpoint Without Appends - When Runtime Cache Misses")
+    void shouldRequestBareMovieEndpointWithoutAppendsWhenMovieRuntimeDetailsCacheMisses() {
+        mockServer.expect(requestTo("https://api.themoviedb.org/3/movie/603?language=en-US"))
+                .andRespond(withSuccess("""
+                        {"id":"603","runtime":136}
+                        """, MediaType.APPLICATION_JSON));
+        mockServer.expect(requestTo(
+                        "https://api.themoviedb.org/3/movie/603?append_to_response=credits,watch/providers,alternative_titles,videos,external_ids,release_dates&language=en-US"))
+                .andRespond(withSuccess("""
+                        {"id":"603","title":"The Matrix","runtime":136}
+                        """, MediaType.APPLICATION_JSON));
+
+        TmdbLookupResult<TmdbMovieRuntimeDetails> result = tmdbClient.getMovieRuntimeDetails("603", "en-US");
+        TmdbLookupResult<TmdbMovieFullDetails> fullDetails = tmdbClient.getMovieFullDetails("603", "en-US");
+
+        assertThat(result).isInstanceOfSatisfying(TmdbLookupResult.Found.class, found ->
+                assertThat(found.value()).isEqualTo(new TmdbMovieRuntimeDetails("603", 136)));
+        assertThat(fullDetails.toOptional()).isPresent();
+        mockServer.verify();
+    }
+
+    @Test
+    @DisplayName("[getMovieRuntimeDetails] Should Return NotFound Without Retrying - When TMDB Responds With 404")
+    void shouldReturnNotFoundWithoutRetryingWhenMovieRuntimeDetailsReturns404() {
+        mockServer.expect(requestTo("https://api.themoviedb.org/3/movie/999999999?language=en-US"))
+                .andRespond(withStatus(HttpStatus.NOT_FOUND).contentType(MediaType.APPLICATION_JSON)
+                        .body("{\"status_message\": \"The resource you requested could not be found.\"}"));
+
+        TmdbLookupResult<TmdbMovieRuntimeDetails> result = tmdbClient.getMovieRuntimeDetails("999999999", "en-US");
+
+        assertThat(result.isNotFound()).isTrue();
+        assertThat(result.toOptional()).isEmpty();
+        mockServer.verify();
+    }
+
+    @Test
+    @DisplayName("[getMovieRuntimeDetails] Should Return Unavailable - When TMDB Fails Twice In A Row")
+    void shouldReturnUnavailableWhenMovieRuntimeDetailsFailsTwice() {
+        mockServer.expect(requestTo("https://api.themoviedb.org/3/movie/603?language=en-US"))
+                .andRespond(withServerError());
+        mockServer.expect(requestTo("https://api.themoviedb.org/3/movie/603?language=en-US"))
+                .andRespond(withServerError());
+
+        TmdbLookupResult<TmdbMovieRuntimeDetails> result = tmdbClient.getMovieRuntimeDetails("603", "en-US");
+
+        assertThat(result.isUnavailable()).isTrue();
+        assertThat(result.toOptional()).isEmpty();
+        mockServer.verify();
+    }
+
+    @Test
     @DisplayName("[getCardMetadata] Should Map Movie Fields - When A Lightweight Lookup Succeeds")
     void shouldMapMovieFieldsWhenCardMetadataLookupSucceeds() {
         mockServer.expect(requestTo("https://api.themoviedb.org/3/movie/603?language=en-US"))
