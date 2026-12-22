@@ -9,6 +9,7 @@ import com.watchwise.watchwise_api.platformimport.parser.TraktItemParser;
 import com.watchwise.watchwise_api.platformimport.parser.impl.LetterboxdArchiveInspector;
 import com.watchwise.watchwise_api.platformimport.parser.impl.TraktArchiveInspector;
 import com.watchwise.watchwise_api.platformimport.service.impl.LetterboxdArchiveImportHandler;
+import com.watchwise.watchwise_api.platformimport.service.impl.LetterboxdSeriesExpansionPreparer;
 import com.watchwise.watchwise_api.platformimport.service.impl.TraktArchiveImportHandler;
 import com.watchwise.watchwise_api.platformimport.service.impl.SingleListImportHandler;
 import com.watchwise.watchwise_api.platformimport.service.impl.SingleWatchlistImportHandler;
@@ -68,8 +69,10 @@ public class ImportModeConfiguration {
                                                                   SafeImportReader reader,
                                                                   LetterboxdItemCsvParser parser,
                                                                   ObjectMapper objectMapper,
-                                                                  ImportArtifactReader artifacts) {
-        return new LetterboxdArchiveImportHandler(inspector, reader, parser, objectMapper, artifacts);
+                                                                  ImportArtifactReader artifacts,
+                                                                  LetterboxdSeriesExpansionPreparer expansionPreparer) {
+        return new LetterboxdArchiveImportHandler(inspector, reader, parser, objectMapper, artifacts,
+                expansionPreparer);
     }
 
     @Bean

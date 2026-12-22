@@ -6,6 +6,7 @@ import com.watchwise.watchwise_api.calendar.service.CalendarScheduleLookup;
 import com.watchwise.watchwise_api.calendar.service.CalendarScheduleProvider;
 import com.watchwise.watchwise_api.calendar.service.CalendarSeasonSchedule;
 import com.watchwise.watchwise_api.calendar.service.CalendarSeriesSchedule;
+import com.watchwise.watchwise_api.calendar.repository.CalendarScheduleCompletenessRepository;
 import com.watchwise.watchwise_api.diarycompletion.service.impl.CalendarCompletionScopeLoader;
 import com.watchwise.watchwise_api.common.tmdb.TmdbLookupOrigin;
 import com.watchwise.watchwise_api.content.dto.ContentRefDTO;
@@ -18,6 +19,7 @@ import com.watchwise.watchwise_api.platformimport.model.ImportTarget;
 import com.watchwise.watchwise_api.platformimport.service.ImportLimits;
 import com.watchwise.watchwise_api.platformimport.service.impl.ImportPassPlanner;
 import com.watchwise.watchwise_api.platformimport.service.impl.LetterboxdSeriesExpansionPlanner;
+import com.watchwise.watchwise_api.platformimport.service.impl.WatchScopeSnapshotPreparer;
 import com.watchwise.watchwise_api.user.entity.User;
 import com.watchwise.watchwise_api.user.repository.UserRepository;
 import org.junit.jupiter.api.Test;
@@ -30,8 +32,10 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalTime;
 import java.time.ZoneOffset;
+import java.time.Clock;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 
@@ -40,6 +44,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.when;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.lenient;
 
 @ExtendWith(MockitoExtension.class)
 class LetterboxdExpansionIntegrationTest {
@@ -49,6 +54,7 @@ class LetterboxdExpansionIntegrationTest {
     @Mock private ContentService contents;
     @Mock private ImportPassPlanner passes;
     @Mock private com.watchwise.watchwise_api.platformimport.repository.ImportItemRepository stagedItems;
+    @Mock private CalendarScheduleCompletenessRepository scheduleCompleteness;
 
     private final ObjectMapper mapper = new ObjectMapper();
     private final ImportLimits limits = new ImportLimits();
@@ -223,8 +229,12 @@ class LetterboxdExpansionIntegrationTest {
     }
 
     private LetterboxdSeriesExpansionPlanner planner() {
+        lenient().when(scheduleCompleteness.findSeriesIdentity(any(), any(), any())).thenReturn(Optional.empty());
         return new LetterboxdSeriesExpansionPlanner(calendar, users, contents, passes, mapper,
-                new com.watchwise.watchwise_api.platformimport.service.impl.TheaterTagMatcher(), stagedItems, limits);
+                new com.watchwise.watchwise_api.platformimport.service.impl.TheaterTagMatcher(), stagedItems, limits,
+                new WatchScopeSnapshotPreparer(new CalendarCompletionScopeLoader(calendar), calendar,
+                        scheduleCompleteness, users, mapper, Clock.fixed(Instant.parse("2026-10-24T18:00:00Z"),
+                                ZoneOffset.UTC)));
     }
 
     private ImportItem seriesSource(String watchedDate, String sourceId) throws Exception {

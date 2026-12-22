@@ -35,6 +35,7 @@ import com.watchwise.watchwise_api.userlist.repository.UserListRepository;
 import com.watchwise.watchwise_api.userlist.service.UserListItemService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.DisplayName;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -53,6 +54,7 @@ import java.util.List;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.verifyNoInteractions;
 
 @SpringBootTest(classes = com.watchwise.watchwise_api.platformimport.PlatformImportTestApplication.class, properties = {
         "spring.docker.compose.enabled=false",
@@ -129,6 +131,33 @@ class ImportCollectionWritersIntegrationTest {
         assertThat(progressed.getProgressTotalItems()).isEqualTo(4);
         assertThat(progressed.getProgressAppliedItems()).isEqualTo(3);
         assertThat(progressed.getProgressSkippedItems()).isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("[ImportListWriterImpl.apply] Should Create Missing Content Reference Without Tmdb - When Applying Atomic List Writer")
+    void shouldCreateMissingContentReferenceWithoutTmdbWhenApplyingAtomicListWriter() throws Exception {
+        User owner = createUser();
+        ImportJob job = createJob(owner);
+        ImportItem metadata = createListMetadata(job, "letterboxd-list-no-tmdb", "Imported list", null, 0);
+        createListItem(job, "missing-content", "letterboxd-list-no-tmdb", "59998", 0);
+
+        apply(job, metadata);
+
+        assertThat(contents.findByTmdbIdAndType("59998", ContentType.MOVIE)).isPresent();
+        verifyNoInteractions(tmdbClient);
+    }
+
+    @Test
+    @DisplayName("[ImportWatchlistWriterImpl.apply] Should Create Missing Content Reference Without Tmdb - When Applying Atomic Watchlist Writer")
+    void shouldCreateMissingContentReferenceWithoutTmdbWhenApplyingAtomicWatchlistWriter() throws Exception {
+        User owner = createUser();
+        ImportJob job = createJob(owner);
+        ImportItem item = createWatchlistItem(job, "missing-watchlist-content", "59999", 0);
+
+        apply(job, item);
+
+        assertThat(contents.findByTmdbIdAndType("59999", ContentType.MOVIE)).isPresent();
+        verifyNoInteractions(tmdbClient);
     }
 
     @Test

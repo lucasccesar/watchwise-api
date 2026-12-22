@@ -93,6 +93,25 @@ class ContentServiceImplTest {
     }
 
     @Test
+    @DisplayName("[getOrCreateReferenceFromVerifiedImport] Should Return Concurrent Verified Import Reference - When Ambient Transaction Is Used")
+    void shouldReturnConcurrentVerifiedImportReferenceWhenAmbientTransactionIsUsed() {
+        ContentRefCreationDTO input = new ContentRefCreationDTO(" 100 ", ContentType.MOVIE, null, null, null, null, null);
+        Content concurrent = Content.builder().id(UUID.randomUUID()).tmdbId("100").type(ContentType.MOVIE).build();
+        ContentRefDTO response = new ContentRefDTO(concurrent.getId(), "100", ContentType.MOVIE,
+                null, null, null, null, null, null, null);
+        when(contentRepository.findByTmdbIdAndType("100", ContentType.MOVIE))
+                .thenReturn(Optional.empty(), Optional.of(concurrent));
+        when(contentMapper.contentToContentRefDto(concurrent)).thenReturn(response);
+
+        ContentRefDTO result = contentService.getOrCreateReferenceFromVerifiedImport(input);
+
+        assertThat(result).isEqualTo(response);
+        verify(contentRepository).insertReferenceIfAbsent("MOVIE", "100", null, null, null, null, null);
+        verify(newTransactionExecutor, never()).runInNewTransaction(any());
+        verify(contentRepository, never()).saveAndFlush(any(Content.class));
+    }
+
+    @Test
     @DisplayName("[getOrCreateReference] Should Throw BadRequestException - When Type Is Null")
     void shouldThrowBadRequestExceptionWhenTypeIsNull() {
         ContentRefCreationDTO dto = new ContentRefCreationDTO(null, null, null, null, null, null, null);

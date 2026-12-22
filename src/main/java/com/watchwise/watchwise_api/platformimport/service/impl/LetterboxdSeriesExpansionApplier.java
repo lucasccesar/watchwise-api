@@ -14,10 +14,12 @@ import com.watchwise.watchwise_api.diaryentry.repository.DiaryEntryRepository;
 import com.watchwise.watchwise_api.platformimport.entity.ImportItem;
 import com.watchwise.watchwise_api.platformimport.entity.ImportJob;
 import com.watchwise.watchwise_api.platformimport.model.ImportDecision;
+import com.watchwise.watchwise_api.platformimport.model.ImportJobState;
 import com.watchwise.watchwise_api.platformimport.model.ImportRecordKind;
 import com.watchwise.watchwise_api.platformimport.model.ResolutionProgressPhase;
 import com.watchwise.watchwise_api.platformimport.model.ImportTarget;
 import com.watchwise.watchwise_api.platformimport.model.SeriesExpansionPlan;
+import com.watchwise.watchwise_api.platformimport.model.ConfirmedWatchScopeSnapshot;
 import com.watchwise.watchwise_api.platformimport.repository.ExternalImportLinkRepository;
 import com.watchwise.watchwise_api.platformimport.repository.ImportItemRepository;
 import com.watchwise.watchwise_api.platformimport.repository.ImportJobRepository;
@@ -105,35 +107,15 @@ public class LetterboxdSeriesExpansionApplier implements ImportUnitApplier, Impo
         ObjectNode payload = parsePayload(parent.getPayloadJson());
         JsonNode stored = expansionMetadata(payload);
         if (stored != null) {
+            if (parent.getIssue() != null && !parent.getIssue().isBlank()) {
+                throw new LetterboxdSeriesExpansionPlanner.SeriesExpansionIssueException(parent.getIssue());
+            }
             context.transitionOutcome(parent, "EXPANDING");
             return;
         }
 
-        SeriesExpansionPlan plan = planner.plan(context.ownerId(), parent, Instant.now(clock));
-        if (plan.children().isEmpty()) {
-            throw new LetterboxdSeriesExpansionPlanner.SeriesExpansionIssueException(
-                    "SERIES_EXPANSION_EMPTY: No child events were selected from the saved calendar.");
-        }
-        long nextOrdinal = itemRepository.findMaxOrdinal(parent.getJobId(), parent.getPlanGeneration());
-        if (nextOrdinal > Long.MAX_VALUE - plan.children().size()) {
-            throw new LetterboxdSeriesExpansionPlanner.SeriesExpansionIssueException(
-                    "SERIES_EXPANSION_VOLUME: Child event ordinals exceed the supported record range.");
-        }
-
-        List<ImportItem> batch = new ArrayList<>(STAGING_BATCH_SIZE);
-        for (int index = 0; index < plan.children().size(); index++) {
-            WatchEventCommand command = plan.children().get(index);
-            ImportItem child = childItem(context, parent, plan, command, nextOrdinal + index + 1,
-                    plan.childPassIssues().get(index), false);
-            context.stageApplyItem(child);
-            batch.add(child);
-            if (batch.size() == STAGING_BATCH_SIZE) persistBatch(batch);
-        }
-        if (!batch.isEmpty()) persistBatch(batch);
-
-        payload.set(EXPANSION_FIELD, expansionMetadata(plan, nextOrdinal));
-        parent.setPayloadJson(writeJson(payload));
-        context.transitionOutcome(parent, "EXPANDING");
+        throw new LetterboxdSeriesExpansionPlanner.SeriesExpansionIssueException(
+                "SERIES_EXPANSION_PREPARATION_MISSING: Refresh the import preview before publication.");
     }
 
     @Override
@@ -146,6 +128,64 @@ public class LetterboxdSeriesExpansionApplier implements ImportUnitApplier, Impo
 
     public boolean hasPreparedPlan(ImportItem parent) {
         return expansionMetadata(parsePayload(parent.getPayloadJson())) != null;
+    }
+
+    public boolean alreadyConsumed(ImportExecutionContext context, ImportItem parent) {
+        return ledger.isConsumed(context.ownerId(), parentKey(parent));
+    }
+
+    public boolean hasFreshPreparedScope(ImportItem parent, Instant now) {
+        JsonNode metadata = expansionMetadata(parsePayload(parent.getPayloadJson()));
+        if (metadata == null || !metadata.isObject()) return false;
+        ConfirmedWatchScopeSnapshot preparedScope = preparedScope(metadata);
+        if (preparedScope == null || !preparedScope.validUntil().isAfter(now)
+                || !parentContent(parent).equals(preparedScope.target())
+                || !preparedScope.scheduleVersion().equals(metadata.path("scopeHash").asString(null))) {
+            return false;
+        }
+        int expectedChildren = metadata.path("childCount").asInt(-1);
+        return expectedChildren > 0 && itemRepository.countByJobIdAndPlanGenerationAndParentSourceIdAndNormalizedKind(
+                parent.getJobId(), parent.getPlanGeneration(), parent.getSourceId(), ImportRecordKind.DIARY_EVENT)
+                == expectedChildren;
+    }
+
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
+    public boolean refreshPreparedScope(ImportExecutionContext context, UUID parentId,
+                                        ConfirmedWatchScopeSnapshot preparedScope) {
+        lockJobForReview(context);
+        ImportItem parent = itemRepository.findById(parentId)
+                .orElseThrow(() -> new IllegalStateException("Staged series expansion was not found"));
+        validateContext(context, parent);
+        ObjectNode payload = parsePayload(parent.getPayloadJson());
+        JsonNode metadata = expansionMetadata(payload);
+        if (metadata == null || !metadata.isObject()) return false;
+        int expectedChildren = metadata.path("childCount").asInt(-1);
+        long persistedChildren = itemRepository.countByJobIdAndPlanGenerationAndParentSourceIdAndNormalizedKind(
+                context.jobId(), context.planGeneration(), parent.getSourceId(), ImportRecordKind.DIARY_EVENT);
+        MediaReference target = parentContent(parent);
+        if (preparedScope == null || !target.equals(preparedScope.target())
+                || !preparedScope.validUntil().isAfter(Instant.now(clock))
+                || !preparedScope.scheduleVersion().equals(metadata.path("scopeHash").asString(null))
+                || persistedChildren != expectedChildren) {
+            return false;
+        }
+        ObjectNode updatedMetadata = ((ObjectNode) metadata).deepCopy();
+        updatedMetadata.set("preparedScope", objectMapper.valueToTree(preparedScope));
+        payload.set(EXPANSION_FIELD, updatedMetadata);
+        parent.setPayloadJson(writeJson(payload));
+        itemRepository.saveAndFlush(parent);
+        return true;
+    }
+
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
+    public void markPreparedScopeReviewIssue(ImportExecutionContext context, UUID parentId, String issue) {
+        ImportJob job = lockJobForReview(context);
+        ImportItem parent = itemRepository.findById(parentId)
+                .orElseThrow(() -> new IllegalStateException("Staged series expansion was not found"));
+        validateContext(context, parent);
+        parent.setIssue(issue);
+        reviewQueue.synchronize(job, List.of(parent), true);
+        itemRepository.saveAndFlush(parent);
     }
 
     @Transactional(propagation = Propagation.REQUIRES_NEW)
@@ -175,7 +215,7 @@ public class LetterboxdSeriesExpansionApplier implements ImportUnitApplier, Impo
             String childIssue = plan.childPassIssues().get(index);
             if (childIssue != null) issueCount++;
             batch.add(childItem(context, parent, plan, plan.children().get(index), nextOrdinal + index + 1,
-                    childIssue, true));
+                    childIssue, job.getState() != ImportJobState.IMPORTING));
             if (batch.size() == STAGING_BATCH_SIZE) {
                 reviewQueue.synchronize(job, batch, true);
                 persistBatch(batch);
@@ -257,7 +297,7 @@ public class LetterboxdSeriesExpansionApplier implements ImportUnitApplier, Impo
             throw new IllegalStateException("Final series child reached before every staged child was terminal");
         }
         if (skippedChildren > 0) {
-            pauseParentForIssue(context, parent,
+            pauseParentForTerminalIssue(context, parent,
                     "SERIES_CHILD_SKIPPED: A child episode was skipped or already consumed; explicitly skip the parent to leave its opinion unrestored.");
             return;
         }
@@ -265,8 +305,14 @@ public class LetterboxdSeriesExpansionApplier implements ImportUnitApplier, Impo
         List<UUID> eventIds = linkRepository.findAppliedSeriesChildDiaryIds(context.ownerId(),
                 parent.getSourceNamespace(), parent.getSourceId() + ":");
         if (eventIds.size() != appliedChildren) {
-            pauseParentForIssue(context, parent,
+            pauseParentForTerminalIssue(context, parent,
                     "SERIES_CHILD_EVIDENCE_MISSING: Applied episode links do not match the frozen child set; explicitly skip the parent to leave its opinion unrestored.");
+            return;
+        }
+        ConfirmedWatchScopeSnapshot preparedScope = preparedScope(metadata);
+        if (preparedScope == null && hasParentOpinion(opinionPayload)) {
+            pauseParentForTerminalIssue(context, parent,
+                    "SERIES_EXPANSION_SCOPE_MISSING: The prepared completion scope is missing; refresh the import preview before restoring the parent opinion.");
             return;
         }
         Set<Integer> selectedPasses = diaryEntryRepository.findAllById(eventIds).stream()
@@ -274,7 +320,7 @@ public class LetterboxdSeriesExpansionApplier implements ImportUnitApplier, Impo
                 .collect(java.util.stream.Collectors.toSet());
         if (selectedPasses.size() > 1) {
             if (hasParentOpinion(opinionPayload)) {
-                pauseParentForIssue(context, parent,
+                pauseParentForTerminalIssue(context, parent,
                         "SERIES_PASS_CONFLICT: Episode diary entries were retained on different passes. "
                                 + "The parent review and rating were not restored; explicitly skip the parent item to acknowledge this.");
                 return;
@@ -293,7 +339,7 @@ public class LetterboxdSeriesExpansionApplier implements ImportUnitApplier, Impo
             String parentReview = text(opinionPayload, "review");
             if (parentReview != null
                     && parentReview.length() > ImportedReviewTextNormalizer.MAX_REVIEW_LENGTH) {
-                pauseParentForIssue(context, parent,
+                pauseParentForTerminalIssue(context, parent,
                         ImportedReviewTextNormalizer.REVIEW_TOO_LONG_ISSUE
                                 + ": Edit the review to 20,000 characters or fewer; the original text is preserved.");
                 return;
@@ -307,22 +353,22 @@ public class LetterboxdSeriesExpansionApplier implements ImportUnitApplier, Impo
                     && currentRating != null && currentRating.equals(reviewScore);
             if (currentRating != null && !reviewProvidesCurrentScore) {
                 if (eventIds.size() != expectedChildren) {
-                    pauseParentForIssue(context, parent,
+                    pauseParentForTerminalIssue(context, parent,
                             "SERIES_RATING_EVIDENCE_INCOMPLETE: The frozen child set does not prove a complete current series pass; explicitly skip the parent to leave its rating unrestored.");
                     return;
                 }
                 Content seriesEntity = contentRepository.findByTmdbIdAndType(series.tmdbId(), ContentType.SERIES)
                         .orElseThrow(() -> new IllegalStateException("Resolved series content is missing"));
-                HistoricalViewingEvidenceVerifier.Verification verification = evidenceVerifier.verify(
-                        context.ownerId(), seriesEntity, evidence, false, Instant.now(clock));
+                HistoricalViewingEvidenceVerifier.Verification verification = evidenceVerifier.verifyPreparedScope(
+                        context.ownerId(), seriesEntity, evidence, preparedScope, false, Instant.now(clock));
                 if (!verification.completionScopeProven()) {
-                    pauseParentForIssue(context, parent,
+                    pauseParentForTerminalIssue(context, parent,
                             "SERIES_RATING_EVIDENCE_INCOMPLETE: The current calendar no longer proves the frozen series pass; explicitly skip the parent to leave its rating unrestored.");
                     return;
                 }
-                contentRatingService.restoreInitial(context.ownerId(), series, currentRating, evidence);
+                contentRatingService.restoreInitial(context.ownerId(), series, currentRating, evidence, preparedScope);
             }
-            restoreParentOpinion(context.ownerId(), series, targetPass, opinionPayload, evidence);
+            restoreParentOpinion(context.ownerId(), series, targetPass, opinionPayload, evidence, preparedScope);
         }
 
         markParentApplied(context, parent, series);
@@ -338,7 +384,20 @@ public class LetterboxdSeriesExpansionApplier implements ImportUnitApplier, Impo
     }
 
     private void pauseParentForIssue(ImportExecutionContext context, ImportItem parent, String issue) {
-        var job = lockJobForReview(context);
+        pauseParentForIssue(context, parent, issue, lockJobForReview(context));
+    }
+
+    private void pauseParentForTerminalIssue(ImportExecutionContext context, ImportItem parent, String issue) {
+        ImportJob job = jobRepository.findById(context.jobId())
+                .orElseThrow(() -> new IllegalStateException("Series expansion job was not found"));
+        if (!job.getUserId().equals(context.ownerId()) || !context.leaseToken().equals(job.getLeaseToken())
+                || job.getPreviewVersion() != context.previewVersion()) {
+            throw new IllegalStateException("Series expansion belongs to a stale import execution");
+        }
+        pauseParentForIssue(context, parent, issue, job);
+    }
+
+    private void pauseParentForIssue(ImportExecutionContext context, ImportItem parent, String issue, ImportJob job) {
         context.transitionOutcome(parent, "NORMALIZATION_ISSUE");
         parent.setIssue(issue);
         reviewQueue.synchronize(job, List.of(parent), true);
@@ -425,6 +484,9 @@ public class LetterboxdSeriesExpansionApplier implements ImportUnitApplier, Impo
         metadata.put("childCount", plan.children().size());
         metadata.put("firstChildOrdinal", previousMaxOrdinal + 1);
         metadata.put("lastChildOrdinal", previousMaxOrdinal + plan.children().size());
+        if (plan.preparedScope() != null) {
+            metadata.set("preparedScope", objectMapper.valueToTree(plan.preparedScope()));
+        }
         return metadata;
     }
 
@@ -451,8 +513,19 @@ public class LetterboxdSeriesExpansionApplier implements ImportUnitApplier, Impo
         batch.clear();
     }
 
+    private ConfirmedWatchScopeSnapshot preparedScope(JsonNode metadata) {
+        JsonNode value = metadata.path("preparedScope");
+        if (!value.isObject()) return null;
+        try {
+            return objectMapper.treeToValue(value, ConfirmedWatchScopeSnapshot.class);
+        } catch (JacksonException | IllegalArgumentException exception) {
+            throw new IllegalStateException("Stored prepared series completion scope is invalid", exception);
+        }
+    }
+
     private void restoreParentOpinion(UUID ownerId, MediaReference series, int watchNumber,
-                                      JsonNode payload, HistoricalViewingEvidence evidence) {
+                                      JsonNode payload, HistoricalViewingEvidence evidence,
+                                      ConfirmedWatchScopeSnapshot preparedScope) {
         String comment = text(payload, "review");
         if (comment == null || comment.isBlank()) return;
         Integer score = integer(payload, "reviewScoreAtPublication");
@@ -460,7 +533,7 @@ public class LetterboxdSeriesExpansionApplier implements ImportUnitApplier, Impo
         Instant publishedAt = instant(payload, "reviewSourcePublishedAt", "sourcePublishedAt");
         opinionRestoreService.restore(ownerId,
                 new HistoricalOpinion(series, watchNumber, comment, score, publishedAt, publishedOn,
-                        text(payload, "reviewContextJson")), evidence);
+                        text(payload, "reviewContextJson")), evidence, preparedScope);
     }
 
     private boolean hasParentOpinion(JsonNode payload) {

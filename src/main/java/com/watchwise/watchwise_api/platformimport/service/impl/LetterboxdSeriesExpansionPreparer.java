@@ -16,7 +16,8 @@ import java.util.UUID;
 @Component
 public class LetterboxdSeriesExpansionPreparer {
     private static final int BATCH_SIZE = 200;
-    private static final List<String> PREVIEWABLE_OUTCOMES = List.of("MATCHED", "RESOLVED");
+    private static final List<String> PREVIEWABLE_OUTCOMES = List.of(
+            "MATCHED", "RESOLVED", "EXPANSION_PREPARED", "EXPANDING");
 
     private final ImportItemRepository itemRepository;
     private final LetterboxdSeriesExpansionPlanner planner;
@@ -45,7 +46,21 @@ public class LetterboxdSeriesExpansionPreparer {
             for (ImportItem parent : parents) {
                 afterOrdinal = parent.getOrdinal();
                 afterId = parent.getId();
-                if (parent.getDecision() == ImportDecision.SKIP_ITEM || applier.hasPreparedPlan(parent)) continue;
+                if (parent.getDecision() == ImportDecision.SKIP_ITEM || applier.alreadyConsumed(context, parent)) continue;
+                if (applier.hasPreparedPlan(parent)) {
+                    if (!planner.hasSeriesTarget(parent) || applier.hasFreshPreparedScope(parent, Instant.now(clock))) continue;
+                    try {
+                        var scope = planner.prepareFrozenScope(context.ownerId(), parent, Instant.now(clock));
+                        if (applier.refreshPreparedScope(context, parent.getId(), scope)) continue;
+                        applier.markPreparedScopeReviewIssue(context, parent.getId(),
+                                "SERIES_EXPANSION_SCOPE_CHANGED: The calendar changed after this episode set was frozen; explicitly skip the parent to keep its episode events and leave its opinion unrestored.");
+                    } catch (LetterboxdSeriesExpansionPlanner.SeriesExpansionIssueException unavailable) {
+                        applier.markPreparedScopeReviewIssue(context, parent.getId(),
+                                unavailable.getMessage() + " Explicitly skip the parent to keep its episode events and leave its opinion unrestored.");
+                    }
+                    issueCount++;
+                    continue;
+                }
                 try {
                     var plan = planner.plan(context.ownerId(), parent, Instant.now(clock));
                     issueCount += applier.stageForPreview(context, parent.getId(), plan);

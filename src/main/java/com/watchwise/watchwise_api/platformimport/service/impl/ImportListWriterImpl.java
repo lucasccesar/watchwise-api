@@ -351,7 +351,7 @@ public class ImportListWriterImpl implements ImportListWriter {
                 if (!(target instanceof ImportTarget.ContentTarget contentTarget)) {
                     throw new IllegalStateException("List item must resolve to a content target");
                 }
-                contentService.getOrCreateReference(toCreation(contentTarget.content()));
+                contentService.getOrCreateReferenceFromVerifiedImport(toCreation(contentTarget.content()));
             }
         }
     }

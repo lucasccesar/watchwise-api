@@ -868,7 +868,7 @@ public class DiaryCompletionServiceImpl implements DiaryCompletionService {
         if (content == null) {
             MediaReference reference = scope.scope().reference();
             contentRepository.insertReferenceIfAbsent(reference.type().name(), reference.tmdbId(),
-                    reference.seriesTmdbId(), reference.seasonNumber());
+                    reference.seriesTmdbId(), reference.seasonNumber(), reference.episodeNumber(), null, null);
             content = contentFor(reference).orElseThrow();
         }
         for (CompletedPass pass : passes) {

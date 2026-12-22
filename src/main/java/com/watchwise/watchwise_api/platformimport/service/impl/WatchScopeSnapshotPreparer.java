@@ -4,6 +4,7 @@ import com.watchwise.watchwise_api.calendar.entity.CalendarScheduleCompleteness;
 import com.watchwise.watchwise_api.calendar.repository.CalendarScheduleCompletenessRepository;
 import com.watchwise.watchwise_api.calendar.service.CalendarScheduleLookup;
 import com.watchwise.watchwise_api.calendar.service.CalendarScheduleProvider;
+import com.watchwise.watchwise_api.calendar.service.CalendarSeriesSchedule;
 import com.watchwise.watchwise_api.common.exception.NotFoundException;
 import com.watchwise.watchwise_api.common.exception.TmdbUnavailableException;
 import com.watchwise.watchwise_api.content.dto.MediaReference;
@@ -110,6 +111,22 @@ public class WatchScopeSnapshotPreparer {
         }
         return new Prepared(item.getId(), write(envelope), outcome,
                 waiting ? issue : null, waiting);
+    }
+
+    public ConfirmedWatchScopeSnapshot prepareSeriesSnapshot(
+            MediaReference target, String region, String language, Instant now, CalendarSeriesSchedule schedule) {
+        VersionedCompletionScope loaded = completionScopeLoader.loadPreparedSeries(
+                target, region, language, now, schedule);
+        if (!target.equals(loaded.scope().reference()) || !loaded.validUntil().isAfter(now)) {
+            throw new IllegalStateException("Prepared series completion scope is stale or mismatched");
+        }
+        Optional<CalendarScheduleCompleteness> marker = localMarker(target, region, language);
+        List<EpisodeCoordinate> episodes = loaded.scope().episodes().stream()
+                .sorted(Comparator.comparingInt(EpisodeCoordinate::seasonNumber)
+                        .thenComparingInt(EpisodeCoordinate::episodeNumber)).toList();
+        return new ConfirmedWatchScopeSnapshot(target, loaded.scheduleVersion(), loaded.validUntil(),
+                loaded.scope().releaseComplete(), episodes, marker.isPresent(),
+                marker.map(CalendarScheduleCompleteness::getScopeVersion).orElse(0L));
     }
 
     private LoadedScope load(MediaReference target, User owner) {

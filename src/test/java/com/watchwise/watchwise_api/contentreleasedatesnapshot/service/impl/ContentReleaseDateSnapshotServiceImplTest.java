@@ -28,6 +28,7 @@ import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.AbstractExecutorService;
+import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.CyclicBarrier;
@@ -289,6 +290,11 @@ class ContentReleaseDateSnapshotServiceImplTest {
 
         @Override
         public void execute(Runnable command) {
+            delegate.execute(command);
+        }
+
+        @Override
+        public <T> Future<T> submit(Callable<T> task) {
             int current = outstanding.incrementAndGet();
             peakOutstanding.updateAndGet(previous -> Math.max(previous, current));
             if (current > maximumOutstanding) {
@@ -296,9 +302,9 @@ class ContentReleaseDateSnapshotServiceImplTest {
                 throw new RejectedExecutionException("Too many outstanding tasks");
             }
             try {
-                delegate.execute(() -> {
+                return delegate.submit(() -> {
                     try {
-                        command.run();
+                        return task.call();
                     } finally {
                         outstanding.decrementAndGet();
                     }

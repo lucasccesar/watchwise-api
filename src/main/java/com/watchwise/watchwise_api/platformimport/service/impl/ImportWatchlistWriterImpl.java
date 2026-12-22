@@ -106,7 +106,7 @@ public class ImportWatchlistWriterImpl implements ImportWatchlistWriter {
 
             UUID contentId = contentIdByKey.get(item.getResolvedContentKey());
             if (contentId == null) {
-                contentId = contentService.getOrCreateReference(toCreation(reference)).id();
+                contentId = contentService.getOrCreateReferenceFromVerifiedImport(toCreation(reference)).id();
                 contentIdByKey.put(item.getResolvedContentKey(), contentId);
             }
             candidates.add(record);

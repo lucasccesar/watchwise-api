@@ -11,6 +11,7 @@ import com.watchwise.watchwise_api.platformimport.parser.LetterboxdItemCsvParser
 import com.watchwise.watchwise_api.platformimport.parser.SafeImportReader;
 import com.watchwise.watchwise_api.platformimport.parser.impl.LetterboxdArchiveInspector;
 import com.watchwise.watchwise_api.platformimport.service.ImportModeHandler;
+import com.watchwise.watchwise_api.platformimport.service.ImportExecutionContext;
 import com.watchwise.watchwise_api.platformimport.storage.ImportArtifactReader;
 import com.watchwise.watchwise_api.platformimport.storage.ReadableImportArtifact;
 import tools.jackson.databind.JsonNode;
@@ -29,20 +30,28 @@ public class LetterboxdArchiveImportHandler implements ImportModeHandler {
     private final LetterboxdItemCsvParser parser;
     private final ObjectMapper objectMapper;
     private final ImportArtifactReader artifacts;
+    private final LetterboxdSeriesExpansionPreparer expansionPreparer;
 
     public LetterboxdArchiveImportHandler(LetterboxdArchiveInspector inspector, SafeImportReader reader,
                                           LetterboxdItemCsvParser parser, ObjectMapper objectMapper,
-                                          ImportArtifactReader artifacts) {
+                                          ImportArtifactReader artifacts,
+                                          LetterboxdSeriesExpansionPreparer expansionPreparer) {
         this.inspector = inspector;
         this.reader = reader;
         this.parser = parser;
         this.objectMapper = objectMapper;
         this.artifacts = artifacts;
+        this.expansionPreparer = expansionPreparer;
     }
 
     @Override
     public ImportModeKey mode() {
         return new ImportModeKey(ImportInputKind.PLATFORM_ARCHIVE, ImportSourceFormat.LETTERBOXD_ZIP);
+    }
+
+    @Override
+    public void prepareForApply(ImportExecutionContext context) {
+        expansionPreparer.prepare(context);
     }
 
     @Override

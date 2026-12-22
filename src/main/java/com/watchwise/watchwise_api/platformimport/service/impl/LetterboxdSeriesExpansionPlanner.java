@@ -47,12 +47,14 @@ public class LetterboxdSeriesExpansionPlanner {
     private final TheaterTagMatcher theaterTagMatcher;
     private final ImportItemRepository importItemRepository;
     private final ImportLimits importLimits;
+    private final WatchScopeSnapshotPreparer watchScopeSnapshotPreparer;
 
     public LetterboxdSeriesExpansionPlanner(CalendarScheduleProvider calendarScheduleProvider,
                                             UserRepository userRepository, ContentService contentService,
                                             ImportPassPlanner passPlanner, ObjectMapper objectMapper,
                                             TheaterTagMatcher theaterTagMatcher,
-                                            ImportItemRepository importItemRepository, ImportLimits importLimits) {
+                                            ImportItemRepository importItemRepository, ImportLimits importLimits,
+                                            WatchScopeSnapshotPreparer watchScopeSnapshotPreparer) {
         this.calendarScheduleProvider = calendarScheduleProvider;
         this.userRepository = userRepository;
         this.contentService = contentService;
@@ -61,6 +63,7 @@ public class LetterboxdSeriesExpansionPlanner {
         this.theaterTagMatcher = theaterTagMatcher;
         this.importItemRepository = importItemRepository;
         this.importLimits = importLimits;
+        this.watchScopeSnapshotPreparer = watchScopeSnapshotPreparer;
     }
 
     public SeriesExpansionPlan plan(UUID owner, ImportItem sourceRecord, Instant now) {
@@ -80,10 +83,12 @@ public class LetterboxdSeriesExpansionPlanner {
             LocalDate sourceDate = editedDate == null ? date(source, "watchedOn", "watchedDate") : editedDate;
             List<Child> children;
             String scopeHash;
+            com.watchwise.watchwise_api.platformimport.model.ConfirmedWatchScopeSnapshot preparedScope = null;
             if (media.type() == ContentType.SERIES) {
                 SeriesSelection selection = seriesChildren(owner, media.tmdbId(), sourceDate, now);
                 children = selection.children();
-                scopeHash = selection.scopeHash();
+                scopeHash = selection.preparedScope().scheduleVersion();
+                preparedScope = selection.preparedScope();
             } else if (media.type() == ContentType.EPISODE || media.type() == ContentType.MOVIE) {
                 children = List.of(new Child(media, sourceDate,
                         media.type() == ContentType.MOVIE && theaterTagMatcher.matches(tags(source)) ? Boolean.TRUE : null,
@@ -101,9 +106,45 @@ public class LetterboxdSeriesExpansionPlanner {
                 throw issue("IMPORT_VOLUME_LIMIT", "Expansion predicts " + predictedRecordCount
                         + " total records, exceeding the import limit of " + importLimits.maxRecords() + ".");
             }
-            return assignPasses(owner, sourceRecord, children, scopeHash, now);
+            return assignPasses(owner, sourceRecord, children, scopeHash, now, preparedScope);
         } catch (JacksonException exception) {
             throw new IllegalArgumentException("Series expansion source record is invalid", exception);
+        }
+    }
+
+    public com.watchwise.watchwise_api.platformimport.model.ConfirmedWatchScopeSnapshot prepareFrozenScope(
+            UUID owner, ImportItem sourceRecord, Instant now) {
+        if (owner == null || sourceRecord == null || now == null) {
+            throw new IllegalArgumentException("Frozen series scope inputs are required");
+        }
+        try {
+            ImportTarget target = objectMapper.readValue(sourceRecord.getResolvedTargetJson(), ImportTarget.class);
+            if (!(target instanceof ImportTarget.ContentTarget contentTarget)
+                    || contentTarget.content().type() != ContentType.SERIES) {
+                throw issue("SERIES_EXPANSION_TARGET_INVALID", "Only a series can use a frozen completion scope.");
+            }
+            User user = userRepository.findById(owner)
+                    .orElseThrow(() -> issue("SERIES_EXPANSION_OWNER_MISSING", "Import owner could not be loaded."));
+            CalendarScheduleLookup lookup = calendarScheduleProvider.loadSeries(contentTarget.content().tmdbId(),
+                    user.getPreferredRegion(), user.getPreferredLanguage());
+            if (!(lookup instanceof CalendarScheduleLookup.FoundSeries found) || !found.schedule().completeSchedule()) {
+                throw issue("SERIES_CALENDAR_UNAVAILABLE", "The saved series calendar is unavailable or incomplete.");
+            }
+            return watchScopeSnapshotPreparer.prepareSeriesSnapshot(contentTarget.content(), user.getPreferredRegion(),
+                    user.getPreferredLanguage(), now, found.schedule());
+        } catch (JacksonException exception) {
+            throw new IllegalStateException("Series expansion target is invalid", exception);
+        }
+    }
+
+    public boolean hasSeriesTarget(ImportItem sourceRecord) {
+        if (sourceRecord == null || sourceRecord.getResolvedTargetJson() == null) return false;
+        try {
+            ImportTarget target = objectMapper.readValue(sourceRecord.getResolvedTargetJson(), ImportTarget.class);
+            return target instanceof ImportTarget.ContentTarget contentTarget
+                    && contentTarget.content().type() == ContentType.SERIES;
+        } catch (JacksonException | IllegalArgumentException exception) {
+            return false;
         }
     }
 
@@ -135,11 +176,14 @@ public class LetterboxdSeriesExpansionPlanner {
         if (children.isEmpty()) {
             throw issue("SERIES_EXPANSION_EMPTY", "The saved calendar has no released regular episodes to import.");
         }
-        return new SeriesSelection(List.copyOf(children), scheduleVersion(found.schedule(), user));
+        var snapshot = watchScopeSnapshotPreparer.prepareSeriesSnapshot(MediaReference.series(seriesId),
+                user.getPreferredRegion(), user.getPreferredLanguage(), now, found.schedule());
+        return new SeriesSelection(List.copyOf(children), snapshot);
     }
 
     private SeriesExpansionPlan assignPasses(UUID owner, ImportItem sourceRecord, List<Child> children,
-                                             String scopeHash, Instant now) {
+                                             String scopeHash, Instant now,
+                                             com.watchwise.watchwise_api.platformimport.model.ConfirmedWatchScopeSnapshot preparedScope) {
         List<PreparedChild> prepared = children.stream().map(child -> {
             ContentRefDTO content = contentService.getOrCreateReference(toCreation(child.content()));
             UUID childId = UUID.nameUUIDFromBytes((sourceRecord.getSourceId() + ":" + key(child.content()))
@@ -184,7 +228,7 @@ public class LetterboxdSeriesExpansionPlanner {
                     null, null, child.child().watchedInTheater(), List.of(), null));
         }
         return new SeriesExpansionPlan(sourceRecord.getSourceId(), targetPass, commands, scopeHash, now,
-                childPassIssues);
+                childPassIssues, preparedScope);
     }
 
     private String scheduleVersion(CalendarSeriesSchedule schedule, User user) {
@@ -250,7 +294,8 @@ public class LetterboxdSeriesExpansionPlanner {
     private record Child(MediaReference content, LocalDate watchedDate, Boolean watchedInTheater,
                          LocalDate releaseDate) { }
     private record PreparedChild(Child child, UUID contentId, UUID childId) { }
-    private record SeriesSelection(List<Child> children, String scopeHash) { }
+    private record SeriesSelection(List<Child> children,
+                                   com.watchwise.watchwise_api.platformimport.model.ConfirmedWatchScopeSnapshot preparedScope) { }
 
     public static final class SeriesExpansionIssueException extends IllegalArgumentException {
         public SeriesExpansionIssueException(String message) {

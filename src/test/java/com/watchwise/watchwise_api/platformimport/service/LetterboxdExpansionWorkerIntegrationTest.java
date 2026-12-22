@@ -29,6 +29,7 @@ import com.watchwise.watchwise_api.platformimport.model.ImportRecordKind;
 import com.watchwise.watchwise_api.platformimport.model.ImportResolutionOperation;
 import com.watchwise.watchwise_api.platformimport.model.ImportSourceFormat;
 import com.watchwise.watchwise_api.platformimport.model.ImportTarget;
+import com.watchwise.watchwise_api.platformimport.model.ConfirmedWatchScopeSnapshot;
 import com.watchwise.watchwise_api.platformimport.model.SeriesExpansionPlan;
 import com.watchwise.watchwise_api.platformimport.repository.ImportItemRepository;
 import com.watchwise.watchwise_api.platformimport.repository.ImportJobRepository;
@@ -107,6 +108,12 @@ class LetterboxdExpansionWorkerIntegrationTest {
             return new HistoricalViewingEvidenceVerifier.Verification(1, 1,
                     Instant.now().plusSeconds(3600), true, evidence.eventIds());
         }).when(evidenceVerifier).verify(any(), any(), any(), eq(false), any());
+        org.mockito.Mockito.lenient().doAnswer(invocation -> {
+            HistoricalViewingEvidence evidence = invocation.getArgument(2);
+            ConfirmedWatchScopeSnapshot snapshot = invocation.getArgument(3);
+            return new HistoricalViewingEvidenceVerifier.Verification(1, 1,
+                    snapshot.validUntil(), true, evidence.eventIds());
+        }).when(evidenceVerifier).verifyPreparedScope(any(), any(), any(), any(), eq(false), any());
     }
 
     @Test
@@ -138,16 +145,16 @@ class LetterboxdExpansionWorkerIntegrationTest {
         worker.runAvailable(1);
 
         ImportItem stagedParent = items.findById(parent.getId()).orElseThrow();
-        assertThat(stagedParent.getOutcome()).isEqualTo("EXPANDING");
-        ImportJob expanding = jobs.findById(firstJob.getId()).orElseThrow();
-        assertThat(expanding.getState()).isEqualTo(ImportJobState.IMPORTING);
-        assertThat(expanding.getProgressTotalItems()).isEqualTo(3);
-        assertThat(expanding.getProgressAppliedItems()).isZero();
-        assertThat(expanding.getProgressSkippedItems()).isZero();
+        assertThat(stagedParent.getOutcome()).isEqualTo("APPLIED");
+        ImportJob completed = jobs.findById(firstJob.getId()).orElseThrow();
+        assertThat(completed.getState()).isEqualTo(ImportJobState.COMPLETED);
+        assertThat(completed.getProgressTotalItems()).isEqualTo(3);
+        assertThat(completed.getProgressAppliedItems()).isEqualTo(3);
+        assertThat(completed.getProgressSkippedItems()).isZero();
         assertThat(jdbc.queryForObject("SELECT state FROM external_import_links WHERE user_id=? AND source_namespace=? AND source_id=?",
-                String.class, owner.getId(), firstJob.getSourceNamespace(), parentUri)).isEqualTo("IN_PROGRESS");
+                String.class, owner.getId(), firstJob.getSourceNamespace(), parentUri)).isEqualTo("APPLIED");
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM diary_entries WHERE user_id=?", Long.class,
-                owner.getId())).isZero();
+                owner.getId())).isEqualTo(2L);
         assertThat(items.findAllByJobIdAndPlanGenerationAndParentSourceIdAndNormalizedKind(
                 firstJob.getId(), 1, parentUri, ImportRecordKind.DIARY_EVENT)).hasSize(2);
 
@@ -159,7 +166,7 @@ class LetterboxdExpansionWorkerIntegrationTest {
 
         worker.runAvailable(1);
 
-        ImportJob completed = jobs.findById(firstJob.getId()).orElseThrow();
+        completed = jobs.findById(firstJob.getId()).orElseThrow();
         assertThat(completed.getState()).isEqualTo(ImportJobState.COMPLETED);
         assertThat(completed.getProgressTotalItems()).isEqualTo(3);
         assertThat(completed.getProgressAppliedItems()).isEqualTo(3);
@@ -174,7 +181,8 @@ class LetterboxdExpansionWorkerIntegrationTest {
         verify(calendar, times(1)).loadSeries("95001", "US", "en-US");
         ArgumentCaptor<HistoricalOpinion> restoredOpinion = ArgumentCaptor.forClass(HistoricalOpinion.class);
         ArgumentCaptor<HistoricalViewingEvidence> evidence = ArgumentCaptor.forClass(HistoricalViewingEvidence.class);
-        verify(opinionRestoreService, times(1)).restore(eq(owner.getId()), restoredOpinion.capture(), evidence.capture());
+        verify(opinionRestoreService, times(1)).restore(eq(owner.getId()), restoredOpinion.capture(), evidence.capture(),
+                any(ConfirmedWatchScopeSnapshot.class));
         assertThat(restoredOpinion.getValue().content()).isEqualTo(MediaReference.series("95001"));
         assertThat(restoredOpinion.getValue().comment()).isEqualTo("Parent series note");
         assertThat(restoredOpinion.getValue().scoreAtPublication()).isEqualTo(8);
@@ -183,8 +191,16 @@ class LetterboxdExpansionWorkerIntegrationTest {
                 "SELECT id FROM diary_entries WHERE user_id=?", (rs, row) -> rs.getObject("id", UUID.class),
                 owner.getId()));
         assertThat(evidence.getValue().scopeHash()).isNotBlank();
+        ArgumentCaptor<ConfirmedWatchScopeSnapshot> preparedScope = ArgumentCaptor.forClass(ConfirmedWatchScopeSnapshot.class);
+        verify(evidenceVerifier, times(1)).verifyPreparedScope(eq(owner.getId()), any(), eq(evidence.getValue()),
+                preparedScope.capture(), eq(false), any());
+        assertThat(preparedScope.getValue().target()).isEqualTo(MediaReference.series("95001"));
+        assertThat(preparedScope.getValue().scheduleVersion()).isEqualTo(evidence.getValue().scopeHash());
+        verify(evidenceVerifier, org.mockito.Mockito.never()).verify(any(), any(), any(), eq(false), any());
         verify(contentRatingService, times(1)).restoreInitial(eq(owner.getId()), eq(MediaReference.series("95001")),
-                eq(9), eq(evidence.getValue()));
+                eq(9), eq(evidence.getValue()), eq(preparedScope.getValue()));
+        verify(opinionRestoreService, times(1)).restore(eq(owner.getId()), any(HistoricalOpinion.class),
+                eq(evidence.getValue()), eq(preparedScope.getValue()));
 
         ImportJob replayJob = createJob(owner.getId());
         ImportItem replayParent = createParent(replayJob, series, parentUri, "changed parent", 10, 10);
@@ -199,7 +215,7 @@ class LetterboxdExpansionWorkerIntegrationTest {
                 .isEqualTo(2L);
         verify(calendar, times(1)).loadSeries("95001", "US", "en-US");
         verify(opinionRestoreService, times(1)).restore(eq(owner.getId()), any(HistoricalOpinion.class),
-                any(HistoricalViewingEvidence.class));
+                any(HistoricalViewingEvidence.class), any(ConfirmedWatchScopeSnapshot.class));
     }
 
     @Test
@@ -251,9 +267,9 @@ class LetterboxdExpansionWorkerIntegrationTest {
                 job.getId(), 1, parentUri, ImportRecordKind.DIARY_EVENT);
         ImportItem matchingChild = stagedChildren.stream()
                 .filter(item -> item.getResolvedContentKey().endsWith("|1|1")).findFirst().orElseThrow();
-        assertThat(matchingChild.getDecision()).isNull();
+        assertThat(matchingChild.getDecision()).isEqualTo(
+                com.watchwise.watchwise_api.platformimport.model.ImportDecision.ASSIGN_PASS);
 
-        worker.runAvailable(1);
         ImportJob waiting = jobs.findById(job.getId()).orElseThrow();
         assertThat(waiting.getState()).isEqualTo(ImportJobState.READY);
         assertThat(items.findById(matchingChild.getId()).orElseThrow().getIssue()).contains("MATCH_REQUIRED");
@@ -277,7 +293,7 @@ class LetterboxdExpansionWorkerIntegrationTest {
         assertThat(jdbc.queryForObject("SELECT state FROM external_import_links WHERE user_id=? AND source_namespace=? AND source_id=?",
                 String.class, owner.getId(), job.getSourceNamespace(), matchingChild.getSourceId())).isEqualTo("APPLIED");
         verify(opinionRestoreService, times(1)).restore(eq(owner.getId()), any(HistoricalOpinion.class),
-                any(HistoricalViewingEvidence.class));
+                any(HistoricalViewingEvidence.class), any(ConfirmedWatchScopeSnapshot.class));
     }
 
     @Test
@@ -295,16 +311,20 @@ class LetterboxdExpansionWorkerIntegrationTest {
                 ContentType.EPISODE, "95003", 1, 1, false, false, null, null));
         when(passPlanner.plan(eq(owner.getId()), any())).thenAnswer(invocation -> {
             List<ImportPassPlanner.WatchEvent> events = invocation.getArgument(1);
-            return new ImportPassPlanner.Plan(events.stream().collect(java.util.stream.Collectors.toMap(
-                    ImportPassPlanner.WatchEvent::itemId, ignored -> 1)), Map.of(), Set.of());
+            ImportPassPlanner.WatchEvent event = events.getFirst();
+            return new ImportPassPlanner.Plan(Map.of(), Map.of(event.itemId(),
+                    "MATCH_REQUIRED: PASS_ASSIGNMENT_CONFLICT"), Set.of(), Map.of(event.itemId(), List.of(1)));
         });
 
         worker.runAvailable(1);
         ImportItem child = items.findAllByJobIdAndPlanGenerationAndParentSourceIdAndNormalizedKind(
                 job.getId(), 1, parentUri, ImportRecordKind.DIARY_EVENT).getFirst();
-        child.setDecision(com.watchwise.watchwise_api.platformimport.model.ImportDecision.SKIP_ITEM);
-        items.saveAndFlush(child);
-
+        ImportJob passConflict = jobs.findById(job.getId()).orElseThrow();
+        assertThat(passConflict.getState()).isEqualTo(ImportJobState.READY);
+        previewService.resolve(owner.getId(), job.getId(),
+                List.of(new ImportResolutionOperation.SkipItem(child.getId())), passConflict.getPreviewVersion());
+        worker.runAvailable(1);
+        requeueForApply(job.getId());
         worker.runAvailable(1);
 
         ImportJob awaitingParentDecision = jobs.findById(job.getId()).orElseThrow();
@@ -318,7 +338,7 @@ class LetterboxdExpansionWorkerIntegrationTest {
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM diary_entries WHERE user_id=?", Long.class,
                 owner.getId())).isZero();
         verify(opinionRestoreService, org.mockito.Mockito.never()).restore(eq(owner.getId()),
-                any(HistoricalOpinion.class), any(HistoricalViewingEvidence.class));
+                any(HistoricalOpinion.class), any(HistoricalViewingEvidence.class), any(ConfirmedWatchScopeSnapshot.class));
 
         previewService.resolve(owner.getId(), job.getId(),
                 List.of(new ImportResolutionOperation.SkipItem(parent.getId())), awaitingParentDecision.getPreviewVersion());
@@ -424,9 +444,9 @@ class LetterboxdExpansionWorkerIntegrationTest {
         assertThat(jdbc.queryForObject("SELECT id FROM diary_entries WHERE user_id=? AND content_id=? AND watch_number=1",
                 UUID.class, owner.getId(), episodeTwo.getId())).isEqualTo(otherEpisodePass.diaryEntryId());
         verify(opinionRestoreService, org.mockito.Mockito.never()).restore(eq(owner.getId()),
-                any(HistoricalOpinion.class), any(HistoricalViewingEvidence.class));
+                any(HistoricalOpinion.class), any(HistoricalViewingEvidence.class), any(ConfirmedWatchScopeSnapshot.class));
         verify(contentRatingService, org.mockito.Mockito.never()).restoreInitial(eq(owner.getId()),
-                any(MediaReference.class), any(), any(HistoricalViewingEvidence.class));
+                any(MediaReference.class), any(), any(HistoricalViewingEvidence.class), any(ConfirmedWatchScopeSnapshot.class));
 
         previewService.resolve(owner.getId(), job.getId(),
                 List.of(new ImportResolutionOperation.SkipItem(parent.getId())), unresolved.getPreviewVersion());
@@ -519,9 +539,9 @@ class LetterboxdExpansionWorkerIntegrationTest {
         assertThat(jdbc.queryForObject("SELECT id FROM diary_entries WHERE user_id=? AND content_id=?",
                 UUID.class, owner.getId(), episodeTwo.getId())).isEqualTo(episodeTwoPass.diaryEntryId());
         verify(opinionRestoreService, org.mockito.Mockito.never()).restore(eq(owner.getId()),
-                any(HistoricalOpinion.class), any(HistoricalViewingEvidence.class));
+                any(HistoricalOpinion.class), any(HistoricalViewingEvidence.class), any(ConfirmedWatchScopeSnapshot.class));
         verify(contentRatingService, org.mockito.Mockito.never()).restoreInitial(eq(owner.getId()),
-                any(MediaReference.class), any(), any(HistoricalViewingEvidence.class));
+                any(MediaReference.class), any(), any(HistoricalViewingEvidence.class), any(ConfirmedWatchScopeSnapshot.class));
     }
 
     @Test
@@ -558,6 +578,11 @@ class LetterboxdExpansionWorkerIntegrationTest {
                         .filter(event -> event.contentId().equals(episodeOne.getId())).findFirst().orElseThrow();
                 ImportPassPlanner.WatchEvent releasedAfterWatchDate = events.stream()
                         .filter(event -> event.contentId().equals(episodeTwo.getId())).findFirst().orElseThrow();
+                if (releasedAfterWatchDate.assignedPass() != null) {
+                    return new ImportPassPlanner.Plan(Map.of(releasedBeforeWatchDate.itemId(), 1,
+                            releasedAfterWatchDate.itemId(), releasedAfterWatchDate.assignedPass()), Map.of(),
+                            Set.of(releasedAfterWatchDate.itemId()));
+                }
                 return new ImportPassPlanner.Plan(Map.of(releasedBeforeWatchDate.itemId(), 1),
                         Map.of(releasedAfterWatchDate.itemId(), "MATCH_REQUIRED: Existing watch pass 1"), Set.of(),
                         Map.of(releasedAfterWatchDate.itemId(), List.of(1)));
@@ -611,8 +636,14 @@ class LetterboxdExpansionWorkerIntegrationTest {
                         new ImportResolutionOperation.EditField(parent.getId(),
                                 ImportResolutionOperation.EditableField.REVIEW, "Review edited in preview")),
                 previewable.getPreviewVersion());
-        worker.runAvailable(1);
-        assertThat(jobs.findById(job.getId()).orElseThrow().getWorkPhase()).isEqualTo("APPLY");
+        var resolvedReview = previewService.reviewItems(owner.getId(), job.getId(), null, 100);
+        assertThat(resolvedReview.changes()).filteredOn(change -> change.type().name().equals("UPSERT"))
+                .as("pending review changes after assigning the staged episode pass").isEmpty();
+        assertThat(worker.runAvailable(1)).isEqualTo(1);
+        var afterResolution = jobs.findById(job.getId()).orElseThrow();
+        assertThat(afterResolution.getReviewRequiredCount()).isZero();
+        assertThat(afterResolution.getState()).isEqualTo(ImportJobState.READY);
+        assertThat(afterResolution.getWorkPhase()).isEqualTo("APPLY");
         requeueForApply(job.getId());
         worker.runAvailable(1);
 
@@ -625,7 +656,7 @@ class LetterboxdExpansionWorkerIntegrationTest {
         org.mockito.ArgumentCaptor<HistoricalOpinion> editedOpinion =
                 org.mockito.ArgumentCaptor.forClass(HistoricalOpinion.class);
         verify(opinionRestoreService).restore(eq(owner.getId()), editedOpinion.capture(),
-                any(HistoricalViewingEvidence.class));
+                any(HistoricalViewingEvidence.class), any(ConfirmedWatchScopeSnapshot.class));
         assertThat(editedOpinion.getValue().comment()).isEqualTo("Review edited in preview");
         verify(calendar, times(1)).loadSeries("95007", "US", "en-US");
     }
@@ -672,8 +703,13 @@ class LetterboxdExpansionWorkerIntegrationTest {
             return new HistoricalViewingEvidenceVerifier.Verification(1, 1,
                     Instant.now().plusSeconds(3600), false, evidence.eventIds());
         }).when(evidenceVerifier).verify(any(), any(), any(), eq(false), any());
+        org.mockito.Mockito.doAnswer(invocation -> {
+            HistoricalViewingEvidence evidence = invocation.getArgument(2);
+            ConfirmedWatchScopeSnapshot scope = invocation.getArgument(3);
+            return new HistoricalViewingEvidenceVerifier.Verification(1, 1, scope.validUntil(), false,
+                    evidence.eventIds());
+        }).when(evidenceVerifier).verifyPreparedScope(any(), any(), any(), any(), eq(false), any());
 
-        worker.runAvailable(1);
         worker.runAvailable(1);
 
         ImportJob awaitingConsent = jobs.findById(job.getId()).orElseThrow();
@@ -684,9 +720,9 @@ class LetterboxdExpansionWorkerIntegrationTest {
         assertThat(jdbc.queryForObject("SELECT state FROM external_import_links WHERE user_id=? AND source_namespace=? AND source_id=?",
                 String.class, owner.getId(), job.getSourceNamespace(), parentUri)).isEqualTo("IN_PROGRESS");
         verify(contentRatingService, org.mockito.Mockito.never()).restoreInitial(eq(owner.getId()),
-                any(MediaReference.class), any(), any(HistoricalViewingEvidence.class));
+                any(MediaReference.class), any(), any(HistoricalViewingEvidence.class), any(ConfirmedWatchScopeSnapshot.class));
         verify(opinionRestoreService, org.mockito.Mockito.never()).restore(eq(owner.getId()),
-                any(HistoricalOpinion.class), any(HistoricalViewingEvidence.class));
+                any(HistoricalOpinion.class), any(HistoricalViewingEvidence.class), any(ConfirmedWatchScopeSnapshot.class));
 
         previewService.resolve(owner.getId(), job.getId(),
                 List.of(new ImportResolutionOperation.SkipItem(parent.getId())), awaitingConsent.getPreviewVersion());
@@ -720,7 +756,7 @@ class LetterboxdExpansionWorkerIntegrationTest {
                 .sourceFormat(ImportSourceFormat.LETTERBOXD_ZIP).platform(ImportPlatform.LETTERBOXD)
                 .sourceAccountId("account-c5").sourceNamespace("letterboxd:account-c5")
                 .state(ImportJobState.IMPORTING).previewVersion(1)
-                .selectionJson("{\"schemaVersion\":1,\"planGeneration\":1,\"selection\":{}}")
+                .selectionJson("{\"schemaVersion\":1,\"planGeneration\":1,\"selection\":{\"history\":true,\"watchlist\":false,\"listIds\":[]}}")
                 .timezone("UTC").storageKey(UUID.randomUUID().toString()).uploadSizeBytes(1)
                 .workPhase("APPLY").workPending(true).nextRunAt(now.minusSeconds(1))
                 .createdAt(now).updatedAt(now).expiresAt(now.plusDays(1)).build());

@@ -730,7 +730,6 @@ public class WatchlistEntryServiceImpl implements WatchlistEntryService {
             }
 
             Content content = contentById.get(contentId);
-            releaseDateSnapshotService.writeThrough(owner, content);
             WatchlistEntry entry = WatchlistEntry.builder().user(owner).content(content).type(item.content().type())
                     .position(position++).createdAt(now).updatedAt(now).build();
             pending.put(contentId, entry);

@@ -112,20 +112,11 @@ public class ContentServiceImpl implements ContentService {
         Optional<Content> existing = findExisting(normalized);
         if (existing.isPresent()) return contentMapper.contentToContentRefDto(existing.get());
 
-        try {
-            Content saved = newTransactionExecutor.runInNewTransaction(() -> {
-                Optional<Content> concurrent = findExisting(normalized);
-                if (concurrent.isPresent()) return concurrent.get();
-                Content content = contentMapper.contentRefCreationDtoToContent(normalized);
-                LocalDateTime now = LocalDateTime.now();
-                content.setCreatedAt(now);
-                content.setUpdatedAt(now);
-                return contentRepository.saveAndFlush(content);
-            });
-            return contentMapper.contentToContentRefDto(saved);
-        } catch (DataIntegrityViolationException conflict) {
-            return findExisting(normalized).map(contentMapper::contentToContentRefDto).orElseThrow(() -> conflict);
-        }
+        contentRepository.insertReferenceIfAbsent(normalized.type().name(), normalized.tmdbId(),
+                normalized.seriesTmdbId(), normalized.seasonNumber(), normalized.episodeNumber(),
+                normalized.isSeasonFinale(), normalized.isSeriesFinale());
+        return findExisting(normalized).map(contentMapper::contentToContentRefDto)
+                .orElseThrow(() -> new IllegalStateException("Verified import content reference was not persisted"));
     }
 
     @Override

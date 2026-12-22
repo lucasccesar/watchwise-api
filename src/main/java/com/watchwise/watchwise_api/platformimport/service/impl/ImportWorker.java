@@ -609,8 +609,8 @@ public class ImportWorker {
     }
 
     private void apply(ClaimedJob job, ImportExecutionContext context) {
-        if (job.progressMissing() && !unitTransaction.initializeApplyProgress(context)) return;
         modeRegistry.prepareForApply(modeKey(job), context);
+        if (job.progressMissing() && !unitTransaction.initializeApplyProgress(context)) return;
         if (publicationControl.exists(job.id())) {
             try {
                 unitTransaction.publish(context);

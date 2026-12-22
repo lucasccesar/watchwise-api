@@ -24,12 +24,16 @@ public interface ContentRepository extends JpaRepository<Content, UUID>, Content
 
     @Modifying
     @Query(value = """
-            INSERT INTO contents (id, type, tmdb_id, series_tmdb_id, season_number)
-            VALUES (gen_random_uuid(), :type, :tmdbId, :seriesTmdbId, :seasonNumber)
+            INSERT INTO contents (id, type, tmdb_id, series_tmdb_id, season_number, episode_number,
+                                  is_season_finale, is_series_finale)
+            VALUES (gen_random_uuid(), :type, :tmdbId, :seriesTmdbId, :seasonNumber, :episodeNumber,
+                    :isSeasonFinale, :isSeriesFinale)
             ON CONFLICT DO NOTHING
             """, nativeQuery = true)
-    void insertReferenceIfAbsent(@Param("type") String type, @Param("tmdbId") String tmdbId,
-            @Param("seriesTmdbId") String seriesTmdbId, @Param("seasonNumber") Integer seasonNumber);
+    int insertReferenceIfAbsent(@Param("type") String type, @Param("tmdbId") String tmdbId,
+            @Param("seriesTmdbId") String seriesTmdbId, @Param("seasonNumber") Integer seasonNumber,
+            @Param("episodeNumber") Integer episodeNumber, @Param("isSeasonFinale") Boolean isSeasonFinale,
+            @Param("isSeriesFinale") Boolean isSeriesFinale);
 
     Optional<Content> findBySeriesTmdbIdAndSeasonNumberAndEpisodeNumberAndType(
             String seriesTmdbId, Integer seasonNumber, Integer episodeNumber, ContentType type);
