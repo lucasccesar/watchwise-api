@@ -1,5 +1,6 @@
 package com.watchwise.watchwise_api.seriesprogress.service;
 
+import com.watchwise.watchwise_api.common.concurrent.ShutdownAwareRunnable;
 import com.watchwise.watchwise_api.common.exception.TmdbUnavailableException;
 import com.watchwise.watchwise_api.common.tmdb.TmdbClient;
 import com.watchwise.watchwise_api.common.tmdb.TmdbEpisodeFullDetails;
@@ -11,21 +12,38 @@ import com.watchwise.watchwise_api.diaryentry.repository.WatchedEpisodeCoordinat
 import com.watchwise.watchwise_api.seriesprogress.dto.ProgressEpisodeDTO;
 import com.watchwise.watchwise_api.seriesprogress.repository.SeriesProgressReadRepository;
 import com.watchwise.watchwise_api.user.entity.User;
-import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.stereotype.Component;
 
 import java.time.LocalDate;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
+import java.util.concurrent.Executor;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Function;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
 @Component
-@RequiredArgsConstructor
 public class SeriesProgressPresentationEnricher {
+
+    private static final Enrichment UNAVAILABLE = new Enrichment(null, null, null, null, null);
 
     private final TmdbClient tmdbClient;
     private final SeriesProgressNextEpisodeResolver nextEpisodeResolver;
+    private final Executor metadataExecutor;
+
+    public SeriesProgressPresentationEnricher(
+            TmdbClient tmdbClient, SeriesProgressNextEpisodeResolver nextEpisodeResolver,
+            @Qualifier("contentCardMetadataResolutionExecutor") Executor metadataExecutor) {
+        this.tmdbClient = tmdbClient;
+        this.nextEpisodeResolver = nextEpisodeResolver;
+        this.metadataExecutor = metadataExecutor;
+    }
 
     public Map<String, Enrichment> enrich(
             User targetUser,
@@ -41,10 +59,49 @@ public class SeriesProgressPresentationEnricher {
                         WatchedEpisodeCoordinate::seriesTmdbId,
                         Collectors.toUnmodifiableSet()));
 
-        return pageRows.stream().collect(Collectors.toUnmodifiableMap(
+        var pending = pageRows.stream().collect(Collectors.toMap(
                 SeriesProgressReadRepository.SeriesProgressCandidate::getSeriesTmdbId,
-                row -> enrichOne(row, language, today, seasonProgressBySeries,
-                        coordinatesBySeries, customSeriesPosters)));
+                row -> resolveAsync(() -> enrichOne(row, language, today, seasonProgressBySeries, coordinatesBySeries))));
+        try {
+            return pending.keySet().stream().collect(Collectors.toUnmodifiableMap(
+                    Function.identity(), id -> pending.get(id).join()));
+        } catch (CompletionException failed) {
+            if (failed.getCause() instanceof Error fatal) throw fatal;
+            if (failed.getCause() instanceof RuntimeException cause) throw cause;
+            throw failed;
+        }
+    }
+
+    private CompletableFuture<Enrichment> resolveAsync(Supplier<Enrichment> lookup) {
+        var result = new CompletableFuture<Enrichment>();
+        AtomicBoolean started = new AtomicBoolean();
+        var task = new ShutdownAwareRunnable() {
+            @Override
+            public void run() {
+                started.set(true);
+                try {
+                    result.complete(lookup.get());
+                } catch (RuntimeException | Error failed) {
+                    result.completeExceptionally(failed);
+                }
+            }
+
+            @Override
+            public boolean hasStarted() {
+                return started.get();
+            }
+
+            @Override
+            public void onShutdownRejection() {
+                result.complete(UNAVAILABLE);
+            }
+        };
+        try {
+            metadataExecutor.execute(task);
+        } catch (RejectedExecutionException rejected) {
+            task.onShutdownRejection();
+        }
+        return result;
     }
 
     private Enrichment enrichOne(
@@ -52,12 +109,11 @@ public class SeriesProgressPresentationEnricher {
             String language,
             LocalDate today,
             Map<String, List<SeasonProgressDTO>> seasonProgressBySeries,
-            Map<String, Set<WatchedEpisodeCoordinate>> coordinatesBySeries,
-            Map<String, String> customSeriesPosters) {
+            Map<String, Set<WatchedEpisodeCoordinate>> coordinatesBySeries) {
         String seriesTmdbId = row.getSeriesTmdbId();
         TmdbLookupResult<TmdbTvFullDetails> seriesLookup = tmdbClient.getTvFullDetails(seriesTmdbId, language);
         if (!(seriesLookup instanceof TmdbLookupResult.Found<TmdbTvFullDetails> found)) {
-            return new Enrichment(null, null, null, null, null);
+            return UNAVAILABLE;
         }
 
         TmdbTvFullDetails series = found.value();

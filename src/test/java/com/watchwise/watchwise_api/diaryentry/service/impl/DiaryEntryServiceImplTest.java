@@ -133,6 +133,7 @@ import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.tuple;
 import static org.mockito.ArgumentMatchers.any;
@@ -1228,6 +1229,31 @@ class DiaryEntryServiceImplTest {
         verify(seriesProgressReadRepository, times(2)).findStartedCandidatesByUserId(
                 eq(lucasId), eq(SeriesProgressReadRepository.SeriesProgressSort.LAST_WATCHED),
                 eq(Sort.Direction.ASC), any(Pageable.class));
+    }
+
+    @Test
+    @DisplayName("[getHomeNextEpisodeCandidates] Should Stop Loading Metadata - When The First Batch Fills The Preview")
+    void shouldStopLoadingHomeCandidateMetadataAfterFillingThePreview() {
+        List<String> seriesIds = List.of("1001", "1002", "1003", "1004", "1005");
+        List<SeriesProgressReadRepository.SeriesProgressCandidate> candidates = seriesIds.stream()
+                .map(id -> progressCandidate(id, 1L, 60L, 1, 1, LocalDate.of(2026, 9, 21),
+                        1, 1, 2, 120, LocalDate.of(2026, 9, 22), 1L, 60L))
+                .toList();
+        when(seriesProgressReadRepository.findCandidatesByUserId(lucasId,
+                SeriesProgressReadRepository.SeriesProgressSort.LAST_WATCHED, Sort.Direction.DESC, Pageable.unpaged()))
+                .thenReturn(new PageImpl<>(candidates));
+        when(seriesProgressMetadataRefreshService.getSnapshotsForRead(any(), any())).thenReturn(Map.of());
+        when(seriesProgressPresentationEnricher.enrich(any(), any(), any(), any(), any()))
+                .thenReturn(seriesIds.stream().collect(Collectors.toMap(id -> id, id ->
+                        new SeriesProgressPresentationEnricher.Enrichment("Series " + id, null, null,
+                                new ProgressEpisodeDTO(1, 2, "Next", LocalDate.of(2026, 9, 22), 60, null, true)))));
+
+        var result = diaryEntryService.getHomeNextEpisodeCandidates(lucasId, lucasId, 4);
+
+        var firstBatch = seriesIds.subList(0, 4);
+        assertThat(result).extracting(SeriesInProgressResponseDTO::seriesTmdbId).containsExactlyElementsOf(firstBatch);
+        verify(seriesProgressMetadataRefreshService).getSnapshotsForRead(eq(firstBatch), any());
+        verifyNoMoreInteractions(seriesProgressMetadataRefreshService);
     }
 
     @Test

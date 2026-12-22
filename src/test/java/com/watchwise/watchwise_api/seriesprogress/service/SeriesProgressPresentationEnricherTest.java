@@ -1,5 +1,6 @@
 package com.watchwise.watchwise_api.seriesprogress.service;
 
+import com.watchwise.watchwise_api.common.concurrent.ShutdownAwareRunnable;
 import com.watchwise.watchwise_api.common.tmdb.TmdbClient;
 import com.watchwise.watchwise_api.common.tmdb.TmdbEpisodeFullDetails;
 import com.watchwise.watchwise_api.common.tmdb.TmdbLookupResult;
@@ -10,11 +11,15 @@ import com.watchwise.watchwise_api.seriesprogress.dto.ProgressEpisodeDTO;
 import com.watchwise.watchwise_api.seriesprogress.repository.SeriesProgressReadRepository;
 import com.watchwise.watchwise_api.user.entity.User;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.DisplayName;
 
 import java.time.LocalDate;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
@@ -25,7 +30,47 @@ class SeriesProgressPresentationEnricherTest {
     private final TmdbClient tmdbClient = mock(TmdbClient.class);
     private final SeriesProgressNextEpisodeResolver nextEpisodeResolver = mock(SeriesProgressNextEpisodeResolver.class);
     private final SeriesProgressPresentationEnricher enricher =
-            new SeriesProgressPresentationEnricher(tmdbClient, nextEpisodeResolver);
+            new SeriesProgressPresentationEnricher(tmdbClient, nextEpisodeResolver, Runnable::run);
+
+    @Test
+    @DisplayName("[enrich] Should Resolve Independent Candidates Concurrently - When Multiple Cards Are Requested")
+    void shouldResolveIndependentCandidatesConcurrently() {
+        User user = mock(User.class);
+        when(user.getPreferredLanguage()).thenReturn("en-US");
+        CountDownLatch started = new CountDownLatch(2);
+        for (String id : List.of("101", "102")) {
+            when(tmdbClient.getTvFullDetails(id, "en-US")).thenAnswer(invocation -> {
+                started.countDown();
+                assertThat(started.await(3, TimeUnit.SECONDS)).isTrue();
+                var details = mock(TmdbTvFullDetails.class);
+                when(details.name()).thenReturn(id);
+                return new TmdbLookupResult.Found<>(details);
+            });
+        }
+        try (var executor = Executors.newFixedThreadPool(2)) {
+            var concurrentEnricher = new SeriesProgressPresentationEnricher(tmdbClient, nextEpisodeResolver, executor);
+            var result = concurrentEnricher.enrich(user, List.of(row("101", null, null), row("102", null, null)),
+                    Map.of(), Set.of(), Map.of());
+            assertThat(result).containsOnlyKeys("101", "102");
+            assertThat(result.get("101").seriesTitle()).isEqualTo("101");
+            assertThat(result.get("102").seriesTitle()).isEqualTo("102");
+        }
+    }
+
+    @Test
+    @DisplayName("[enrich] Should Keep The Progress Row - When The Executor Shuts Down")
+    void shouldKeepTheProgressRowWhenTheExecutorShutsDown() {
+        User user = mock(User.class);
+        when(user.getPreferredLanguage()).thenReturn("en-US");
+        var stoppedEnricher = new SeriesProgressPresentationEnricher(tmdbClient, nextEpisodeResolver,
+                task -> ((ShutdownAwareRunnable) task).onShutdownRejection());
+
+        var result = stoppedEnricher.enrich(user, List.of(row("101", null, null)), Map.of(), Set.of(), Map.of());
+
+        assertThat(result).containsOnlyKeys("101");
+        assertThat(result.get("101").seriesTitle()).isNull();
+        assertThat(result.get("101").nextEpisode()).isNull();
+    }
 
     @Test
     void shouldResolveSeriesAndLastEpisodePresentationAndDelegateNextEpisode() {

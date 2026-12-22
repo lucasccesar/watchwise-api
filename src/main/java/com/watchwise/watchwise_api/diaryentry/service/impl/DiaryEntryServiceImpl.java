@@ -550,7 +550,6 @@ public class DiaryEntryServiceImpl implements DiaryEntryService {
                         Sort.Direction.DESC,
                         Pageable.unpaged())
                         .getContent();
-        Map<String, SeriesProgressMetadataRefreshService.Snapshot> snapshots = refreshSnapshots(allRows);
         List<SeriesInProgressResponseDTO> candidatesWithNextEpisode = new ArrayList<>(effectiveLimit);
 
         for (int start = 0;
@@ -560,7 +559,7 @@ public class DiaryEntryServiceImpl implements DiaryEntryService {
             List<SeriesProgressReadRepository.SeriesProgressCandidate> batch = allRows.subList(start, end);
             List<SeriesInProgressResponseDTO> presented;
             try {
-                presented = assembleSeriesProgressRows(target, userId, batch, snapshots).content();
+                presented = assembleSeriesProgressRows(target, userId, batch, refreshSnapshots(batch)).content();
             } catch (TmdbUnavailableException exception) {
                 if (candidatesWithNextEpisode.isEmpty()) {
                     throw exception;
