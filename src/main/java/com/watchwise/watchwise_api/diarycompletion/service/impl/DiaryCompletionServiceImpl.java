@@ -37,6 +37,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Duration;
+import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
@@ -73,6 +74,7 @@ public class DiaryCompletionServiceImpl implements DiaryCompletionService {
     private final UserRepository userRepository;
     private final UserContentMutationLock userContentMutationLock;
     private final NewTransactionExecutor newTransactionExecutor;
+    private final Clock clock;
     private final UserImportPublicationStatus importPublicationStatus;
     private final AtomicInteger seasonScopeCursor = new AtomicInteger();
     private final Cache<SeasonRepairScope, SeasonRepairCursor> seasonRepairCursors = Caffeine.newBuilder()
@@ -89,7 +91,7 @@ public class DiaryCompletionServiceImpl implements DiaryCompletionService {
                                       CalendarScheduleCompletenessRepository completenessRepository,
                                       DiaryEntryRepository diaryEntryRepository, ContentRepository contentRepository,
                                       UserRepository userRepository, UserContentMutationLock userContentMutationLock,
-                                      NewTransactionExecutor newTransactionExecutor,
+                                      NewTransactionExecutor newTransactionExecutor, Clock clock,
                                       UserImportPublicationStatus importPublicationStatus) {
         this.scopeLoader = scopeLoader;
         this.completionCalculator = completionCalculator;
@@ -101,6 +103,7 @@ public class DiaryCompletionServiceImpl implements DiaryCompletionService {
         this.userRepository = userRepository;
         this.userContentMutationLock = userContentMutationLock;
         this.newTransactionExecutor = newTransactionExecutor;
+        this.clock = clock;
         this.importPublicationStatus = importPublicationStatus;
     }
 
@@ -110,10 +113,10 @@ public class DiaryCompletionServiceImpl implements DiaryCompletionService {
                                CalendarScheduleCompletenessRepository completenessRepository,
                                DiaryEntryRepository diaryEntryRepository, ContentRepository contentRepository,
                                UserRepository userRepository, UserContentMutationLock userContentMutationLock,
-                               NewTransactionExecutor newTransactionExecutor) {
+                               NewTransactionExecutor newTransactionExecutor, Clock clock) {
         this(scopeLoader, completionCalculator, historyStateRepository, projectionRepository, completenessRepository,
                 diaryEntryRepository, contentRepository, userRepository, userContentMutationLock,
-                newTransactionExecutor, ownerId -> false);
+                newTransactionExecutor, clock, ownerId -> false);
     }
 
     @Override
@@ -205,8 +208,13 @@ public class DiaryCompletionServiceImpl implements DiaryCompletionService {
                 .toList();
         int admitted = 0;
         for (String seriesId : candidates) {
-            if (calendarScheduleRefreshService.refreshSeriesInBackground(
-                    seriesId, owner.getPreferredRegion(), owner.getPreferredLanguage())) {
+            CalendarScheduleRefreshService.RepairAdmissionResult result =
+                    calendarScheduleRefreshService.admitSeriesRefreshInBackground(
+                            seriesId, owner.getPreferredRegion(), owner.getPreferredLanguage());
+            if (result == CalendarScheduleRefreshService.RepairAdmissionResult.CAPACITY_EXHAUSTED) {
+                break;
+            }
+            if (result == CalendarScheduleRefreshService.RepairAdmissionResult.ADMITTED) {
                 admitted++;
             }
             if (admitted == MAX_SERIES_REPAIRS_PER_READ) {
@@ -327,21 +335,26 @@ public class DiaryCompletionServiceImpl implements DiaryCompletionService {
             pending = findSeasonRepairCandidates(ownerId, checkedAt, null);
         }
         int admitted = 0;
-        int inspected = 0;
+        int advancedCount = 0;
         for (var candidate : pending) {
-            inspected++;
-            if (calendarScheduleRefreshService.refreshSeasonInBackground(
-                    candidate.getSeriesTmdbId(), candidate.getSeasonNumber(), region, language)) {
+            CalendarScheduleRefreshService.RepairAdmissionResult result =
+                    calendarScheduleRefreshService.admitSeasonRefreshInBackground(
+                            candidate.getSeriesTmdbId(), candidate.getSeasonNumber(), region, language);
+            if (result == CalendarScheduleRefreshService.RepairAdmissionResult.CAPACITY_EXHAUSTED) {
+                break;
+            }
+            advancedCount++;
+            if (result == CalendarScheduleRefreshService.RepairAdmissionResult.ADMITTED) {
                 admitted++;
             }
             if (admitted == MAX_SEASON_SCOPE_CANDIDATES_PER_READ) {
                 break;
             }
         }
-        if (inspected == pending.size() && pending.size() < MAX_SEASON_REPAIR_CANDIDATES_PER_READ) {
+        if (advancedCount == pending.size() && pending.size() < MAX_SEASON_REPAIR_CANDIDATES_PER_READ) {
             seasonRepairCursors.invalidate(scope);
-        } else {
-            var last = pending.get(inspected - 1);
+        } else if (advancedCount > 0) {
+            var last = pending.get(advancedCount - 1);
             seasonRepairCursors.put(scope, new SeasonRepairCursor(
                     last.getLatestActivityAt(), last.getSeriesTmdbId(), last.getSeasonNumber()));
         }
@@ -372,7 +385,7 @@ public class DiaryCompletionServiceImpl implements DiaryCompletionService {
     private void refreshMissingSeasonCandidates(UUID ownerId, User owner, Instant now, boolean markComputed) {
         List<DiaryEntryRepository.SeasonCompletionCandidate> candidates = diaryEntryRepository
                 .findSeasonCompletionCandidates(ownerId,
-                        java.time.LocalDate.ofInstant(now, java.time.ZoneId.systemDefault()),
+                        java.time.LocalDate.ofInstant(now, ZoneOffset.UTC),
                         java.time.LocalDateTime.ofInstant(now, ZoneOffset.UTC), now, 4);
         Map<SeasonCandidateKey, Set<Integer>> watchNumbersBySeason = new LinkedHashMap<>();
         for (DiaryEntryRepository.SeasonCompletionCandidate candidate : candidates) {
@@ -571,7 +584,7 @@ public class DiaryCompletionServiceImpl implements DiaryCompletionService {
         return projectionRepository.findByUserIdAndContentIdAndWatchNumber(ownerId, content.getId(), watchNumber)
                 .stream()
                 .anyMatch(projection -> projection.getValidUntil() != null
-                        && projection.getValidUntil().isAfter(Instant.now()));
+                        && projection.getValidUntil().isAfter(Instant.now(clock)));
     }
 
     private java.util.Optional<Content> contentFor(MediaReference reference) {

@@ -16,6 +16,7 @@ import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.stereotype.Component;
 
 import java.time.LocalDate;
+import java.time.Clock;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -36,13 +37,16 @@ public class SeriesProgressPresentationEnricher {
     private final TmdbClient tmdbClient;
     private final SeriesProgressNextEpisodeResolver nextEpisodeResolver;
     private final Executor metadataExecutor;
+    private final Clock clock;
 
     public SeriesProgressPresentationEnricher(
             TmdbClient tmdbClient, SeriesProgressNextEpisodeResolver nextEpisodeResolver,
-            @Qualifier("contentCardMetadataResolutionExecutor") Executor metadataExecutor) {
+            @Qualifier("contentCardMetadataResolutionExecutor") Executor metadataExecutor,
+            Clock clock) {
         this.tmdbClient = tmdbClient;
         this.nextEpisodeResolver = nextEpisodeResolver;
         this.metadataExecutor = metadataExecutor;
+        this.clock = clock;
     }
 
     public Map<String, Enrichment> enrich(
@@ -52,7 +56,7 @@ public class SeriesProgressPresentationEnricher {
             Set<WatchedEpisodeCoordinate> watchedCoordinates,
             boolean includeLastWatchedTitle) {
         String language = targetUser.getPreferredLanguage();
-        LocalDate today = LocalDate.now();
+        LocalDate today = LocalDate.now(clock);
         Map<String, Set<WatchedEpisodeCoordinate>> coordinatesBySeries = watchedCoordinates == null
                 ? Map.of()
                 : watchedCoordinates.stream().collect(Collectors.groupingBy(

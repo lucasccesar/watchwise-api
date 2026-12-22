@@ -166,6 +166,37 @@ class CalendarScheduleRefreshServiceTest {
     }
 
     @Test
+    @DisplayName("[admitSeasonRefreshInBackground] Should Check Active Work Before Capacity - When Permits Are Exhausted")
+    void shouldReturnAlreadyActiveOrBackoffBeforeCheckingCapacityWhenRefreshIsInFlightAndPermitsAreExhausted()
+            throws InterruptedException {
+        CountDownLatch firstWorkersStarted = new CountDownLatch(2);
+        CountDownLatch releaseWorkers = new CountDownLatch(1);
+        CountDownLatch allSeasonsLoaded = new CountDownLatch(32);
+        doAnswer(invocation -> {
+            firstWorkersStarted.countDown();
+            assertThat(releaseWorkers.await(5, TimeUnit.SECONDS)).isTrue();
+            allSeasonsLoaded.countDown();
+            return remoteSeason(invocation.getArgument(0), invocation.getArgument(1),
+                    invocation.getArgument(2), invocation.getArgument(3));
+        }).when(scheduleProvider).loadSeasonFresh(any(), any(), any(), any());
+
+        for (int seasonNumber = 1; seasonNumber <= 32; seasonNumber++) {
+            assertThat(refreshService.admitSeasonRefreshInBackground(
+                    "1396", seasonNumber, "BR", "pt-BR"))
+                    .isEqualTo(CalendarScheduleRefreshService.RepairAdmissionResult.ADMITTED);
+        }
+        assertThat(firstWorkersStarted.await(2, TimeUnit.SECONDS)).isTrue();
+
+        assertThat(refreshService.admitSeasonRefreshInBackground("1396", 1, "BR", "pt-BR"))
+                .isEqualTo(CalendarScheduleRefreshService.RepairAdmissionResult.ALREADY_ACTIVE_OR_BACKOFF);
+        assertThat(refreshService.admitSeasonRefreshInBackground("1396", 33, "BR", "pt-BR"))
+                .isEqualTo(CalendarScheduleRefreshService.RepairAdmissionResult.CAPACITY_EXHAUSTED);
+
+        releaseWorkers.countDown();
+        assertThat(allSeasonsLoaded.await(2, TimeUnit.SECONDS)).isTrue();
+    }
+
+    @Test
     @DisplayName("[refreshSeriesInBackground] Should Synchronize Series Schedule - When Fresh Details Are Available")
     void shouldPersistFreshSeriesSchedulesFromBackgroundRepair() throws InterruptedException {
         var fresh = remoteSeries("1396", "BR", "pt-BR");

@@ -119,6 +119,7 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Instant;
+import java.time.Clock;
 import java.time.DateTimeException;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
@@ -186,6 +187,7 @@ public class DiaryEntryServiceImpl implements DiaryEntryService {
     private final CompletionCalculator completionCalculator;
     private final ImportedWatchAssertionRepository importedWatchAssertionRepository;
     private final ImportLedger importLedger;
+    private final Clock clock;
     @PersistenceContext
     private EntityManager entityManager;
 
@@ -705,7 +707,7 @@ public class DiaryEntryServiceImpl implements DiaryEntryService {
             return Map.of();
         }
 
-        LocalDate today = LocalDate.now();
+        LocalDate today = LocalDate.now(clock);
         List<String> seriesTmdbIds = rows.stream()
                 .map(SeriesProgressReadRepository.SeriesProgressCandidate::getSeriesTmdbId)
                 .distinct()

@@ -14,6 +14,9 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.DisplayName;
 
 import java.time.LocalDate;
+import java.time.Clock;
+import java.time.Instant;
+import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -29,10 +32,13 @@ import static org.mockito.Mockito.when;
 
 class SeriesProgressPresentationEnricherTest {
 
+    private static final LocalDate TODAY = LocalDate.of(2026, 12, 22);
+    private static final Clock CLOCK = Clock.fixed(Instant.parse("2026-12-22T01:30:00Z"), ZoneOffset.UTC);
+
     private final TmdbClient tmdbClient = mock(TmdbClient.class);
     private final SeriesProgressNextEpisodeResolver nextEpisodeResolver = mock(SeriesProgressNextEpisodeResolver.class);
     private final SeriesProgressPresentationEnricher enricher =
-            new SeriesProgressPresentationEnricher(tmdbClient, nextEpisodeResolver, Runnable::run);
+            new SeriesProgressPresentationEnricher(tmdbClient, nextEpisodeResolver, Runnable::run, CLOCK);
 
     @Test
     @DisplayName("[enrich] Should Resolve Independent Candidates Concurrently - When Multiple Cards Are Requested")
@@ -50,7 +56,8 @@ class SeriesProgressPresentationEnricherTest {
             });
         }
         try (var executor = Executors.newFixedThreadPool(2)) {
-            var concurrentEnricher = new SeriesProgressPresentationEnricher(tmdbClient, nextEpisodeResolver, executor);
+            var concurrentEnricher = new SeriesProgressPresentationEnricher(
+                    tmdbClient, nextEpisodeResolver, executor, CLOCK);
             var result = concurrentEnricher.enrich(user, List.of(row("101", null, null), row("102", null, null)),
                     Map.of(), Set.of(), true);
             assertThat(result).containsOnlyKeys("101", "102");
@@ -65,7 +72,7 @@ class SeriesProgressPresentationEnricherTest {
         User user = mock(User.class);
         when(user.getPreferredLanguage()).thenReturn("en-US");
         var stoppedEnricher = new SeriesProgressPresentationEnricher(tmdbClient, nextEpisodeResolver,
-                task -> ((ShutdownAwareRunnable) task).onShutdownRejection());
+                task -> ((ShutdownAwareRunnable) task).onShutdownRejection(), CLOCK);
 
         var result = stoppedEnricher.enrich(user, List.of(row("101", null, null)), Map.of(), Set.of(), true);
 
@@ -90,7 +97,7 @@ class SeriesProgressPresentationEnricherTest {
         ProgressEpisodeDTO next = new ProgressEpisodeDTO(
                 1, 4, "Next Episode", LocalDate.of(2026, 10, 8), 52, "/next.jpg", true);
         when(nextEpisodeResolver.resolveNext(
-                series, "pt-BR", List.of(new SeasonProgressDTO(1, 2L, 3, 66.6)), Set.of(), LocalDate.now()))
+                series, "pt-BR", List.of(new SeasonProgressDTO(1, 2L, 3, 66.6)), Set.of(), TODAY))
                 .thenReturn(next);
 
         Map<String, SeriesProgressPresentationEnricher.Enrichment> result = enricher.enrich(
@@ -114,13 +121,28 @@ class SeriesProgressPresentationEnricherTest {
         when(user.getPreferredLanguage()).thenReturn("en-US");
         TmdbTvFullDetails series = mock(TmdbTvFullDetails.class);
         when(tmdbClient.getTvFullDetails("1399", "en-US")).thenReturn(new TmdbLookupResult.Found<>(series));
-        var next = new ProgressEpisodeDTO(1, 4, "Next", LocalDate.now(), 52, null, true);
-        when(nextEpisodeResolver.resolveNext(series, "en-US", List.of(), Set.of(), LocalDate.now())).thenReturn(next);
+        var next = new ProgressEpisodeDTO(1, 4, "Next", TODAY, 52, null, true);
+        when(nextEpisodeResolver.resolveNext(series, "en-US", List.of(), Set.of(), TODAY)).thenReturn(next);
 
         var result = enricher.enrich(user, List.of(row("1399", 1, 3)), Map.of(), Set.of(), false);
 
         assertThat(result.get("1399").nextEpisode()).isEqualTo(next);
         verify(tmdbClient, never()).getEpisodeFullDetails("1399", 1, 3, "en-US");
+    }
+
+    @Test
+    @DisplayName("[enrich] Should Resolve Next Episode Using The UTC Date - When Clock Crosses A Local Date Boundary")
+    void shouldResolveNextEpisodeUsingUtcDateWhenClockCrossesALocalDateBoundary() {
+        User user = mock(User.class);
+        when(user.getPreferredLanguage()).thenReturn("en-US");
+        TmdbTvFullDetails series = mock(TmdbTvFullDetails.class);
+        when(tmdbClient.getTvFullDetails("1399", "en-US")).thenReturn(new TmdbLookupResult.Found<>(series));
+        SeriesProgressPresentationEnricher fixedClockEnricher =
+                new SeriesProgressPresentationEnricher(tmdbClient, nextEpisodeResolver, Runnable::run, CLOCK);
+
+        fixedClockEnricher.enrich(user, List.of(row("1399", null, null)), Map.of(), Set.of(), false);
+
+        verify(nextEpisodeResolver).resolveNext(series, "en-US", List.of(), Set.of(), LocalDate.of(2026, 12, 22));
     }
 
     @Test

@@ -27,6 +27,7 @@ import com.watchwise.watchwise_api.user.entity.User;
 import com.watchwise.watchwise_api.user.repository.UserRepository;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -35,6 +36,7 @@ import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
+import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
@@ -93,6 +95,8 @@ class DiaryCompletionServiceImplTest {
     private NewTransactionExecutor newTransactionExecutor;
     @Mock
     private CalendarScheduleRefreshService calendarScheduleRefreshService;
+    @Mock
+    private Clock clock;
 
     @Mock
     private UserImportPublicationStatus importPublicationStatus;
@@ -100,13 +104,19 @@ class DiaryCompletionServiceImplTest {
     @InjectMocks
     private DiaryCompletionServiceImpl service;
 
+    @BeforeEach
+    void setUpClock() {
+        lenient().when(clock.instant()).thenAnswer(invocation -> Instant.now());
+        lenient().when(clock.getZone()).thenReturn(ZoneOffset.UTC);
+    }
+
     @Test
     @DisplayName("[refreshStaleScopes] Should Skip Completion Refresh - When User Import Publication Is Active")
     void shouldSkipCompletionRefreshWhenUserImportPublicationIsActive() {
         DiaryCompletionServiceImpl publishingService = new DiaryCompletionServiceImpl(
                 scopeLoader, completionCalculator, historyStateRepository, projectionRepository,
                 completenessRepository, diaryEntryRepository, contentRepository, userRepository,
-                userContentMutationLock, newTransactionExecutor, OWNER_ID::equals);
+                userContentMutationLock, newTransactionExecutor, Clock.systemUTC(), OWNER_ID::equals);
 
         publishingService.refreshStaleScopes(OWNER_ID, Instant.parse("2026-12-22T12:00:00Z"));
 
@@ -150,19 +160,173 @@ class DiaryCompletionServiceImplTest {
         when(diaryEntryRepository.findSeasonCompletionCandidates(
                 eq(OWNER_ID), any(LocalDate.class), any(LocalDateTime.class), any(Instant.class), anyInt()))
                 .thenReturn(List.of());
-        when(calendarScheduleRefreshService.refreshSeasonInBackground(
-                anyString(), anyInt(), anyString(), anyString())).thenReturn(true);
+        when(calendarScheduleRefreshService.admitSeasonRefreshInBackground(
+                anyString(), anyInt(), anyString(), anyString()))
+                .thenReturn(CalendarScheduleRefreshService.RepairAdmissionResult.ADMITTED);
 
         Instant now = checkedAt.toInstant(ZoneOffset.UTC);
         service.refreshStaleSeasonScopes(OWNER_ID, now);
         service.refreshStaleSeasonScopes(OWNER_ID, now);
 
         ArgumentCaptor<String> scheduledSeries = ArgumentCaptor.forClass(String.class);
-        verify(calendarScheduleRefreshService, times(8)).refreshSeasonInBackground(
+        verify(calendarScheduleRefreshService, times(8)).admitSeasonRefreshInBackground(
                 scheduledSeries.capture(), eq(1), eq("US"), eq("en-US"));
         assertThat(scheduledSeries.getAllValues()).containsExactly(
                 "repair-0", "repair-1", "repair-2", "repair-3",
                 "repair-4", "repair-5", "repair-6", "repair-7");
+    }
+
+    @Test
+    @DisplayName("[refreshStaleSeasonScopes] Should Keep Cursor At First Candidate - When Capacity Is Exhausted Immediately")
+    void shouldNotAdvanceSeasonRepairCursorWhenFirstCandidateHitsCapacityExhausted() {
+        prepareSeasonRepairPass();
+        when(calendarScheduleRefreshService.admitSeasonRefreshInBackground(anyString(), anyInt(), anyString(), anyString()))
+                .thenReturn(CalendarScheduleRefreshService.RepairAdmissionResult.CAPACITY_EXHAUSTED,
+                        CalendarScheduleRefreshService.RepairAdmissionResult.ADMITTED,
+                        CalendarScheduleRefreshService.RepairAdmissionResult.ADMITTED,
+                        CalendarScheduleRefreshService.RepairAdmissionResult.ADMITTED,
+                        CalendarScheduleRefreshService.RepairAdmissionResult.ADMITTED);
+
+        Instant now = Instant.parse("2026-10-23T00:00:00Z");
+        service.refreshStaleSeasonScopes(OWNER_ID, now);
+        service.refreshStaleSeasonScopes(OWNER_ID, now);
+
+        assertRepairCursorQueries(null, null);
+    }
+
+    @Test
+    @DisplayName("[refreshStaleSeasonScopes] Should Set Cursor At Last Processed Candidate - When Capacity Is Exhausted Mid Loop")
+    void shouldStopAndSetCursorAtLastProcessedCandidateWhenCapacityIsExhaustedMidLoop() {
+        prepareSeasonRepairPass();
+        when(calendarScheduleRefreshService.admitSeasonRefreshInBackground(anyString(), anyInt(), anyString(), anyString()))
+                .thenReturn(CalendarScheduleRefreshService.RepairAdmissionResult.ADMITTED,
+                        CalendarScheduleRefreshService.RepairAdmissionResult.CAPACITY_EXHAUSTED,
+                        CalendarScheduleRefreshService.RepairAdmissionResult.ADMITTED,
+                        CalendarScheduleRefreshService.RepairAdmissionResult.ADMITTED,
+                        CalendarScheduleRefreshService.RepairAdmissionResult.ADMITTED,
+                        CalendarScheduleRefreshService.RepairAdmissionResult.ADMITTED);
+
+        Instant now = Instant.parse("2026-10-23T00:00:00Z");
+        service.refreshStaleSeasonScopes(OWNER_ID, now);
+        service.refreshStaleSeasonScopes(OWNER_ID, now);
+
+        assertRepairCursorQueries(null, "repair-0");
+    }
+
+    @Test
+    @DisplayName("[refreshStaleSeasonScopes] Should Advance Cursor For Active Repairs - When Candidate Is Already Active")
+    void shouldAdvanceSeasonRepairCursorWhenCandidateIsAlreadyActiveOrInBackoff() {
+        prepareSeasonRepairPass();
+        when(calendarScheduleRefreshService.admitSeasonRefreshInBackground(anyString(), anyInt(), anyString(), anyString()))
+                .thenReturn(CalendarScheduleRefreshService.RepairAdmissionResult.ALREADY_ACTIVE_OR_BACKOFF,
+                        CalendarScheduleRefreshService.RepairAdmissionResult.CAPACITY_EXHAUSTED,
+                        CalendarScheduleRefreshService.RepairAdmissionResult.ADMITTED,
+                        CalendarScheduleRefreshService.RepairAdmissionResult.ADMITTED,
+                        CalendarScheduleRefreshService.RepairAdmissionResult.ADMITTED,
+                        CalendarScheduleRefreshService.RepairAdmissionResult.ADMITTED);
+
+        Instant now = Instant.parse("2026-10-23T00:00:00Z");
+        service.refreshStaleSeasonScopes(OWNER_ID, now);
+        service.refreshStaleSeasonScopes(OWNER_ID, now);
+
+        assertRepairCursorQueries(null, "repair-0");
+    }
+
+    @Test
+    @DisplayName("[refreshDiaryViewScopes] Should Stop Series Repairs - When Admission Capacity Is Exhausted")
+    void shouldStopSeriesRepairsWhenCapacityIsExhausted() {
+        org.springframework.test.util.ReflectionTestUtils.setField(
+                service, "calendarScheduleRefreshService", calendarScheduleRefreshService);
+        List<String> seriesIds = List.of("series-0", "series-1", "series-2");
+        User owner = User.builder().id(OWNER_ID).preferredRegion("US").preferredLanguage("en-US").build();
+        Instant now = Instant.parse("2026-10-23T00:00:00Z");
+        List<UserSeriesHistoryState> states = seriesIds.stream().map(seriesId -> UserSeriesHistoryState.builder()
+                .id(new UserSeriesHistoryState.Key(OWNER_ID, seriesId))
+                .historyRevision(1L).computedRevision(1L).scheduleVersion(0L)
+                .validUntil(Instant.parse("2099-01-01T00:00:00Z")).build()).toList();
+        List<CalendarScheduleCompleteness> seasonMarkers = seriesIds.stream().map(seriesId ->
+                CalendarScheduleCompleteness.builder().id(UUID.randomUUID())
+                        .groupType(CalendarScheduleCompleteness.GroupType.SEASON).seriesTmdbId(seriesId)
+                        .seasonNumber(1).region("US").language("en-US").expectedEpisodeCount(1)
+                        .complete(true).scopeVersion(0L).lastCheckedAt(LocalDateTime.of(2026, 10, 23, 12, 0))
+                        .build()).toList();
+        List<DiaryCompletionProjectionRepository.SeasonProjectionVersion> projections = seriesIds.stream()
+                .map(seriesId -> {
+                    var projection = mock(DiaryCompletionProjectionRepository.SeasonProjectionVersion.class);
+                    when(projection.getSeriesTmdbId()).thenReturn(seriesId);
+                    when(projection.getSeasonNumber()).thenReturn(1);
+                    when(projection.getScheduleVersion()).thenReturn(0L);
+                    when(projection.getHistoryRevision()).thenReturn(1L);
+                    when(projection.getValidUntil()).thenReturn(Instant.parse("2099-01-01T00:00:00Z"));
+                    return projection;
+                }).toList();
+
+        when(userRepository.findById(OWNER_ID)).thenReturn(Optional.of(owner));
+        when(diaryEntryRepository.findSeriesTmdbIdsForDiaryView(OWNER_ID)).thenReturn(seriesIds);
+        when(historyStateRepository.findByUserIdAndSeriesTmdbIdIn(OWNER_ID, seriesIds)).thenReturn(states);
+        when(completenessRepository.findByGroupTypeAndSeriesTmdbIdInAndRegionAndLanguage(
+                eq(CalendarScheduleCompleteness.GroupType.SERIES), eq(seriesIds), eq("US"), eq("en-US")))
+                .thenReturn(List.of());
+        when(completenessRepository.findByGroupTypeAndSeriesTmdbIdInAndRegionAndLanguage(
+                eq(CalendarScheduleCompleteness.GroupType.SEASON), eq(seriesIds), eq("US"), eq("en-US")))
+                .thenReturn(seasonMarkers);
+        when(projectionRepository.findSeasonProjectionVersions(OWNER_ID)).thenReturn(projections);
+        when(scopeLoader.supportsPersistedSchedules()).thenReturn(true);
+        when(diaryEntryRepository.findSeasonCompletionCandidates(
+                eq(OWNER_ID), any(LocalDate.class), any(LocalDateTime.class), any(Instant.class), anyInt()))
+                .thenReturn(List.of());
+        when(diaryEntryRepository.findSeasonScheduleRepairCandidates(
+                eq(OWNER_ID), any(LocalDateTime.class), anyInt(), nullable(Instant.class),
+                nullable(String.class), nullable(Integer.class))).thenReturn(List.of());
+        when(calendarScheduleRefreshService.admitSeriesRefreshInBackground(anyString(), anyString(), anyString()))
+                .thenReturn(CalendarScheduleRefreshService.RepairAdmissionResult.ADMITTED,
+                        CalendarScheduleRefreshService.RepairAdmissionResult.CAPACITY_EXHAUSTED,
+                        CalendarScheduleRefreshService.RepairAdmissionResult.ADMITTED);
+
+        service.refreshDiaryViewScopes(OWNER_ID, now, true);
+
+        ArgumentCaptor<String> scheduledSeries = ArgumentCaptor.forClass(String.class);
+        verify(calendarScheduleRefreshService, times(2)).admitSeriesRefreshInBackground(
+                scheduledSeries.capture(), eq("US"), eq("en-US"));
+        assertThat(scheduledSeries.getAllValues()).containsExactly("series-0", "series-1");
+    }
+
+    private void prepareSeasonRepairPass() {
+        org.springframework.test.util.ReflectionTestUtils.setField(
+                service, "calendarScheduleRefreshService", calendarScheduleRefreshService);
+        User owner = User.builder().id(OWNER_ID).preferredRegion("US").preferredLanguage("en-US").build();
+        UserSeriesHistoryState state = UserSeriesHistoryState.builder()
+                .id(new UserSeriesHistoryState.Key(OWNER_ID, SERIES_ID))
+                .historyRevision(1L).computedRevision(1L).scheduleVersion(0L)
+                .validUntil(Instant.parse("2099-01-01T00:00:00Z")).build();
+        LocalDateTime checkedAt = LocalDateTime.of(2026, 10, 23, 0, 0);
+        when(userRepository.findById(OWNER_ID)).thenReturn(Optional.of(owner));
+        when(diaryEntryRepository.findSeriesTmdbIdsForDiaryView(OWNER_ID)).thenReturn(List.of(SERIES_ID));
+        when(historyStateRepository.findByUserIdAndSeriesTmdbIdIn(OWNER_ID, List.of(SERIES_ID)))
+                .thenReturn(List.of(state));
+        when(completenessRepository.findByGroupTypeAndSeriesTmdbIdInAndRegionAndLanguage(
+                any(), anyCollection(), anyString(), anyString())).thenReturn(List.of());
+        when(projectionRepository.findSeasonProjectionVersions(OWNER_ID)).thenReturn(List.of());
+        when(scopeLoader.supportsPersistedSchedules()).thenReturn(true);
+        when(diaryEntryRepository.findSeasonScheduleRepairCandidates(eq(OWNER_ID), eq(checkedAt), eq(32),
+                nullable(Instant.class), nullable(String.class), nullable(Integer.class)))
+                .thenAnswer(invocation -> {
+                    String afterSeries = invocation.getArgument(4);
+                    int first = afterSeries == null ? 0
+                            : Integer.parseInt(afterSeries.substring("repair-".length())) + 1;
+                    return repairCandidates(first);
+                });
+        when(diaryEntryRepository.findSeasonCompletionCandidates(
+                eq(OWNER_ID), any(LocalDate.class), any(LocalDateTime.class), any(Instant.class), anyInt()))
+                .thenReturn(List.of());
+    }
+
+    private void assertRepairCursorQueries(String firstAfterSeries, String secondAfterSeries) {
+        ArgumentCaptor<String> afterSeries = ArgumentCaptor.forClass(String.class);
+        verify(diaryEntryRepository, times(2)).findSeasonScheduleRepairCandidates(
+                eq(OWNER_ID), eq(LocalDateTime.of(2026, 10, 23, 0, 0)), eq(32),
+                nullable(Instant.class), afterSeries.capture(), nullable(Integer.class));
+        assertThat(afterSeries.getAllValues()).containsExactly(firstAfterSeries, secondAfterSeries);
     }
 
     @ParameterizedTest(name = "regular={0}, specials={1}")
@@ -307,7 +471,7 @@ class DiaryCompletionServiceImplTest {
                 new CalendarCompletionScopeLoader(scheduleProvider, completenessRepository, snapshotRepository),
                 new CompletionCalculator(), historyStateRepository, projectionRepository, completenessRepository,
                 diaryEntryRepository, contentRepository, userRepository, userContentMutationLock,
-                newTransactionExecutor);
+                newTransactionExecutor, Clock.systemUTC());
         localService.refreshStaleSeasonScopes(OWNER_ID, now);
 
         org.mockito.ArgumentCaptor<Iterable<DiaryCompletionProjection>> saved =

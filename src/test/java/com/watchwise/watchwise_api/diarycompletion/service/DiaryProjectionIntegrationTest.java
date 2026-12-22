@@ -604,7 +604,7 @@ class DiaryProjectionIntegrationTest {
                         .param("type", "SERIES").cookie(owner.accessToken()))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.totalElements").value(0));
-        verify(calendarScheduleRefreshService).refreshSeriesInBackground(
+        verify(calendarScheduleRefreshService).admitSeriesRefreshInBackground(
                 seriesId, user.getPreferredRegion(), user.getPreferredLanguage());
 
         completenessRepository.saveAndFlush(incompleteSeries.toBuilder()
@@ -637,15 +637,16 @@ class DiaryProjectionIntegrationTest {
                         new CompletionScope(com.watchwise.watchwise_api.content.dto.MediaReference.series(seriesId),
                                 Set.of(), false),
                         "0", Instant.parse("2099-01-01T00:00:00Z"))));
-        when(calendarScheduleRefreshService.refreshSeasonInBackground(
-                anyString(), anyInt(), anyString(), anyString())).thenReturn(true);
+        when(calendarScheduleRefreshService.admitSeasonRefreshInBackground(
+                anyString(), anyInt(), anyString(), anyString()))
+                .thenReturn(CalendarScheduleRefreshService.RepairAdmissionResult.ADMITTED);
 
         mockMvc.perform(get("/users/{userId}/diary/view", owner.id()).cookie(owner.accessToken()))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.totalElements").value(1))
                 .andExpect(jsonPath("$.content[0].kind").value("PERSISTED_ENTRY"));
 
-        verify(calendarScheduleRefreshService).refreshSeasonInBackground(
+        verify(calendarScheduleRefreshService).admitSeasonRefreshInBackground(
                 seriesId, 1, user.getPreferredRegion(), user.getPreferredLanguage());
         verify(completionScopeLoader, never()).load(any(), anyString(), anyString(), any());
     }

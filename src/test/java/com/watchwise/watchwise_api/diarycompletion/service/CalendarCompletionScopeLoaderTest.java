@@ -32,7 +32,6 @@ import org.mockito.junit.jupiter.MockitoExtension;
 
 import java.time.Instant;
 import java.time.LocalDate;
-import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -40,6 +39,7 @@ import java.util.Map;
 import java.util.Set;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
+import java.util.TimeZone;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -114,6 +114,26 @@ class CalendarCompletionScopeLoaderTest {
 
         assertThat(result.scope().episodes()).isEmpty();
         assertThat(result.scope().releaseComplete()).isFalse();
+    }
+
+    @Test
+    @DisplayName("[load] Should Use The UTC Calendar Date - When The Default Timezone Is Behind UTC")
+    void shouldUseTheUtcCalendarDateWhenTheDefaultTimezoneIsBehindUtc() {
+        TimeZone originalTimeZone = TimeZone.getDefault();
+        try {
+            TimeZone.setDefault(TimeZone.getTimeZone("America/Sao_Paulo"));
+            Instant now = Instant.parse("2026-12-22T01:30:00Z");
+            CalendarSeriesSchedule schedule = seriesSchedule(true,
+                    season(1, 1, episode(1, LocalDate.of(2026, 12, 22))));
+            when(scheduleProvider.loadSeries(SERIES_ID, REGION, LANGUAGE))
+                    .thenReturn(new CalendarScheduleLookup.FoundSeries(schedule));
+
+            VersionedCompletionScope result = loader.load(MediaReference.series(SERIES_ID), REGION, LANGUAGE, now);
+
+            assertThat(result.scope().episodes()).containsExactly(new EpisodeCoordinate(1, 1));
+        } finally {
+            TimeZone.setDefault(originalTimeZone);
+        }
     }
 
     @Test
@@ -258,10 +278,10 @@ class CalendarCompletionScopeLoaderTest {
     }
 
     @Test
-    @DisplayName("[load] Should Align Target Eligibility And Validity - At Local Release Midnight")
-    void shouldAlignTargetEligibilityAndValidityAtLocalReleaseMidnight() {
+    @DisplayName("[load] Should Align Target Eligibility And Validity - At UTC Release Midnight")
+    void shouldAlignTargetEligibilityAndValidityAtUtcReleaseMidnight() {
         LocalDate releaseDate = LocalDate.parse("2026-10-22");
-        Instant localReleaseStart = releaseDate.atStartOfDay(ZoneId.systemDefault()).toInstant();
+        Instant localReleaseStart = releaseDate.atStartOfDay(ZoneOffset.UTC).toInstant();
         CalendarSeasonSchedule directSeason = seasonSchedule(1,
                 episode(1, LocalDate.parse("2026-10-01")), episode(3, releaseDate));
         when(scheduleProvider.loadSeason(SERIES_ID, 1, REGION, LANGUAGE))
@@ -401,7 +421,7 @@ class CalendarCompletionScopeLoaderTest {
         assertThat(result.scope().episodes()).containsExactlyInAnyOrder(
                 new EpisodeCoordinate(1, 1), new EpisodeCoordinate(1, 3));
         assertThat(result.validUntil()).isEqualTo(
-                LocalDate.parse("2026-10-23").atStartOfDay(ZoneId.systemDefault()).toInstant());
+                LocalDate.parse("2026-10-23").atStartOfDay(ZoneOffset.UTC).toInstant());
     }
 
     @Test
@@ -516,10 +536,10 @@ class CalendarCompletionScopeLoaderTest {
     }
 
     @Test
-    @DisplayName("[load] Should Use The Calendar Zone - Immediately Before And At Local Release Midnight")
-    void shouldUseTheCalendarZoneImmediatelyBeforeAndAtLocalReleaseMidnight() {
+    @DisplayName("[load] Should Use The UTC Zone - Immediately Before And At Release Midnight")
+    void shouldUseTheUtcZoneImmediatelyBeforeAndAtReleaseMidnight() {
         LocalDate releaseDate = LocalDate.parse("2026-10-22");
-        ZoneId calendarZone = ZoneId.systemDefault();
+        ZoneOffset calendarZone = ZoneOffset.UTC;
         Instant localReleaseStart = releaseDate.atStartOfDay(calendarZone).toInstant();
         CalendarSeriesSchedule schedule = seriesSchedule(true,
                 season(1, 1, episode(3, LocalDate.parse("2026-10-01"))),

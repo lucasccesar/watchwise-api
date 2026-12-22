@@ -33,7 +33,6 @@ import java.security.NoSuchAlgorithmException;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalTime;
-import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.Comparator;
 import java.util.HexFormat;
@@ -189,7 +188,7 @@ public class CalendarCompletionScopeLoader implements CompletionScopeLoader {
             return Optional.empty();
         }
 
-        LocalDate today = LocalDate.ofInstant(now, ZoneId.systemDefault());
+        LocalDate today = LocalDate.ofInstant(now, ZoneOffset.UTC);
         Set<EpisodeCoordinate> coordinates = new LinkedHashSet<>();
         boolean releaseComplete = true;
         boolean hasLaunchedEpisode = false;
@@ -250,7 +249,7 @@ public class CalendarCompletionScopeLoader implements CompletionScopeLoader {
                 .map(CalendarScheduleSnapshot::getEpisodeNumber)
                 .filter(number -> number != null && number > 0)
                 .collect(Collectors.toSet());
-        LocalDate today = LocalDate.ofInstant(now, ZoneId.systemDefault());
+        LocalDate today = LocalDate.ofInstant(now, ZoneOffset.UTC);
         if (present.size() != expectedCount || episodeNumbers.size() != expectedCount
                 || present.stream().anyMatch(snapshot -> snapshot.getEpisodeNumber() == null
                         || snapshot.getEpisodeNumber() <= 0 || snapshot.getReleaseDate() == null
@@ -270,7 +269,7 @@ public class CalendarCompletionScopeLoader implements CompletionScopeLoader {
                 .orElseGet(() -> now.plusSeconds(60));
         Instant nextRelease = present.stream().map(CalendarScheduleSnapshot::getReleaseDate)
                 .filter(date -> date.isAfter(today)).min(Comparator.naturalOrder())
-                .map(date -> date.atStartOfDay(ZoneId.systemDefault()).toInstant()).orElse(null);
+                .map(date -> date.atStartOfDay(ZoneOffset.UTC).toInstant()).orElse(null);
         if (nextRelease != null && nextRelease.isBefore(validUntil)) {
             validUntil = nextRelease;
         }
@@ -348,7 +347,7 @@ public class CalendarCompletionScopeLoader implements CompletionScopeLoader {
     private boolean canConfirmCachedSeason(CalendarScheduleBatch batch, Instant now) {
         return batch.origin() == TmdbLookupOrigin.CACHE
                 && seasonReleaseComplete(batch.season(), batch.expectedEpisodeCount(),
-                        LocalDate.ofInstant(now, ZoneId.systemDefault()));
+                        LocalDate.ofInstant(now, ZoneOffset.UTC));
     }
 
     private VersionedCompletionScope matchingPersistedScope(
@@ -411,7 +410,7 @@ public class CalendarCompletionScopeLoader implements CompletionScopeLoader {
             Instant now,
             CalendarSeriesSchedule schedule,
             boolean checkReleaseWithoutOrigin) {
-        LocalDate today = LocalDate.ofInstant(now, ZoneId.systemDefault());
+        LocalDate today = LocalDate.ofInstant(now, ZoneOffset.UTC);
         Set<EpisodeCoordinate> episodes = new LinkedHashSet<>();
         boolean releaseComplete = (checkReleaseWithoutOrigin || (schedule.hasRemoteSummaryAuthority()
                 && schedule.seasons().stream()
@@ -478,7 +477,7 @@ public class CalendarCompletionScopeLoader implements CompletionScopeLoader {
             CalendarScheduleBatch batch) {
         CalendarSeasonSchedule season = batch.season();
         Integer expectedEpisodeCount = batch.expectedEpisodeCount();
-        LocalDate today = LocalDate.ofInstant(now, ZoneId.systemDefault());
+        LocalDate today = LocalDate.ofInstant(now, ZoneOffset.UTC);
         boolean releaseComplete = batch.origin() == TmdbLookupOrigin.REMOTE
                 && seasonReleaseComplete(season, expectedEpisodeCount, today);
 
@@ -634,7 +633,7 @@ public class CalendarCompletionScopeLoader implements CompletionScopeLoader {
                 .filter(Objects::nonNull)
                 .filter(date -> date.isAfter(today))
                 .min(Comparator.naturalOrder())
-                .map(date -> date.atStartOfDay(ZoneId.systemDefault()).toInstant())
+                .map(date -> date.atStartOfDay(ZoneOffset.UTC).toInstant())
                 .orElse(null);
     }
 

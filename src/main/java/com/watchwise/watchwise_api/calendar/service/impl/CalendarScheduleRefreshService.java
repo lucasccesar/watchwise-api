@@ -36,6 +36,12 @@ import java.util.concurrent.Semaphore;
 @Service
 public class CalendarScheduleRefreshService {
 
+    public enum RepairAdmissionResult {
+        ADMITTED,
+        ALREADY_ACTIVE_OR_BACKOFF,
+        CAPACITY_EXHAUSTED
+    }
+
     private static final Logger log = LoggerFactory.getLogger(CalendarScheduleRefreshService.class);
     private static final Duration REFRESH_RETRY_DELAY = Duration.ofMinutes(1);
     private static final int MAX_ADMITTED_REPAIRS = 32;
@@ -109,8 +115,17 @@ public class CalendarScheduleRefreshService {
 
     public boolean refreshSeasonInBackground(
             String seriesTmdbId, Integer seasonNumber, String region, String language) {
-        if (seriesTmdbId == null || seriesTmdbId.isBlank() || seasonNumber == null || seasonNumber <= 0) {
+        if (seasonNumber == null) {
             return false;
+        }
+        return admitSeasonRefreshInBackground(seriesTmdbId, seasonNumber, region, language)
+                == RepairAdmissionResult.ADMITTED;
+    }
+
+    public RepairAdmissionResult admitSeasonRefreshInBackground(
+            String seriesTmdbId, int seasonNumber, String region, String language) {
+        if (seriesTmdbId == null || seriesTmdbId.isBlank() || seasonNumber <= 0) {
+            return RepairAdmissionResult.ALREADY_ACTIVE_OR_BACKOFF;
         }
         CalendarScheduleKey key = new CalendarScheduleKey(
                 ContentType.SERIES, seriesTmdbId, language, region);
@@ -118,17 +133,31 @@ public class CalendarScheduleRefreshService {
     }
 
     public boolean refreshSeriesInBackground(String seriesTmdbId, String region, String language) {
+        return admitSeriesRefreshInBackground(seriesTmdbId, region, language)
+                == RepairAdmissionResult.ADMITTED;
+    }
+
+    public RepairAdmissionResult admitSeriesRefreshInBackground(String seriesTmdbId, String region, String language) {
+        if (seriesTmdbId == null || seriesTmdbId.isBlank()) {
+            return RepairAdmissionResult.ALREADY_ACTIVE_OR_BACKOFF;
+        }
         CalendarScheduleKey key = new CalendarScheduleKey(ContentType.SERIES, seriesTmdbId, language, region);
         return refreshInBackground(new RefreshKey(key, null, true), seriesRefreshBackoff);
     }
 
-    private boolean refreshInBackground(RefreshKey refreshKey, Cache<RefreshKey, Boolean> refreshBackoff) {
-        if (refreshBackoff.getIfPresent(refreshKey) != null || !repairAdmissions.tryAcquire()) {
-            return false;
+    private RepairAdmissionResult refreshInBackground(
+            RefreshKey refreshKey, Cache<RefreshKey, Boolean> refreshBackoff) {
+        if (refreshBackoff.getIfPresent(refreshKey) != null || refreshesInFlight.contains(refreshKey)) {
+            return RepairAdmissionResult.ALREADY_ACTIVE_OR_BACKOFF;
+        }
+        if (!repairAdmissions.tryAcquire()) {
+            return refreshesInFlight.contains(refreshKey)
+                    ? RepairAdmissionResult.ALREADY_ACTIVE_OR_BACKOFF
+                    : RepairAdmissionResult.CAPACITY_EXHAUSTED;
         }
         if (!refreshesInFlight.add(refreshKey)) {
             repairAdmissions.release();
-            return false;
+            return RepairAdmissionResult.ALREADY_ACTIVE_OR_BACKOFF;
         }
         try {
             CompletableFuture.runAsync(() -> {
@@ -144,13 +173,13 @@ public class CalendarScheduleRefreshService {
                     repairAdmissions.release();
                 }
             }, calendarScheduleRefreshExecutor);
-            return true;
+            return RepairAdmissionResult.ADMITTED;
         } catch (RejectedExecutionException exception) {
             refreshBackoff.put(refreshKey, true);
             refreshesInFlight.remove(refreshKey);
             repairAdmissions.release();
             log.warn("Calendar schedule repair was rejected for {}", refreshKey, exception);
-            return false;
+            return RepairAdmissionResult.CAPACITY_EXHAUSTED;
         }
     }
 

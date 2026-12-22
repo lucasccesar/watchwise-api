@@ -116,9 +116,11 @@ import org.springframework.data.domain.Sort;
 import org.springframework.test.util.ReflectionTestUtils;
 import tools.jackson.databind.ObjectMapper;
 
+import java.time.Clock;
+import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
-import java.time.Instant;
+import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -222,6 +224,9 @@ class DiaryEntryServiceImplTest {
     private SeriesProgressReadRepository seriesProgressReadRepository;
 
     @Mock
+    private Clock clock;
+
+    @Mock
     private SeriesProgressMetadataRefreshService seriesProgressMetadataRefreshService;
 
     @Mock
@@ -301,6 +306,8 @@ class DiaryEntryServiceImplTest {
 
     @BeforeEach
     void setUp() {
+        lenient().when(clock.instant()).thenReturn(Instant.parse("2027-01-02T01:30:00Z"));
+        lenient().when(clock.getZone()).thenReturn(ZoneOffset.UTC);
         preparedSeriesReferences.clear();
         preparedSeasonReferences.clear();
         preparedEpisodeReferences.clear();
@@ -1229,6 +1236,8 @@ class DiaryEntryServiceImplTest {
         verify(seriesProgressReadRepository, times(2)).findStartedCandidatesByUserId(
                 eq(lucasId), eq(SeriesProgressReadRepository.SeriesProgressSort.LAST_WATCHED),
                 eq(Sort.Direction.ASC), any(Pageable.class));
+        verify(seriesProgressMetadataRefreshService, times(2)).getSnapshotsForRead(
+                any(), eq(LocalDate.of(2027, 1, 2)));
     }
 
     @Test
