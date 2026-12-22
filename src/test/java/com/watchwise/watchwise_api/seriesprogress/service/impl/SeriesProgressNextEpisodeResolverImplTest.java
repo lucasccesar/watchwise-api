@@ -6,7 +6,8 @@ import com.watchwise.watchwise_api.common.tmdb.TmdbEpisodeSummary;
 import com.watchwise.watchwise_api.common.tmdb.TmdbLookupResult;
 import com.watchwise.watchwise_api.common.tmdb.TmdbSeasonFullDetails;
 import com.watchwise.watchwise_api.common.tmdb.TmdbSeasonSummary;
-import com.watchwise.watchwise_api.common.tmdb.TmdbTvFullDetails;
+import com.watchwise.watchwise_api.common.tmdb.TmdbTvDisplayDetails;
+import org.junit.jupiter.api.DisplayName;
 import com.watchwise.watchwise_api.diaryentry.dto.SeasonProgressDTO;
 import com.watchwise.watchwise_api.diaryentry.repository.WatchedEpisodeCoordinate;
 import com.watchwise.watchwise_api.seriesprogress.dto.ProgressEpisodeDTO;
@@ -19,7 +20,11 @@ import java.util.Set;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.mock;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 class SeriesProgressNextEpisodeResolverImplTest {
@@ -29,10 +34,11 @@ class SeriesProgressNextEpisodeResolverImplTest {
             new SeriesProgressNextEpisodeResolverImpl(tmdbClient);
 
     @Test
+    @DisplayName("[resolveNext] Should Return The First Unwatched Episode - When An Episode Was Skipped")
     void shouldReturnTheFirstUnwatchedEpisodeWhenAnEpisodeWasSkipped() {
-        TmdbTvFullDetails series = seriesWithSeasons(
+        TmdbTvDisplayDetails series = seriesWithSeasons(
                 new TmdbSeasonSummary(1, "Season 1", null, "2020-01-01", 3, null));
-        when(tmdbClient.getSeasonFullDetails("1399", 1, "en-US"))
+        when(tmdbClient.getSeasonEpisodeDetails("1399", 1, "en-US"))
                 .thenReturn(new TmdbLookupResult.Found<>(season(1,
                         episode(1, "One", "2020-01-01"),
                         episode(2, "Two", "2020-01-08"),
@@ -52,15 +58,18 @@ class SeriesProgressNextEpisodeResolverImplTest {
         assertThat(result.title()).isEqualTo("Two");
         assertThat(result.tmdbVoteAverage()).isEqualTo(8.4);
         assertThat(result.availableToWatch()).isTrue();
+        verify(tmdbClient).getSeasonEpisodeDetails("1399", 1, "en-US");
+        verify(tmdbClient, never()).getSeasonFullDetails(any(), anyInt(), any());
     }
 
     @Test
+    @DisplayName("[resolveNext] Should Return A Future Episode As Unavailable - When Completed Seasons Are Skipped")
     void shouldReturnAFutureEpisodeAsUnavailableAfterSkippingCompletedSeasons() {
-        TmdbTvFullDetails series = seriesWithSeasons(
+        TmdbTvDisplayDetails series = seriesWithSeasons(
                 new TmdbSeasonSummary(0, "Specials", null, null, 1, null),
                 new TmdbSeasonSummary(1, "Season 1", null, "2020-01-01", 1, null),
                 new TmdbSeasonSummary(2, "Season 2", null, "2099-01-01", 1, null));
-        when(tmdbClient.getSeasonFullDetails("1399", 2, "en-US"))
+        when(tmdbClient.getSeasonEpisodeDetails("1399", 2, "en-US"))
                 .thenReturn(new TmdbLookupResult.Found<>(season(2,
                         episode(1, "Future", "2099-01-08"))));
 
@@ -77,10 +86,11 @@ class SeriesProgressNextEpisodeResolverImplTest {
     }
 
     @Test
+    @DisplayName("[resolveNext] Should Return The Future Episode In The Current Season - When Released Episodes Are Watched")
     void shouldReturnFutureEpisodeInCurrentSeasonWhenAllReleasedEpisodesAreWatched() {
-        TmdbTvFullDetails series = seriesWithSeasons(
+        TmdbTvDisplayDetails series = seriesWithSeasons(
                 new TmdbSeasonSummary(1, "Season 1", null, "2020-01-01", 2, null));
-        when(tmdbClient.getSeasonFullDetails("1399", 1, "en-US"))
+        when(tmdbClient.getSeasonEpisodeDetails("1399", 1, "en-US"))
                 .thenReturn(new TmdbLookupResult.Found<>(season(1,
                         episode(1, "One", "2020-01-01"),
                         episode(2, "Future", "2099-01-08"))));
@@ -99,8 +109,9 @@ class SeriesProgressNextEpisodeResolverImplTest {
     }
 
     @Test
+    @DisplayName("[resolveNext] Should Return Null - When Every Regular Episode Is Watched")
     void shouldReturnNullWhenEveryRegularEpisodeIsWatched() {
-        TmdbTvFullDetails series = seriesWithSeasons(
+        TmdbTvDisplayDetails series = seriesWithSeasons(
                 new TmdbSeasonSummary(1, "Season 1", null, "2020-01-01", 2, null));
 
         ProgressEpisodeDTO result = resolver.resolveNext(
@@ -117,10 +128,11 @@ class SeriesProgressNextEpisodeResolverImplTest {
     }
 
     @Test
+    @DisplayName("[resolveNext] Should Return Null - When TMDB Does Not Have The Candidate Season")
     void shouldReturnNullWhenTmdbDoesNotHaveTheCandidateSeason() {
-        TmdbTvFullDetails series = seriesWithSeasons(
+        TmdbTvDisplayDetails series = seriesWithSeasons(
                 new TmdbSeasonSummary(1, "Season 1", null, "2020-01-01", 1, null));
-        when(tmdbClient.getSeasonFullDetails("1399", 1, "en-US"))
+        when(tmdbClient.getSeasonEpisodeDetails("1399", 1, "en-US"))
                 .thenReturn(new TmdbLookupResult.NotFound<>());
 
         ProgressEpisodeDTO result = resolver.resolveNext(
@@ -130,10 +142,11 @@ class SeriesProgressNextEpisodeResolverImplTest {
     }
 
     @Test
+    @DisplayName("[resolveNext] Should Propagate TmdbUnavailableException - When TMDB Is Unavailable For The Candidate Season")
     void shouldPropagateTmdbUnavailableForTheCandidateSeason() {
-        TmdbTvFullDetails series = seriesWithSeasons(
+        TmdbTvDisplayDetails series = seriesWithSeasons(
                 new TmdbSeasonSummary(1, "Season 1", null, "2020-01-01", 1, null));
-        when(tmdbClient.getSeasonFullDetails("1399", 1, "en-US"))
+        when(tmdbClient.getSeasonEpisodeDetails("1399", 1, "en-US"))
                 .thenReturn(new TmdbLookupResult.Unavailable<>());
 
         assertThatThrownBy(() -> resolver.resolveNext(
@@ -141,11 +154,8 @@ class SeriesProgressNextEpisodeResolverImplTest {
                 .isInstanceOf(TmdbUnavailableException.class);
     }
 
-    private TmdbTvFullDetails seriesWithSeasons(TmdbSeasonSummary... seasons) {
-        TmdbTvFullDetails series = mock(TmdbTvFullDetails.class);
-        when(series.id()).thenReturn("1399");
-        when(series.seasons()).thenReturn(List.of(seasons));
-        return series;
+    private TmdbTvDisplayDetails seriesWithSeasons(TmdbSeasonSummary... seasons) {
+        return new TmdbTvDisplayDetails("1399", "Series", null, null, null, List.of(seasons));
     }
 
     private TmdbSeasonFullDetails season(Integer seasonNumber, TmdbEpisodeSummary... episodes) {

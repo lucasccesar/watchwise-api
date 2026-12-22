@@ -121,6 +121,29 @@ public class SeriesProgressMetadataRefreshServiceImpl implements SeriesProgressM
     }
 
     @Override
+    public Map<String, Snapshot> getCachedSnapshotsAndWarmAsync(Collection<String> seriesTmdbIds, LocalDate today) {
+        Objects.requireNonNull(seriesTmdbIds, "seriesTmdbIds must not be null");
+        requireArguments("batch", today);
+        List<String> ids = seriesTmdbIds.stream()
+                .filter(Objects::nonNull)
+                .filter(id -> !id.isBlank())
+                .distinct()
+                .toList();
+        if (ids.isEmpty()) {
+            return Map.of();
+        }
+
+        Map<String, Snapshot> existing = readSnapshots(ids);
+        for (String seriesTmdbId : ids) {
+            Snapshot current = existing.get(seriesTmdbId);
+            if (!isFresh(current, today) && !isRetrySuppressed(seriesTmdbId, today)) {
+                scheduleRefresh(seriesTmdbId, today, current);
+            }
+        }
+        return Map.copyOf(existing);
+    }
+
+    @Override
     public Snapshot refresh(String seriesTmdbId, TmdbTvFullDetails tvDetails, LocalDate today) {
         requireArguments(seriesTmdbId, today);
         Objects.requireNonNull(tvDetails, "tvDetails must not be null");
@@ -400,7 +423,8 @@ public class SeriesProgressMetadataRefreshServiceImpl implements SeriesProgressM
     }
 
     private void markRetrySuppressed(String seriesTmdbId, LocalDate today, Snapshot previous) {
-        long retryDays = previous.series().totalKnownRuntime() != null ? 7 : 1;
+        long retryDays = previous != null && previous.series() != null
+                && previous.series().totalKnownRuntime() != null ? 7 : 1;
         retryAfter.put(seriesTmdbId, today.plusDays(retryDays));
     }
 

@@ -110,6 +110,7 @@ import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
+import org.springframework.data.domain.Slice;
 import org.springframework.data.domain.Sort;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -545,20 +546,22 @@ public class DiaryEntryServiceImpl implements DiaryEntryService {
             return List.of();
         }
 
-        List<SeriesProgressReadRepository.SeriesProgressCandidate> allRows =
-                seriesProgressReadRepository.findCandidatesByUserId(
-                        userId,
-                        SeriesProgressReadRepository.SeriesProgressSort.LAST_WATCHED,
-                        Sort.Direction.DESC,
-                        Pageable.unpaged())
-                        .getContent();
         List<SeriesInProgressResponseDTO> candidatesWithNextEpisode = new ArrayList<>(effectiveLimit);
-
-        for (int start = 0;
-                start < allRows.size() && candidatesWithNextEpisode.size() < effectiveLimit;
-                start += HOME_NEXT_EPISODES_BATCH_SIZE) {
-            int end = Math.min(start + HOME_NEXT_EPISODES_BATCH_SIZE, allRows.size());
-            List<SeriesProgressReadRepository.SeriesProgressCandidate> batch = allRows.subList(start, end);
+        Integer afterCompletionSortOrder = null;
+        LocalDate afterDate = null;
+        LocalDateTime afterCreatedAt = null;
+        String afterSeriesTmdbId = null;
+        while (candidatesWithNextEpisode.size() < effectiveLimit) {
+            Slice<SeriesProgressReadRepository.SeriesProgressCandidate> window =
+                    seriesProgressReadRepository.findHomeCandidateSliceAfterByUserId(
+                            userId,
+                            afterCompletionSortOrder,
+                            afterDate,
+                            afterCreatedAt,
+                            afterSeriesTmdbId,
+                            PageRequest.of(0, HOME_NEXT_EPISODES_BATCH_SIZE));
+            List<SeriesProgressReadRepository.SeriesProgressCandidate> batch = window.getContent();
+            if (batch.isEmpty()) break;
             List<SeriesInProgressResponseDTO> presented;
             try {
                 presented = assembleSeriesProgressRows(target, userId, batch, refreshSnapshots(batch), false).content();
@@ -575,6 +578,12 @@ public class DiaryEntryServiceImpl implements DiaryEntryService {
                     .filter(candidate -> candidate.nextEpisode() != null)
                     .limit(effectiveLimit - candidatesWithNextEpisode.size())
                     .toList());
+            if (!window.hasNext()) break;
+            SeriesProgressReadRepository.SeriesProgressCandidate lastCandidate = batch.getLast();
+            afterCompletionSortOrder = lastCandidate.getCompletionSortOrder();
+            afterDate = lastCandidate.getLastWatchedDate();
+            afterCreatedAt = lastCandidate.getLastWatchedCreatedAt();
+            afterSeriesTmdbId = lastCandidate.getSeriesTmdbId();
         }
 
         return List.copyOf(candidatesWithNextEpisode);
@@ -612,13 +621,31 @@ public class DiaryEntryServiceImpl implements DiaryEntryService {
                 seriesProgressReadRepository.findStartedCandidatesByUserId(
                         userId, effectiveSort, effectiveDirection, Pageable.unpaged());
         List<SeriesProgressReadRepository.SeriesProgressCandidate> allRows = allCandidates.getContent();
-        Map<String, SeriesProgressMetadataRefreshService.Snapshot> snapshots = refreshSnapshots(allRows);
-
-        Page<SeriesProgressReadRepository.SeriesProgressCandidate> page =
-                seriesProgressReadRepository.findStartedCandidatesByUserId(
-                        userId, effectiveSort, effectiveDirection, pageRequest);
+        List<SeriesProgressReadRepository.SeriesProgressCandidate> pageRows = pageRows(allRows, pageRequest);
+        Map<String, SeriesProgressMetadataRefreshService.Snapshot> pageSnapshots = refreshSnapshots(pageRows);
+        if (pageRefreshChangedSortKey(pageRows, pageSnapshots, effectiveSort)) {
+            allRows = seriesProgressReadRepository.findStartedCandidatesByUserId(
+                    userId, effectiveSort, effectiveDirection, Pageable.unpaged()).getContent();
+            pageRows = pageRows(allRows, pageRequest);
+            Set<String> alreadyRefreshed = pageSnapshots.keySet();
+            List<SeriesProgressReadRepository.SeriesProgressCandidate> rowsToRefresh = pageRows.stream()
+                    .filter(row -> !alreadyRefreshed.contains(row.getSeriesTmdbId()))
+                    .toList();
+            pageSnapshots = mergeSnapshots(pageSnapshots, refreshSnapshots(rowsToRefresh));
+        }
+        Set<String> pageSeriesIds = pageRows.stream()
+                .map(SeriesProgressReadRepository.SeriesProgressCandidate::getSeriesTmdbId)
+                .collect(Collectors.toSet());
+        List<String> offPageSeriesIds = allRows.stream()
+                .map(SeriesProgressReadRepository.SeriesProgressCandidate::getSeriesTmdbId)
+                .filter(seriesTmdbId -> !pageSeriesIds.contains(seriesTmdbId))
+                .distinct()
+                .toList();
+        Map<String, SeriesProgressMetadataRefreshService.Snapshot> snapshots = mergeSnapshots(
+                pageSnapshots, seriesProgressMetadataRefreshService.getCachedSnapshotsAndWarmAsync(
+                        offPageSeriesIds, LocalDate.now(clock)));
         AssembledSeriesProgress assembled = assembleSeriesProgressRows(
-                target, userId, page.getContent(), snapshots, true);
+                target, userId, pageRows, snapshots, true);
         List<SeriesInProgressResponseDTO> content = assembled.content().stream()
                 .map(seriesProgressAssembler::splitCompletedSeasonProgress)
                 .toList();
@@ -626,13 +653,81 @@ public class DiaryEntryServiceImpl implements DiaryEntryService {
 
         return new SeriesInProgressPageResponseDTO(
                 content,
-                page.getNumber() + 1,
-                page.getSize(),
-                page.getTotalElements(),
-                page.getTotalPages(),
-                page.hasNext(),
+                pageRequest.getPageNumber() + 1,
+                pageRequest.getPageSize(),
+                allRows.size(),
+                totalPages(allRows.size(), pageRequest.getPageSize()),
+                pageRequest.getOffset() + pageRows.size() < allRows.size(),
                 aggregate,
                 assembled.backdropPath());
+    }
+
+    private List<SeriesProgressReadRepository.SeriesProgressCandidate> pageRows(
+            List<SeriesProgressReadRepository.SeriesProgressCandidate> rows, PageRequest pageRequest) {
+        long offset = pageRequest.getOffset();
+        if (offset >= rows.size()) return List.of();
+        int start = (int) offset;
+        int end = (int) Math.min((long) rows.size(), offset + pageRequest.getPageSize());
+        return rows.subList(start, end);
+    }
+
+    private int totalPages(int totalElements, int pageSize) {
+        return totalElements == 0 ? 0 : (int) ((totalElements + (long) pageSize - 1) / pageSize);
+    }
+
+    private boolean pageRefreshChangedSortKey(
+            List<SeriesProgressReadRepository.SeriesProgressCandidate> rows,
+            Map<String, SeriesProgressMetadataRefreshService.Snapshot> snapshots,
+            SeriesProgressReadRepository.SeriesProgressSort sort) {
+        for (SeriesProgressReadRepository.SeriesProgressCandidate row : rows) {
+            SeriesProgressMetadataRefreshService.Snapshot snapshot = snapshots.get(row.getSeriesTmdbId());
+            SeriesProgressMetadataRefreshService.SeriesSnapshot series = snapshot == null ? null : snapshot.series();
+            if (series == null) continue;
+            if (completionSortOrder(row.getTotalReleasedEpisodeCount(), row.getWatchedEpisodeCount())
+                    != completionSortOrder(series.regularReleasedEpisodeCount(), row.getWatchedEpisodeCount())) {
+                return true;
+            }
+            boolean changed = switch (sort) {
+                case LAST_WATCHED -> false;
+                case LAST_RELEASED -> !Objects.equals(
+                        row.getLastReleasedEpisodeDate(), series.lastReleasedEpisodeDate());
+                case REMAINING_EPISODES -> !Objects.equals(
+                        row.getRemainingEpisodeCount(),
+                        remainingCount(series.regularReleasedEpisodeCount(), row.getWatchedEpisodeCount()));
+                case REMAINING_RUNTIME -> !Objects.equals(
+                        row.getRemainingRuntimeMinutes(), remainingRuntime(row, series.totalKnownRuntime()));
+            };
+            if (changed) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private int completionSortOrder(Integer totalReleasedEpisodes, Long watchedEpisodes) {
+        return totalReleasedEpisodes != null && totalReleasedEpisodes > 0 && watchedEpisodes != null
+                && watchedEpisodes >= totalReleasedEpisodes ? 1 : 0;
+    }
+
+    private Long remainingCount(Integer total, Long watched) {
+        return total == null || watched == null ? null : Math.max((long) total - watched, 0L);
+    }
+
+    private Long remainingRuntime(
+            SeriesProgressReadRepository.SeriesProgressCandidate row, Integer totalKnownRuntime) {
+        if (totalKnownRuntime == null || !Boolean.TRUE.equals(row.getWatchedRuntimeComplete())
+                || row.getWatchedRuntimeMinutes() == null) {
+            return null;
+        }
+        return Math.max((long) totalKnownRuntime - row.getWatchedRuntimeMinutes(), 0L);
+    }
+
+    private Map<String, SeriesProgressMetadataRefreshService.Snapshot> mergeSnapshots(
+            Map<String, SeriesProgressMetadataRefreshService.Snapshot> first,
+            Map<String, SeriesProgressMetadataRefreshService.Snapshot> second) {
+        Map<String, SeriesProgressMetadataRefreshService.Snapshot> merged = new LinkedHashMap<>(first);
+        if (second != null) merged.putAll(second);
+        return Map.copyOf(merged);
     }
 
     private AssembledSeriesProgress assembleSeriesProgressRows(

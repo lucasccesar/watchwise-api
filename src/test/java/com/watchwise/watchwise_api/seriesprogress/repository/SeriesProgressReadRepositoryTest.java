@@ -433,6 +433,21 @@ class SeriesProgressReadRepositoryTest {
                 lucas.getId(), SeriesProgressReadRepository.SeriesProgressSort.LAST_WATCHED, PageRequest.of(0, 10));
         assertThat(inProgressPage.getTotalElements()).isEqualTo(3L);
 
+        var firstWindow = seriesProgressReadRepository.findCandidateSliceByUserId(
+                lucas.getId(), SeriesProgressReadRepository.SeriesProgressSort.LAST_WATCHED,
+                Sort.Direction.DESC, PageRequest.of(0, 2));
+        var secondWindow = seriesProgressReadRepository.findCandidateSliceByUserId(
+                lucas.getId(), SeriesProgressReadRepository.SeriesProgressSort.LAST_WATCHED,
+                Sort.Direction.DESC, PageRequest.of(1, 2));
+        assertThat(firstWindow.getContent())
+                .extracting(SeriesProgressReadRepository.SeriesProgressCandidate::getSeriesTmdbId)
+                .containsExactly("1399", "1396");
+        assertThat(firstWindow.hasNext()).isTrue();
+        assertThat(secondWindow.getContent())
+                .extracting(SeriesProgressReadRepository.SeriesProgressCandidate::getSeriesTmdbId)
+                .containsExactly("1400");
+        assertThat(secondWindow.hasNext()).isFalse();
+
         var page = seriesProgressReadRepository.findStartedCandidatesByUserId(
                 lucas.getId(), SeriesProgressReadRepository.SeriesProgressSort.LAST_WATCHED, PageRequest.of(0, 10));
         assertThat(page.getContent()).extracting(SeriesProgressReadRepository.SeriesProgressCandidate::getSeriesTmdbId)
@@ -537,7 +552,11 @@ class SeriesProgressReadRepositoryTest {
                 .replace(":userId", "'" + lucas.getId() + "'::uuid")
                 .replace(":sort", "'LAST_WATCHED'")
                 .replace(":direction", "'DESC'")
-                .replace(":includeCompletedOrDropped", "true");
+                .replace(":includeCompletedOrDropped", "true")
+                .replace(":afterCompletionSortOrder", "NULL")
+                .replace(":afterDate", "NULL")
+                .replace(":afterCreatedAt", "NULL")
+                .replace(":afterSeriesTmdbId", "NULL");
 
         String plan = jdbcTemplate.queryForObject("EXPLAIN (FORMAT JSON) " + sql, String.class);
 
@@ -567,6 +586,62 @@ class SeriesProgressReadRepositoryTest {
                 assertThat(row.getWatchedEpisodeCount()).isEqualTo(3L);
             });
         }
+    }
+
+    @Test
+    @DisplayName("[findHomeCandidateSliceAfterByUserId] Should Not Skip Candidates - When A Prior Candidate Becomes Completed Between Windows")
+    void shouldNotSkipHomeCandidateWhenPriorCandidateBecomesCompletedBetweenWindows() {
+        saveProgressSeries("93001", 1, 2, 80, LocalDate.of(2024, 1, 1));
+        saveProgressSeries("93002", 1, 2, 80, LocalDate.of(2024, 1, 1));
+        saveProgressSeries("93003", 1, 2, 80, LocalDate.of(2024, 1, 1));
+        saveCompletion(saveContent("93001", ContentType.SERIES), "93001");
+        entityManager.clear();
+
+        var first = seriesProgressReadRepository.findHomeCandidateSliceAfterByUserId(
+                lucas.getId(), null, null, null, null, PageRequest.of(0, 1));
+
+        assertThat(first.getContent()).singleElement().satisfies(row -> {
+            assertThat(row.getSeriesTmdbId()).isEqualTo("93001");
+            assertThat(row.getLastWatchedDate()).isEqualTo(LocalDate.of(2024, 1, 1));
+            assertThat(row.getLastWatchedCreatedAt()).isNotNull();
+        });
+        assertThat(first.hasNext()).isTrue();
+
+        saveMetadata("93001", 1, 40, LocalDate.of(2024, 1, 1));
+        entityManager.clear();
+
+        SeriesProgressReadRepository.SeriesProgressCandidate cursor = first.getContent().getFirst();
+        var next = seriesProgressReadRepository.findHomeCandidateSliceAfterByUserId(
+                lucas.getId(), cursor.getCompletionSortOrder(), cursor.getLastWatchedDate(), cursor.getLastWatchedCreatedAt(),
+                cursor.getSeriesTmdbId(), PageRequest.of(0, 1));
+
+        assertThat(next.getContent()).extracting(SeriesProgressReadRepository.SeriesProgressCandidate::getSeriesTmdbId)
+                .containsExactly("93002");
+    }
+
+    @Test
+    @DisplayName("[findHomeCandidateSliceAfterByUserId] Should Keep Completion Group Order - When A Complete Candidate Has A Newer Watch Date")
+    void shouldKeepHomeCompletionGroupOrderWhenNextGroupHasNewerWatchDate() {
+        saveProgressSeries("93004", 1, 2, 80, LocalDate.of(2024, 1, 1));
+        saveProgressSeries("93005", 1, 1, 40, LocalDate.of(2024, 2, 1));
+        entityManager.clear();
+
+        var first = seriesProgressReadRepository.findHomeCandidateSliceAfterByUserId(
+                lucas.getId(), null, null, null, null, PageRequest.of(0, 1));
+        assertThat(first.getContent()).singleElement().satisfies(row -> {
+            assertThat(row.getSeriesTmdbId()).isEqualTo("93004");
+            assertThat(row.getCompletionSortOrder()).isZero();
+        });
+
+        SeriesProgressReadRepository.SeriesProgressCandidate cursor = first.getContent().getFirst();
+        var next = seriesProgressReadRepository.findHomeCandidateSliceAfterByUserId(
+                lucas.getId(), cursor.getCompletionSortOrder(), cursor.getLastWatchedDate(),
+                cursor.getLastWatchedCreatedAt(), cursor.getSeriesTmdbId(), PageRequest.of(0, 1));
+
+        assertThat(next.getContent()).singleElement().satisfies(row -> {
+            assertThat(row.getSeriesTmdbId()).isEqualTo("93005");
+            assertThat(row.getCompletionSortOrder()).isEqualTo(1);
+        });
     }
 
     @Test

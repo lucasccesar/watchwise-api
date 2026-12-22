@@ -6,7 +6,7 @@ import com.watchwise.watchwise_api.common.tmdb.TmdbEpisodeSummary;
 import com.watchwise.watchwise_api.common.tmdb.TmdbLookupResult;
 import com.watchwise.watchwise_api.common.tmdb.TmdbSeasonFullDetails;
 import com.watchwise.watchwise_api.common.tmdb.TmdbSeasonSummary;
-import com.watchwise.watchwise_api.common.tmdb.TmdbTvFullDetails;
+import com.watchwise.watchwise_api.common.tmdb.TmdbTvDisplayDetails;
 import com.watchwise.watchwise_api.diaryentry.dto.SeasonProgressDTO;
 import com.watchwise.watchwise_api.diaryentry.repository.WatchedEpisodeCoordinate;
 import com.watchwise.watchwise_api.seriesprogress.dto.ProgressEpisodeDTO;
@@ -32,7 +32,7 @@ public class SeriesProgressNextEpisodeResolverImpl implements SeriesProgressNext
 
     @Override
     public ProgressEpisodeDTO resolveNext(
-            TmdbTvFullDetails seriesDetails,
+            TmdbTvDisplayDetails seriesDetails,
             String language,
             List<SeasonProgressDTO> seasonProgress,
             Set<WatchedEpisodeCoordinate> watchedCoordinates,
@@ -76,7 +76,7 @@ public class SeriesProgressNextEpisodeResolverImpl implements SeriesProgressNext
             Set<WatchedEpisodeCoordinate> watchedCoordinates,
             LocalDate today) {
         TmdbLookupResult<TmdbSeasonFullDetails> lookup = tmdbClient
-                .getSeasonFullDetails(seriesTmdbId, seasonNumber, language);
+                .getSeasonEpisodeDetails(seriesTmdbId, seasonNumber, language);
         if (lookup instanceof TmdbLookupResult.Unavailable<TmdbSeasonFullDetails>) {
             throw new TmdbUnavailableException("TMDB is unavailable while resolving the next episode");
         }

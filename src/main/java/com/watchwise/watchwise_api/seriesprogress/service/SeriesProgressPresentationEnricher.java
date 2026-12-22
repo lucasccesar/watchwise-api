@@ -6,7 +6,7 @@ import com.watchwise.watchwise_api.common.tmdb.TmdbClient;
 import com.watchwise.watchwise_api.common.tmdb.TmdbEpisodeFullDetails;
 import com.watchwise.watchwise_api.common.tmdb.TmdbImagePathBuilder;
 import com.watchwise.watchwise_api.common.tmdb.TmdbLookupResult;
-import com.watchwise.watchwise_api.common.tmdb.TmdbTvFullDetails;
+import com.watchwise.watchwise_api.common.tmdb.TmdbTvDisplayDetails;
 import com.watchwise.watchwise_api.diaryentry.dto.SeasonProgressDTO;
 import com.watchwise.watchwise_api.diaryentry.repository.WatchedEpisodeCoordinate;
 import com.watchwise.watchwise_api.seriesprogress.dto.ProgressEpisodeDTO;
@@ -15,8 +15,9 @@ import com.watchwise.watchwise_api.user.entity.User;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.stereotype.Component;
 
-import java.time.LocalDate;
 import java.time.Clock;
+import java.time.LocalDate;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -25,7 +26,6 @@ import java.util.concurrent.CompletionException;
 import java.util.concurrent.Executor;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
@@ -41,7 +41,7 @@ public class SeriesProgressPresentationEnricher {
 
     public SeriesProgressPresentationEnricher(
             TmdbClient tmdbClient, SeriesProgressNextEpisodeResolver nextEpisodeResolver,
-            @Qualifier("contentCardMetadataResolutionExecutor") Executor metadataExecutor,
+            @Qualifier("homeNextEpisodeExecutor") Executor metadataExecutor,
             Clock clock) {
         this.tmdbClient = tmdbClient;
         this.nextEpisodeResolver = nextEpisodeResolver;
@@ -63,18 +63,31 @@ public class SeriesProgressPresentationEnricher {
                         WatchedEpisodeCoordinate::seriesTmdbId,
                         Collectors.toUnmodifiableSet()));
 
-        var pending = pageRows.stream().collect(Collectors.toMap(
-                SeriesProgressReadRepository.SeriesProgressCandidate::getSeriesTmdbId,
-                row -> resolveAsync(() -> enrichOne(
+        Map<String, SeriesProgressReadRepository.SeriesProgressCandidate> uniqueRows = new LinkedHashMap<>();
+        for (SeriesProgressReadRepository.SeriesProgressCandidate row : pageRows) {
+            uniqueRows.putIfAbsent(row.getSeriesTmdbId(), row);
+        }
+        Map<String, CompletableFuture<Enrichment>> pending = new LinkedHashMap<>();
+        uniqueRows.forEach((seriesTmdbId, row) -> pending.put(seriesTmdbId,
+                resolveAsync(() -> enrichOne(
                         row, language, today, seasonProgressBySeries, coordinatesBySeries, includeLastWatchedTitle))));
         try {
-            return pending.keySet().stream().collect(Collectors.toUnmodifiableMap(
-                    Function.identity(), id -> pending.get(id).join()));
+            Map<String, Enrichment> result = new LinkedHashMap<>();
+            pending.forEach((seriesTmdbId, future) -> result.put(seriesTmdbId, future.join()));
+            return Map.copyOf(result);
         } catch (CompletionException failed) {
+            cancelPending(pending);
             if (failed.getCause() instanceof Error fatal) throw fatal;
             if (failed.getCause() instanceof RuntimeException cause) throw cause;
             throw failed;
+        } catch (RuntimeException | Error failed) {
+            cancelPending(pending);
+            throw failed;
         }
+    }
+
+    private void cancelPending(Map<String, CompletableFuture<Enrichment>> pending) {
+        pending.values().forEach(future -> future.cancel(true));
     }
 
     private CompletableFuture<Enrichment> resolveAsync(Supplier<Enrichment> lookup) {
@@ -83,7 +96,9 @@ public class SeriesProgressPresentationEnricher {
         var task = new ShutdownAwareRunnable() {
             @Override
             public void run() {
+                if (result.isCancelled()) return;
                 started.set(true);
+                if (result.isCancelled()) return;
                 try {
                     result.complete(lookup.get());
                 } catch (RuntimeException | Error failed) {
@@ -117,12 +132,12 @@ public class SeriesProgressPresentationEnricher {
             Map<String, Set<WatchedEpisodeCoordinate>> coordinatesBySeries,
             boolean includeLastWatchedTitle) {
         String seriesTmdbId = row.getSeriesTmdbId();
-        TmdbLookupResult<TmdbTvFullDetails> seriesLookup = tmdbClient.getTvFullDetails(seriesTmdbId, language);
-        if (!(seriesLookup instanceof TmdbLookupResult.Found<TmdbTvFullDetails> found)) {
+        TmdbLookupResult<TmdbTvDisplayDetails> seriesLookup = tmdbClient.getTvDisplayDetails(seriesTmdbId, language);
+        if (!(seriesLookup instanceof TmdbLookupResult.Found<TmdbTvDisplayDetails> found)) {
             return UNAVAILABLE;
         }
 
-        TmdbTvFullDetails series = found.value();
+        TmdbTvDisplayDetails series = found.value();
         String lastEpisodeTitle = includeLastWatchedTitle ? resolveLastEpisodeTitle(row, language) : null;
         ProgressEpisodeDTO nextEpisode = null;
         try {

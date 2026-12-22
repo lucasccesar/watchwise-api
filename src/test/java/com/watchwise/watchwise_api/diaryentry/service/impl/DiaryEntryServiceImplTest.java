@@ -112,6 +112,7 @@ import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
+import org.springframework.data.domain.SliceImpl;
 import org.springframework.data.domain.Sort;
 import org.springframework.test.util.ReflectionTestUtils;
 import tools.jackson.databind.ObjectMapper;
@@ -130,6 +131,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
@@ -143,6 +145,7 @@ import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyCollection;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anySet;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.atLeastOnce;
@@ -1233,11 +1236,96 @@ class DiaryEntryServiceImplTest {
 
         assertThat(ascending.content()).extracting(SeriesInProgressResponseDTO::seriesTmdbId)
                 .containsExactly("off-page", "b");
-        verify(seriesProgressReadRepository, times(2)).findStartedCandidatesByUserId(
+        verify(seriesProgressReadRepository).findStartedCandidatesByUserId(
                 eq(lucasId), eq(SeriesProgressReadRepository.SeriesProgressSort.LAST_WATCHED),
                 eq(Sort.Direction.ASC), any(Pageable.class));
         verify(seriesProgressMetadataRefreshService, times(2)).getSnapshotsForRead(
                 any(), eq(LocalDate.of(2027, 1, 2)));
+    }
+
+    @Test
+    @DisplayName("[getSeriesInProgress] Should Query Candidates Once And Refresh Only The Current Page - When Building The Aggregate")
+    void shouldQueryStartedCandidatesOnceAndRefreshOnlyCurrentPageSynchronouslyWhenLoadingSeriesInProgress() {
+        List<SeriesProgressReadRepository.SeriesProgressCandidate> candidates = List.of(
+                progressCandidate("a", 1L, 20L, 1, 1, LocalDate.of(2026, 9, 20), 1, 1, 5, 100,
+                        LocalDate.of(2026, 9, 22), 4L, 80L),
+                progressCandidate("b", 1L, 20L, 1, 1, LocalDate.of(2026, 9, 19), 1, 1, 4, 80,
+                        LocalDate.of(2026, 9, 21), 3L, 60L),
+                progressCandidate("c", 2L, 40L, 2, 1, LocalDate.of(2026, 9, 18), 2, 1, 3, 60,
+                        LocalDate.of(2026, 9, 20), 1L, 20L));
+        when(userRepository.findById(lucasId)).thenReturn(Optional.of(lucas));
+        when(seriesProgressReadRepository.findStartedCandidatesByUserId(
+                eq(lucasId), eq(SeriesProgressReadRepository.SeriesProgressSort.LAST_WATCHED),
+                eq(Sort.Direction.DESC), any(Pageable.class)))
+                .thenAnswer(invocation -> candidatesPage(invocation.getArgument(3), candidates, false));
+        when(seriesProgressReadRepository.findStartedGlobalTotalsByUserId(lucasId))
+                .thenReturn(seriesProgressTotals(4L, 80L));
+        when(seriesProgressMetadataRefreshService.getSnapshotsForRead(eq(List.of("a", "b")), any()))
+                .thenReturn(Map.of("a", snapshot("a"), "b", snapshot("b")));
+        when(seriesProgressMetadataRefreshService.getCachedSnapshotsAndWarmAsync(eq(List.of("c")), any()))
+                .thenReturn(Map.of("c", snapshot("c")));
+
+        SeriesInProgressPageResponseDTO result = diaryEntryService.getSeriesInProgress(
+                lucasId, lucasId, 1, 2,
+                SeriesProgressReadRepository.SeriesProgressSort.LAST_WATCHED, Sort.Direction.DESC);
+
+        assertThat(result.content()).extracting(SeriesInProgressResponseDTO::seriesTmdbId)
+                .containsExactly("a", "b");
+        assertThat(result.aggregate().totalSeriesCount()).isEqualTo(3L);
+        assertThat(result.aggregate().totalReleasedEpisodeCount()).isEqualTo(12L);
+        verify(seriesProgressReadRepository, times(1)).findStartedCandidatesByUserId(
+                eq(lucasId), eq(SeriesProgressReadRepository.SeriesProgressSort.LAST_WATCHED),
+                eq(Sort.Direction.DESC), argThat(Pageable::isUnpaged));
+        verify(seriesProgressMetadataRefreshService).getSnapshotsForRead(eq(List.of("a", "b")), any());
+        verify(seriesProgressMetadataRefreshService).getCachedSnapshotsAndWarmAsync(eq(List.of("c")), any());
+        verifyNoMoreInteractions(seriesProgressMetadataRefreshService);
+    }
+
+    @Test
+    @DisplayName("[getSeriesInProgress] Should Requery Ordering After A Page Refresh Changes Its Sort Key - When Sorting By Remaining Episodes")
+    void shouldRequeryWhenCurrentPageSnapshotChangesRemainingEpisodeSortKey() {
+        SeriesProgressReadRepository.SeriesProgressCandidate first = progressCandidate(
+                "a", 1L, 20L, 1, 1, LocalDate.of(2026, 9, 20), 1, 1, 5, 100,
+                LocalDate.of(2026, 9, 22), 4L, 80L);
+        SeriesProgressReadRepository.SeriesProgressCandidate second = progressCandidate(
+                "b", 1L, 20L, 1, 1, LocalDate.of(2026, 9, 19), 1, 1, 4, 80,
+                LocalDate.of(2026, 9, 21), 3L, 60L);
+        SeriesProgressReadRepository.SeriesProgressCandidate third = progressCandidate(
+                "c", 1L, 20L, 1, 1, LocalDate.of(2026, 9, 18), 1, 1, 3, 60,
+                LocalDate.of(2026, 9, 20), 2L, 40L);
+        List<SeriesProgressReadRepository.SeriesProgressCandidate> initialRows = List.of(first, second, third);
+        List<SeriesProgressReadRepository.SeriesProgressCandidate> reorderedRows = List.of(second, first, third);
+        AtomicInteger candidateReads = new AtomicInteger();
+        when(userRepository.findById(lucasId)).thenReturn(Optional.of(lucas));
+        when(seriesProgressReadRepository.findStartedCandidatesByUserId(
+                eq(lucasId), eq(SeriesProgressReadRepository.SeriesProgressSort.REMAINING_EPISODES),
+                eq(Sort.Direction.ASC), any(Pageable.class)))
+                .thenAnswer(invocation -> new PageImpl<>(candidateReads.getAndIncrement() == 0
+                        ? initialRows : reorderedRows));
+        when(seriesProgressReadRepository.findStartedGlobalTotalsByUserId(lucasId))
+                .thenReturn(seriesProgressTotals(3L, 60L));
+        SeriesProgressMetadataRefreshService.Snapshot changedFirstSnapshot =
+                new SeriesProgressMetadataRefreshService.Snapshot(
+                        new SeriesProgressMetadataRefreshService.SeriesSnapshot(
+                                "a", 1, 100, 5, LocalDate.of(2026, 9, 22),
+                                LocalDateTime.now(), LocalDateTime.now()), List.of());
+        when(seriesProgressMetadataRefreshService.getSnapshotsForRead(eq(List.of("a")), any()))
+                .thenReturn(Map.of("a", changedFirstSnapshot));
+        when(seriesProgressMetadataRefreshService.getSnapshotsForRead(eq(List.of("b")), any()))
+                .thenReturn(Map.of("b", snapshot("b")));
+        when(seriesProgressMetadataRefreshService.getCachedSnapshotsAndWarmAsync(eq(List.of("a", "c")), any()))
+                .thenReturn(Map.of("a", changedFirstSnapshot, "c", snapshot("c")));
+
+        SeriesInProgressPageResponseDTO result = diaryEntryService.getSeriesInProgress(
+                lucasId, lucasId, 1, 1,
+                SeriesProgressReadRepository.SeriesProgressSort.REMAINING_EPISODES, Sort.Direction.ASC);
+
+        assertThat(result.content()).extracting(SeriesInProgressResponseDTO::seriesTmdbId).containsExactly("b");
+        verify(seriesProgressReadRepository, times(2)).findStartedCandidatesByUserId(
+                eq(lucasId), eq(SeriesProgressReadRepository.SeriesProgressSort.REMAINING_EPISODES),
+                eq(Sort.Direction.ASC), argThat(Pageable::isUnpaged));
+        verify(seriesProgressMetadataRefreshService).getSnapshotsForRead(eq(List.of("a")), any());
+        verify(seriesProgressMetadataRefreshService).getSnapshotsForRead(eq(List.of("b")), any());
     }
 
     @Test
@@ -1248,9 +1336,9 @@ class DiaryEntryServiceImplTest {
                 .map(id -> progressCandidate(id, 1L, 60L, 1, 1, LocalDate.of(2026, 9, 21),
                         1, 1, 2, 120, LocalDate.of(2026, 9, 22), 1L, 60L))
                 .toList();
-        when(seriesProgressReadRepository.findCandidatesByUserId(lucasId,
-                SeriesProgressReadRepository.SeriesProgressSort.LAST_WATCHED, Sort.Direction.DESC, Pageable.unpaged()))
-                .thenReturn(new PageImpl<>(candidates));
+        when(seriesProgressReadRepository.findHomeCandidateSliceAfterByUserId(
+                lucasId, null, null, null, null, PageRequest.of(0, 4)))
+                .thenReturn(new SliceImpl<>(candidates.subList(0, 4), PageRequest.of(0, 4), true));
         when(seriesProgressMetadataRefreshService.getSnapshotsForRead(any(), any())).thenReturn(Map.of());
         when(seriesProgressPresentationEnricher.enrich(any(), any(), any(), any(), eq(false)))
                 .thenReturn(seriesIds.stream().collect(Collectors.toMap(id -> id, id ->
@@ -1262,6 +1350,9 @@ class DiaryEntryServiceImplTest {
         var firstBatch = seriesIds.subList(0, 4);
         assertThat(result).extracting(SeriesInProgressResponseDTO::seriesTmdbId).containsExactlyElementsOf(firstBatch);
         verify(seriesProgressMetadataRefreshService).getSnapshotsForRead(eq(firstBatch), any());
+        verify(seriesProgressReadRepository).findHomeCandidateSliceAfterByUserId(
+                eq(lucasId), isNull(), isNull(), isNull(), isNull(),
+                argThat(pageable -> pageable.getPageNumber() == 0 && pageable.getPageSize() == 4));
         verifyNoMoreInteractions(seriesProgressMetadataRefreshService);
     }
 
@@ -1700,9 +1791,10 @@ class DiaryEntryServiceImplTest {
     void shouldUseDefaultPageWhenPageNumberIsNullForSeriesInProgress() {
         when(userRepository.findById(lucasId)).thenReturn(Optional.of(lucas));
 
-        diaryEntryService.getSeriesInProgress(lucasId, lucasId, null, 10);
+        SeriesInProgressPageResponseDTO result = diaryEntryService.getSeriesInProgress(
+                lucasId, lucasId, null, 10, null, null);
 
-        assertThat(captureRequestedProgressPage()).satisfies(page -> assertThat(page.getPageNumber()).isZero());
+        assertThat(result.page()).isEqualTo(1);
     }
 
     @Test
@@ -1710,9 +1802,10 @@ class DiaryEntryServiceImplTest {
     void shouldUsePageNumberMinusOneWhenPageNumberIsPositiveForSeriesInProgress() {
         when(userRepository.findById(lucasId)).thenReturn(Optional.of(lucas));
 
-        diaryEntryService.getSeriesInProgress(lucasId, lucasId, 3, 10);
+        SeriesInProgressPageResponseDTO result = diaryEntryService.getSeriesInProgress(
+                lucasId, lucasId, 3, 10, null, null);
 
-        assertThat(captureRequestedProgressPage()).satisfies(page -> assertThat(page.getPageNumber()).isEqualTo(2));
+        assertThat(result.page()).isEqualTo(3);
     }
 
     @Test
@@ -1731,10 +1824,10 @@ class DiaryEntryServiceImplTest {
     void shouldUseDefaultPageSizeWhenPageSizeIsNullForSeriesInProgress() {
         when(userRepository.findById(lucasId)).thenReturn(Optional.of(lucas));
 
-        diaryEntryService.getSeriesInProgress(lucasId, lucasId, 1, null);
+        SeriesInProgressPageResponseDTO result = diaryEntryService.getSeriesInProgress(
+                lucasId, lucasId, 1, null, null, null);
 
-        assertThat(captureRequestedProgressPage())
-                .satisfies(page -> assertThat(page.getPageSize()).isEqualTo(PageRequestFactory.DEFAULT_PAGE_SIZE));
+        assertThat(result.size()).isEqualTo(PageRequestFactory.DEFAULT_PAGE_SIZE);
     }
 
     @Test
@@ -1742,10 +1835,10 @@ class DiaryEntryServiceImplTest {
     void shouldClampPageSizeToMaxLimitWhenPageSizeExceedsLimitForSeriesInProgress() {
         when(userRepository.findById(lucasId)).thenReturn(Optional.of(lucas));
 
-        diaryEntryService.getSeriesInProgress(lucasId, lucasId, 1, 1001);
+        SeriesInProgressPageResponseDTO result = diaryEntryService.getSeriesInProgress(
+                lucasId, lucasId, 1, 1001, null, null);
 
-        assertThat(captureRequestedProgressPage())
-                .satisfies(page -> assertThat(page.getPageSize()).isEqualTo(PageRequestFactory.MAX_PAGE_SIZE));
+        assertThat(result.size()).isEqualTo(PageRequestFactory.MAX_PAGE_SIZE);
     }
 
     @Test
@@ -1773,15 +1866,6 @@ class DiaryEntryServiceImplTest {
     private DiaryEntryRepository.SeriesInProgress seriesInProgress(
             String seriesTmdbId, Integer maxSeasonNumber, Integer maxEpisodeNumber, LocalDate lastWatchedDate) {
         return seriesInProgress(seriesTmdbId, null, maxSeasonNumber, maxEpisodeNumber, lastWatchedDate);
-    }
-
-    private PageRequest captureRequestedProgressPage() {
-        ArgumentCaptor<Pageable> captor = ArgumentCaptor.forClass(Pageable.class);
-        verify(seriesProgressReadRepository, times(2)).findStartedCandidatesByUserId(
-                eq(lucasId), any(SeriesProgressReadRepository.SeriesProgressSort.class),
-                any(Sort.Direction.class), captor.capture());
-        assertThat(captor.getAllValues().getFirst().isUnpaged()).isTrue();
-        return (PageRequest) captor.getAllValues().get(1);
     }
 
     private Page<SeriesProgressReadRepository.SeriesProgressCandidate> candidatesPage(
@@ -1842,6 +1926,17 @@ class DiaryEntryServiceImplTest {
             @Override
             public LocalDate getLastWatchedDate() {
                 return lastWatchedDate;
+            }
+
+            @Override
+            public LocalDateTime getLastWatchedCreatedAt() {
+                return lastWatchedDate == null ? null : lastWatchedDate.atTime(12, 0);
+            }
+
+            @Override
+            public Integer getCompletionSortOrder() {
+                return totalReleasedEpisodeCount != null && totalReleasedEpisodeCount > 0
+                        && watchedEpisodeCount >= totalReleasedEpisodeCount ? 1 : 0;
             }
 
             @Override

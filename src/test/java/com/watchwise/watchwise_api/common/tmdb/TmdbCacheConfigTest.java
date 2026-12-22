@@ -1,6 +1,8 @@
 package com.watchwise.watchwise_api.common.tmdb;
 
 import com.watchwise.watchwise_api.common.cache.TestCacheFactory;
+import com.watchwise.watchwise_api.common.concurrent.ShutdownAwareRunnable;
+import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 import java.util.concurrent.CountDownLatch;
@@ -39,6 +41,41 @@ class TmdbCacheConfigTest {
         } finally {
             executor.shutdownNow();
             assertThat(executor.awaitTermination(1, TimeUnit.SECONDS)).isTrue();
+        }
+    }
+
+    @Test
+    @DisplayName("[homeNextEpisodeExecutor] Should Bound Workers And Queue And Signal Shutdown Rejection - When Executor Is Stopped")
+    void shouldBoundHomeNextEpisodeExecutorAndSignalShutdownRejectionWhenExecutorIsStopped() {
+        ExecutorService executor = new TmdbCacheConfig(TestCacheFactory.entries()).homeNextEpisodeExecutor();
+        AtomicBoolean rejectedOnShutdown = new AtomicBoolean();
+        try {
+            assertThat(executor).isInstanceOf(ThreadPoolExecutor.class);
+            ThreadPoolExecutor pool = (ThreadPoolExecutor) executor;
+            assertThat(pool.getCorePoolSize()).isEqualTo(4);
+            assertThat(pool.getMaximumPoolSize()).isEqualTo(4);
+            assertThat(pool.getQueue().remainingCapacity()).isEqualTo(50);
+
+            pool.shutdown();
+            pool.execute(new ShutdownAwareRunnable() {
+                @Override
+                public void run() {
+                }
+
+                @Override
+                public boolean hasStarted() {
+                    return false;
+                }
+
+                @Override
+                public void onShutdownRejection() {
+                    rejectedOnShutdown.set(true);
+                }
+            });
+
+            assertThat(rejectedOnShutdown).isTrue();
+        } finally {
+            executor.shutdownNow();
         }
     }
 

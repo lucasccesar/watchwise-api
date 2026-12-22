@@ -29,6 +29,7 @@ public class TmdbCacheConfig {
     private static final int CONTENT_RELEASE_DATE_SNAPSHOT_REFRESH_THREAD_POOL_SIZE = 4;
     private static final int CONTENT_RELEASE_DATE_SNAPSHOT_RESOLUTION_THREAD_POOL_SIZE = 4;
     private static final int HOME_NEXT_EPISODE_THREAD_POOL_SIZE = 4;
+    private static final int HOME_NEXT_EPISODE_QUEUE_CAPACITY = 50;
     private static final int CONTENT_CARD_METADATA_RESOLUTION_THREAD_POOL_SIZE = 8;
     private static final int CONTENT_CARD_METADATA_RESOLUTION_QUEUE_CAPACITY = 50;
     private static final int EPISODE_RATINGS_METADATA_THREAD_POOL_SIZE = 4;
@@ -203,7 +204,13 @@ public class TmdbCacheConfig {
 
     @Bean(destroyMethod = "shutdown")
     public ExecutorService homeNextEpisodeExecutor() {
-        return Executors.newFixedThreadPool(HOME_NEXT_EPISODE_THREAD_POOL_SIZE);
+        return new ThreadPoolExecutor(
+                HOME_NEXT_EPISODE_THREAD_POOL_SIZE,
+                HOME_NEXT_EPISODE_THREAD_POOL_SIZE,
+                0L,
+                TimeUnit.MILLISECONDS,
+                new ArrayBlockingQueue<>(HOME_NEXT_EPISODE_QUEUE_CAPACITY),
+                shutdownAwareCallerRunsPolicy());
     }
 
     @Bean(destroyMethod = "shutdown")
@@ -214,30 +221,32 @@ public class TmdbCacheConfig {
                 0L,
                 TimeUnit.MILLISECONDS,
                 new ArrayBlockingQueue<>(CONTENT_CARD_METADATA_RESOLUTION_QUEUE_CAPACITY),
-                new ThreadPoolExecutor.CallerRunsPolicy() {
-                    @Override
-                    public void rejectedExecution(Runnable task, ThreadPoolExecutor executor) {
-                        if (executor.isShutdown()) {
-                            if (task instanceof ShutdownAwareRunnable shutdownAwareTask) {
-                                rejectIfNotStarted(shutdownAwareTask);
-                            }
-                            return;
-                        }
-                        try {
-                            super.rejectedExecution(task, executor);
-                        } finally {
-                            if (executor.isShutdown() && task instanceof ShutdownAwareRunnable shutdownAwareTask) {
-                                rejectIfNotStarted(shutdownAwareTask);
-                            }
-                        }
-                    }
+                shutdownAwareCallerRunsPolicy());
+    }
 
-                    private void rejectIfNotStarted(ShutdownAwareRunnable task) {
-                        if (!task.hasStarted()) {
-                            task.onShutdownRejection();
-                        }
+    private ThreadPoolExecutor.CallerRunsPolicy shutdownAwareCallerRunsPolicy() {
+        return new ThreadPoolExecutor.CallerRunsPolicy() {
+            @Override
+            public void rejectedExecution(Runnable task, ThreadPoolExecutor executor) {
+                if (executor.isShutdown()) {
+                    rejectIfNotStarted(task);
+                    return;
+                }
+                try {
+                    super.rejectedExecution(task, executor);
+                } finally {
+                    if (executor.isShutdown()) {
+                        rejectIfNotStarted(task);
                     }
-                });
+                }
+            }
+
+            private void rejectIfNotStarted(Runnable task) {
+                if (task instanceof ShutdownAwareRunnable shutdownAwareTask && !shutdownAwareTask.hasStarted()) {
+                    shutdownAwareTask.onShutdownRejection();
+                }
+            }
+        };
     }
 
     @Bean(destroyMethod = "shutdown")

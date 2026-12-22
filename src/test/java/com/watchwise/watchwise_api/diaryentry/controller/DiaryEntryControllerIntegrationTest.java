@@ -15,6 +15,7 @@ import com.watchwise.watchwise_api.common.tmdb.TmdbLookupResult;
 import com.watchwise.watchwise_api.common.tmdb.TmdbMovieFullDetails;
 import com.watchwise.watchwise_api.common.tmdb.TmdbSeasonFullDetails;
 import com.watchwise.watchwise_api.common.tmdb.TmdbSeasonSummary;
+import com.watchwise.watchwise_api.common.tmdb.TmdbTvDisplayDetails;
 import com.watchwise.watchwise_api.common.tmdb.TmdbTvFullDetails;
 import com.watchwise.watchwise_api.content.dto.ContentRefCreationDTO;
 import com.watchwise.watchwise_api.content.entity.Content;
@@ -486,6 +487,15 @@ class DiaryEntryControllerIntegrationTest {
                 null, null, null, null, null, null, null, null, null, null));
     }
 
+    private TmdbLookupResult<TmdbTvDisplayDetails> foundDisplayTv(
+            String seriesTmdbId, int specialsEpisodeCount, int regularEpisodeCount) {
+        return new TmdbLookupResult.Found<>(new TmdbTvDisplayDetails(
+                seriesTmdbId, null, null, null, null,
+                List.of(
+                        new TmdbSeasonSummary(0, "Specials", null, null, specialsEpisodeCount, null),
+                        new TmdbSeasonSummary(1, "Season 1", null, null, regularEpisodeCount, null))));
+    }
+
     private TmdbLookupResult<TmdbSeasonFullDetails> foundSeason(int seasonNumber, TmdbEpisodeSummary... episodes) {
         return new TmdbLookupResult.Found<>(new TmdbSeasonFullDetails(
                 null, null, null, null, null, seasonNumber, List.of(episodes), null, null));
@@ -926,6 +936,13 @@ class DiaryEntryControllerIntegrationTest {
                             .mapToObj(n -> new TmdbEpisodeSummary(n, null, "Episode " + n,
                                     available.toString(), 20, null, null))
                             .toArray(TmdbEpisodeSummary[]::new)));
+            when(tmdbClient.getTvDisplayDetails(eq(series), any()))
+                    .thenReturn(foundDisplayTv(series, 1, 3));
+            when(tmdbClient.getSeasonEpisodeDetails(eq(series), eq(1), any()))
+                    .thenReturn(foundSeason(1, IntStream.rangeClosed(1, 3)
+                            .mapToObj(n -> new TmdbEpisodeSummary(n, null, "Episode " + n,
+                                    available.toString(), 20, null, null))
+                            .toArray(TmdbEpisodeSummary[]::new)));
             persistFreshSnapshot(series, 3, 60, 1, 20);
         }
         DiaryEntry older = persistEntry(entity, persistEpisodeWithRuntime("home-progress-older", 1, 1, 20));
@@ -1134,7 +1151,7 @@ class DiaryEntryControllerIntegrationTest {
     }
 
     @Test
-    @DisplayName("[getSeriesInProgress] Should Return Detailed Envelope And Global Aggregate Without TMDB - When Snapshots Are Fresh")
+    @DisplayName("[getSeriesInProgress] Should Return Detailed Envelope And Global Aggregate Without Full Metadata Refresh - When Snapshots Are Fresh")
     void shouldReturnDetailedEnvelopeAndGlobalAggregateWithoutTmdbWhenSnapshotsAreFresh() throws Exception {
         RegisteredUser user = registerUser("seriesinprogressfreshsnapshot");
         User entity = userRepository.findById(user.id()).orElseThrow();
@@ -1148,8 +1165,13 @@ class DiaryEntryControllerIntegrationTest {
         diaryEntryRepository.save(secondEntry);
         persistFreshSnapshot("fresh-one", 5, 100, 1, 40);
         persistFreshSnapshot("fresh-two", 3, 60, 1, 20);
-        when(tmdbClient.getTvFullDetails("fresh-two", TmdbClient.LANGUAGE_INDEPENDENT_LOOKUP_LANGUAGE))
-                .thenReturn(new TmdbLookupResult.NotFound<>());
+        when(tmdbClient.getTvDisplayDetails("fresh-two", TmdbClient.LANGUAGE_INDEPENDENT_LOOKUP_LANGUAGE))
+                .thenReturn(foundDisplayTv("fresh-two", 0, 3));
+        when(tmdbClient.getSeasonEpisodeDetails("fresh-two", 1, TmdbClient.LANGUAGE_INDEPENDENT_LOOKUP_LANGUAGE))
+                .thenReturn(foundSeason(1,
+                        new TmdbEpisodeSummary(1, null, "First", LocalDate.now().minusDays(1).toString(), 20, null, null),
+                        new TmdbEpisodeSummary(2, null, "Second", LocalDate.now().toString(), 20, null, null),
+                        new TmdbEpisodeSummary(3, null, "Third", LocalDate.now().toString(), 20, null, null)));
 
         mockMvc.perform(getSeriesInProgressRequest(user, user.id()).param("page", "1").param("size", "1"))
                 .andExpect(status().isOk())
@@ -1171,7 +1193,8 @@ class DiaryEntryControllerIntegrationTest {
                 .andExpect(jsonPath("$.aggregate.remainingEpisodeCount").value(6))
                 .andExpect(jsonPath("$.aggregate.remainingRuntimeMinutes").value(100));
 
-        verify(tmdbClient, times(1)).getTvFullDetails("fresh-two", TmdbClient.LANGUAGE_INDEPENDENT_LOOKUP_LANGUAGE);
+        verify(tmdbClient, times(1)).getTvDisplayDetails("fresh-two", TmdbClient.LANGUAGE_INDEPENDENT_LOOKUP_LANGUAGE);
+        verify(tmdbClient, never()).getTvFullDetails("fresh-two", TmdbClient.LANGUAGE_INDEPENDENT_LOOKUP_LANGUAGE);
         verify(tmdbClient, never()).getSeasonFullDetails(any(), any(), any());
     }
 
@@ -1188,6 +1211,13 @@ class DiaryEntryControllerIntegrationTest {
                         LocalDate.now().minusDays(1).toString(), 45, null, null),
                         new TmdbEpisodeSummary(2, null, null,
                                 LocalDate.now().plusDays(1).toString(), 45, null, null)));
+        when(tmdbClient.getTvDisplayDetails("cold-series", TmdbClient.LANGUAGE_INDEPENDENT_LOOKUP_LANGUAGE))
+                .thenReturn(foundDisplayTv("cold-series", 1, 2));
+        when(tmdbClient.getSeasonEpisodeDetails("cold-series", 1, TmdbClient.LANGUAGE_INDEPENDENT_LOOKUP_LANGUAGE))
+                .thenReturn(foundSeason(1, new TmdbEpisodeSummary(1, null, null,
+                        LocalDate.now().minusDays(1).toString(), 45, null, null),
+                        new TmdbEpisodeSummary(2, null, null,
+                                LocalDate.now().plusDays(1).toString(), 45, null, null)));
 
         mockMvc.perform(getSeriesInProgressRequest(user, user.id()))
                 .andExpect(status().isOk())
@@ -1200,8 +1230,10 @@ class DiaryEntryControllerIntegrationTest {
                 .andExpect(jsonPath("$.content[0].nextEpisode.episodeNumber").value(2))
                 .andExpect(jsonPath("$.content[0].nextEpisode.availableToWatch").value(false));
 
-        verify(tmdbClient, times(2)).getTvFullDetails("cold-series", TmdbClient.LANGUAGE_INDEPENDENT_LOOKUP_LANGUAGE);
-        verify(tmdbClient, times(2)).getSeasonFullDetails("cold-series", 1, TmdbClient.LANGUAGE_INDEPENDENT_LOOKUP_LANGUAGE);
+        verify(tmdbClient, times(1)).getTvFullDetails("cold-series", TmdbClient.LANGUAGE_INDEPENDENT_LOOKUP_LANGUAGE);
+        verify(tmdbClient, times(1)).getSeasonFullDetails("cold-series", 1, TmdbClient.LANGUAGE_INDEPENDENT_LOOKUP_LANGUAGE);
+        verify(tmdbClient, times(1)).getTvDisplayDetails("cold-series", TmdbClient.LANGUAGE_INDEPENDENT_LOOKUP_LANGUAGE);
+        verify(tmdbClient, times(1)).getSeasonEpisodeDetails("cold-series", 1, TmdbClient.LANGUAGE_INDEPENDENT_LOOKUP_LANGUAGE);
         verify(tmdbClient, never()).getSeasonFullDetails(eq("cold-series"), eq(0), any());
         assertThat(seriesProgressMetadataRepository.findById("cold-series")).isPresent();
         assertThat(seriesProgressSeasonMetadataRepository.findBySeriesTmdbIdAndSeasonNumber("cold-series", 1))

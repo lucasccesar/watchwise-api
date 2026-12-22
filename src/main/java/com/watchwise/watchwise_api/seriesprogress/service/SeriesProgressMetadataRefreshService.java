@@ -14,6 +14,8 @@ public interface SeriesProgressMetadataRefreshService {
 
     Map<String, Snapshot> getSnapshotsForRead(Collection<String> seriesTmdbIds, LocalDate today);
 
+    Map<String, Snapshot> getCachedSnapshotsAndWarmAsync(Collection<String> seriesTmdbIds, LocalDate today);
+
     Snapshot refresh(String seriesTmdbId, TmdbTvFullDetails tvDetails, LocalDate today);
 
     record Snapshot(SeriesSnapshot series, List<SeasonSnapshot> seasons) {

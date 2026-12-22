@@ -296,6 +296,32 @@ class SeriesProgressMetadataRefreshServiceImplTest {
     }
 
     @Test
+    @DisplayName("[getCachedSnapshotsAndWarmAsync] Should Return Persisted Snapshots Without Waiting - When A Snapshot Is Missing")
+    void shouldReturnCachedSnapshotsAndWarmMissingSeriesWithoutWaiting() throws Exception {
+        CountDownLatch refreshStarted = new CountDownLatch(1);
+        CountDownLatch releaseRefresh = new CountDownLatch(1);
+        when(metadataRepository.findAllBySeriesTmdbIdIn(List.of(SERIES_ID))).thenReturn(List.of());
+        when(seasonMetadataRepository.findAllBySeriesTmdbIdIn(List.of(SERIES_ID))).thenReturn(List.of());
+        when(tmdbClient.getTvFullDetails(SERIES_ID, "en-US")).thenAnswer(invocation -> {
+            refreshStarted.countDown();
+            releaseRefresh.await(5, TimeUnit.SECONDS);
+            return new TmdbLookupResult.Unavailable<>();
+        });
+
+        long startedAt = System.nanoTime();
+        var snapshots = service.getCachedSnapshotsAndWarmAsync(List.of(SERIES_ID), TODAY);
+        long elapsedMillis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedAt);
+
+        assertThat(snapshots).isEmpty();
+        assertThat(elapsedMillis).isLessThan(500);
+        assertThat(refreshStarted.await(1, TimeUnit.SECONDS)).isTrue();
+        releaseRefresh.countDown();
+        verify(tmdbClient, timeout(1000)).getTvFullDetails(SERIES_ID, "en-US");
+        refreshExecutor.shutdown();
+        assertThat(refreshExecutor.awaitTermination(1, TimeUnit.SECONDS)).isTrue();
+    }
+
+    @Test
     @DisplayName("[getSnapshotsForRead] Returns A Stale Snapshot Before Background Refresh Completes")
     void shouldReturnStaleSnapshotWithoutWaitingForBackgroundRefresh() throws Exception {
         SeriesProgressMetadata stale = storedMetadata(TODAY.minusDays(2).atTime(8, 0));
@@ -366,6 +392,7 @@ class SeriesProgressMetadataRefreshServiceImplTest {
     @Test
     @DisplayName("[refreshIfMissingOrExpired] Stale Calls Share One Refresh")
     void shouldShareOneRefreshForConcurrentStaleCalls() throws Exception {
+        LocalDate requestToday = LocalDate.now();
         SeriesProgressMetadata stale = storedMetadata(TODAY.minusDays(2).atTime(8, 0));
         AtomicReference<SeriesProgressMetadata> stored = new AtomicReference<>(stale);
         CountDownLatch firstTvLookupStarted = new CountDownLatch(1);
@@ -388,9 +415,14 @@ class SeriesProgressMetadataRefreshServiceImplTest {
 
         var callers = Executors.newFixedThreadPool(2);
         try {
-            var first = callers.submit(() -> service.refreshIfMissingOrExpired(SERIES_ID, TODAY));
+            var first = callers.submit(() -> service.refreshIfMissingOrExpired(SERIES_ID, requestToday));
             assertThat(firstTvLookupStarted.await(1, TimeUnit.SECONDS)).isTrue();
-            var second = callers.submit(() -> service.refreshIfMissingOrExpired(SERIES_ID, TODAY));
+            var secondThread = new AtomicReference<Thread>();
+            var second = callers.submit(() -> {
+                secondThread.set(Thread.currentThread());
+                return service.refreshIfMissingOrExpired(SERIES_ID, requestToday);
+            });
+            waitForSharedRefresh(List.of(secondThread));
             allowFirstTvLookup.countDown();
             first.get(5, TimeUnit.SECONDS);
             second.get(5, TimeUnit.SECONDS);
@@ -425,7 +457,12 @@ class SeriesProgressMetadataRefreshServiceImplTest {
         try {
             var first = callers.submit(() -> service.refreshIfMissingOrExpired(SERIES_ID, TODAY));
             assertThat(tvLookupStarted.await(1, TimeUnit.SECONDS)).isTrue();
-            var second = callers.submit(() -> service.refreshIfMissingOrExpired(SERIES_ID, TODAY));
+            var secondThread = new AtomicReference<Thread>();
+            var second = callers.submit(() -> {
+                secondThread.set(Thread.currentThread());
+                return service.refreshIfMissingOrExpired(SERIES_ID, TODAY);
+            });
+            waitForSharedRefresh(List.of(secondThread));
             releaseTvLookup.countDown();
 
             assertThat(first.get(5, TimeUnit.SECONDS).series().totalKnownRuntime()).isEqualTo(100);
@@ -496,19 +533,24 @@ class SeriesProgressMetadataRefreshServiceImplTest {
                 });
 
         ExecutorService callers = Executors.newFixedThreadPool(2);
+        var firstThread = new AtomicReference<Thread>();
+        var secondThread = new AtomicReference<Thread>();
         CyclicBarrier start = new CyclicBarrier(2);
         try {
             Future<SeriesProgressMetadataRefreshService.Snapshot> first =
                     callers.submit(() -> {
+                        firstThread.set(Thread.currentThread());
                         start.await();
                         return service.refreshIfMissingOrExpired(SERIES_ID, TODAY);
                     });
             Future<SeriesProgressMetadataRefreshService.Snapshot> second =
                     callers.submit(() -> {
+                        secondThread.set(Thread.currentThread());
                         start.await();
                         return service.refreshIfMissingOrExpired(SERIES_ID, TODAY);
                     });
             assertThat(tvLookupStarted.await(1, TimeUnit.SECONDS)).isTrue();
+            waitForSharedRefresh(List.of(firstThread, secondThread));
             releaseTvLookup.countDown();
 
             Throwable firstFailure = failureOf(first);
@@ -522,6 +564,15 @@ class SeriesProgressMetadataRefreshServiceImplTest {
 
         verify(tmdbClient, times(1)).getTvFullDetails(SERIES_ID, "en-US");
         verify(metadataRepository, never()).save(any(SeriesProgressMetadata.class));
+    }
+
+    private void waitForSharedRefresh(List<AtomicReference<Thread>> callers) {
+        org.awaitility.Awaitility.await().atMost(java.time.Duration.ofSeconds(3)).until(() -> callers.stream()
+                .map(AtomicReference::get)
+                .filter(java.util.Objects::nonNull)
+                .flatMap(caller -> java.util.Arrays.stream(caller.getStackTrace()))
+                .anyMatch(frame -> frame.getClassName().equals("java.util.concurrent.CompletableFuture")
+                        && frame.getMethodName().equals("join")));
     }
 
     @Test
