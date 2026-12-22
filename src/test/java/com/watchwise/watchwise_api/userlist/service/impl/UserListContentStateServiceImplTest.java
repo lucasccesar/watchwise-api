@@ -30,7 +30,9 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
 import java.time.Clock;
+import java.time.Instant;
 import java.time.LocalDate;
+import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -86,6 +88,32 @@ class UserListContentStateServiceImplTest {
                 .preferredRegion("BR")
                 .preferredLanguage("pt-BR")
                 .build();
+    }
+
+    @Test
+    @DisplayName("[resolve] Should Preserve Special Episode Watch Evidence - When Season Has No Regular Schedule")
+    void shouldReadSpecialSeasonAndEpisodeWithoutARegularSchedule() {
+        service = new UserListContentStateServiceImpl(userRepository, diaryEntryRepository,
+                contentScheduleReader, Clock.fixed(Instant.parse("2026-12-01T00:00:00Z"), ZoneOffset.UTC));
+        when(userRepository.findById(viewerId)).thenReturn(Optional.of(viewer));
+        var episode = content(ContentType.EPISODE, null, SERIES_TMDB_ID, 0, 1);
+        var season = content(ContentType.SEASON, null, SERIES_TMDB_ID, 0, null);
+        when(diaryEntryRepository.findWatchedDirectContentIds(viewerId, Set.of(episode.getId())))
+                .thenReturn(Set.of(episode.getId()));
+        UserList seasons = list();
+        UserList episodes = list();
+        var seasonItem = contentItem(seasons, season, 1);
+        var episodeItem = contentItem(episodes, episode, 1);
+
+        var result = service.resolve(viewerId, List.of(seasonItem, episodeItem));
+
+        assertThat(result.stateByItemId().get(seasonItem.getId()).watchStatus()).isEqualTo(WatchStatus.UNKNOWN);
+        assertThat(result.stateByItemId().get(episodeItem.getId()).watchStatus()).isEqualTo(WatchStatus.WATCHED);
+        assertThat(result.stateByItemId().get(episodeItem.getId()).releaseStatus()).isEqualTo(ReleaseStatus.UNKNOWN);
+        assertThat(result.watchedPercentageByListId())
+                .containsEntry(seasons.getId(), 0.0)
+                .containsEntry(episodes.getId(), 100.0);
+        verifyNoInteractions(contentScheduleReader);
     }
 
     @Test

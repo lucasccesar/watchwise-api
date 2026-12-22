@@ -5,7 +5,6 @@ import com.watchwise.watchwise_api.content.dto.ContentStateDTO;
 import com.watchwise.watchwise_api.content.entity.Content;
 import com.watchwise.watchwise_api.content.entity.ContentType;
 import com.watchwise.watchwise_api.content.service.ContentSchedule;
-import com.watchwise.watchwise_api.content.service.ContentScheduleKey;
 import com.watchwise.watchwise_api.content.service.ContentScheduleLookup;
 import com.watchwise.watchwise_api.content.service.ContentScheduleReader;
 import com.watchwise.watchwise_api.content.service.ContentStateResolver;
@@ -213,7 +212,7 @@ public class UserListContentStateServiceImpl implements UserListContentStateServ
                     ? episodeScheduleFor(content, found.schedule())
                     : found.schedule();
         }
-        return unknownScheduleFor(content);
+        return ContentSchedule.unknownFor(content);
     }
 
     private ContentSchedule episodeScheduleFor(Content episode, ContentSchedule seasonSchedule) {
@@ -233,17 +232,7 @@ public class UserListContentStateServiceImpl implements UserListContentStateServ
                         seasonSchedule.title(),
                         seasonSchedule.posterPath(),
                         seasonSchedule.expectedEpisodeCountsBySeason()))
-                .orElseGet(() -> unknownScheduleFor(episode));
-    }
-
-    private ContentSchedule unknownScheduleFor(Content content) {
-        ContentScheduleKey key = switch (content.getType()) {
-            case MOVIE -> ContentScheduleKey.movie(content.getTmdbId());
-            case SERIES -> ContentScheduleKey.series(content.getTmdbId());
-            case SEASON, EPISODE -> ContentScheduleKey.season(
-                    content.getSeriesTmdbId(), content.getSeasonNumber());
-        };
-        return new ContentSchedule(key, null, null, List.of(), false, false);
+                .orElseGet(() -> ContentSchedule.unknownFor(episode));
     }
 
     private boolean hasText(String value) {

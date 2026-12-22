@@ -9,7 +9,6 @@ import com.watchwise.watchwise_api.content.repository.ContentRepository;
 import com.watchwise.watchwise_api.content.repository.ContentWatchProgressRepository;
 import com.watchwise.watchwise_api.content.service.ContentCoordinate;
 import com.watchwise.watchwise_api.content.service.ContentSchedule;
-import com.watchwise.watchwise_api.content.service.ContentScheduleKey;
 import com.watchwise.watchwise_api.content.service.ContentStateResolver;
 import com.watchwise.watchwise_api.content.service.ContentViewerStateService;
 import com.watchwise.watchwise_api.contentrating.entity.ContentRating;
@@ -389,7 +388,7 @@ public class ContentViewerStateServiceImpl implements ContentViewerStateService 
 
         ContentSchedule schedule = schedulesByCoordinate.get(coordinate);
         if (schedule == null) {
-            schedule = unknownScheduleFor(content);
+            schedule = ContentSchedule.unknownFor(content);
         }
         return contentStateResolver.resolveWatchProgress(
                 content, schedule, watchedDirectContentIds, watchedEpisodeCoordinates, clock);
@@ -549,16 +548,6 @@ public class ContentViewerStateServiceImpl implements ContentViewerStateService 
                 List.of(),
                 null,
                 null);
-    }
-
-    private ContentSchedule unknownScheduleFor(Content content) {
-        ContentScheduleKey key = switch (content.getType()) {
-            case MOVIE -> ContentScheduleKey.movie(content.getTmdbId());
-            case SERIES -> ContentScheduleKey.series(content.getTmdbId());
-            case SEASON, EPISODE -> ContentScheduleKey.season(
-                    content.getSeriesTmdbId(), content.getSeasonNumber());
-        };
-        return new ContentSchedule(key, null, null, List.of(), false, false);
     }
 
     private <T> List<T> safeList(Collection<T> values) {

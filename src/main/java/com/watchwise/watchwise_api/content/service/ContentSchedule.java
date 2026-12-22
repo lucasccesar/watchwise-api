@@ -1,5 +1,6 @@
 package com.watchwise.watchwise_api.content.service;
 
+import com.watchwise.watchwise_api.content.entity.Content;
 import com.watchwise.watchwise_api.content.entity.ContentType;
 
 import java.time.LocalDate;
@@ -54,6 +55,17 @@ public record ContentSchedule(
             Map<Integer, Integer> expectedEpisodeCountsBySeason) {
         this(key, releaseDate, externalStatus, episodes, complete, releaseDateLookupUnavailable,
                 title, posterPath, null, null, expectedEpisodeCountsBySeason);
+    }
+
+    public static ContentSchedule unknownFor(Content content) {
+        ContentScheduleKey key = switch (content.getType()) {
+            case MOVIE -> ContentScheduleKey.movie(content.getTmdbId());
+            case SERIES -> ContentScheduleKey.series(content.getTmdbId());
+            case SEASON, EPISODE -> Objects.equals(content.getSeasonNumber(), 0)
+                    ? ContentScheduleKey.series(content.getSeriesTmdbId())
+                    : ContentScheduleKey.season(content.getSeriesTmdbId(), content.getSeasonNumber());
+        };
+        return new ContentSchedule(key, null, null, List.of(), false, false);
     }
 
     public ContentType type() {
