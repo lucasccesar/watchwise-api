@@ -213,6 +213,17 @@ public class TmdbCacheConfig {
                 shutdownAwareCallerRunsPolicy());
     }
 
+    @Bean(defaultCandidate = false, destroyMethod = "shutdown")
+    public ExecutorService picksTargetValidationExecutor() {
+        return new ThreadPoolExecutor(4, 4, 0L, TimeUnit.MILLISECONDS, new ArrayBlockingQueue<>(50),
+                (task, executor) -> {
+                    if (executor.isShutdown()) {
+                        throw new RejectedExecutionException("Picks target validation executor is shut down");
+                    }
+                    task.run();
+                });
+    }
+
     @Bean(destroyMethod = "shutdown")
     public ExecutorService contentCardMetadataResolutionExecutor() {
         return new ThreadPoolExecutor(

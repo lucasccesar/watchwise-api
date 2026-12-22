@@ -28,6 +28,7 @@ import com.watchwise.watchwise_api.pickstemplate.entity.PicksTemplateOption;
 import com.watchwise.watchwise_api.pickstemplate.repository.PicksTemplateOptionRepository;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
@@ -37,6 +38,12 @@ import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executor;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -126,6 +133,91 @@ class PickTargetServiceImplTest {
         assertThatThrownBy(() -> service.isValidPrepared(template, category, selection, skipped))
                 .isInstanceOf(StalePickPreparationException.class);
         verifyNoInteractions(tmdbClient, contentService);
+    }
+
+    @Test
+    @DisplayName("[prepareForCategories] Should Validate Distinct People In Parallel - When Preparing Several Categories")
+    void shouldValidateDistinctPeopleInParallelWhenPreparingSeveralCategories() {
+        PicksTemplate template = template(null, null);
+        CountDownLatch bothStarted = new CountDownLatch(2);
+        when(tmdbClient.getPersonDetails(any())).thenAnswer(invocation -> {
+            bothStarted.countDown();
+            assertThat(bothStarted.await(5, TimeUnit.SECONDS)).isTrue();
+            return found(new TmdbPersonDetails(invocation.getArgument(0)));
+        });
+
+        try (var executor = Executors.newFixedThreadPool(2)) {
+            var targets = withExecutor(executor).prepareForCategories(template,
+                    List.of(openPerson(template, "101"), openPerson(template, "102")));
+
+            assertThat(targets).extracting(selection -> selection.target().key().personTmdbId())
+                    .containsExactly("101", "102");
+        }
+    }
+
+    @Test
+    @DisplayName("[prepareForCategories] Should Reuse One Remote Lookup - When Several Categories Select The Same Person")
+    void shouldReuseOneRemoteLookupWhenSeveralCategoriesSelectTheSamePerson() {
+        PicksTemplate template = template(null, null);
+        when(tmdbClient.getPersonDetails("101")).thenReturn(found(new TmdbPersonDetails("101")));
+
+        var targets = service.prepareForCategories(template,
+                List.of(openPerson(template, "101"), openPerson(template, " 101 ")));
+
+        assertThat(targets).extracting(selection -> selection.target().key().personTmdbId())
+                .containsExactly("101", "101");
+        verify(tmdbClient).getPersonDetails("101");
+    }
+
+    @Test
+    @DisplayName("[prepareForCategories] Should Throw The First Failure And Cancel Queued Work - When A Later Lookup Fails Earlier")
+    void shouldThrowTheFirstFailureAndCancelQueuedWorkWhenALaterLookupFailsEarlier() {
+        PicksTemplate template = template(null, null);
+        CountDownLatch laterFailed = new CountDownLatch(1);
+        when(tmdbClient.getPersonDetails("101")).thenAnswer(invocation -> {
+            assertThat(laterFailed.await(5, TimeUnit.SECONDS)).isTrue();
+            return new TmdbLookupResult.NotFound<>();
+        });
+        when(tmdbClient.getPersonDetails("102")).thenAnswer(invocation -> {
+            laterFailed.countDown();
+            return new TmdbLookupResult.Unavailable<>();
+        });
+        AtomicReference<Runnable> queuedLookup = new AtomicReference<>();
+        AtomicInteger dispatched = new AtomicInteger();
+        try (var executor = Executors.newFixedThreadPool(2)) {
+            var parallel = withExecutor(task -> {
+                if (dispatched.incrementAndGet() <= 2) executor.execute(task);
+                else queuedLookup.set(task);
+            });
+
+            assertThatThrownBy(() -> parallel.prepareForCategories(template,
+                    List.of(openPerson(template, "101"), openPerson(template, "102"), openPerson(template, "103"))))
+                    .isInstanceOf(NotFoundException.class);
+            assertThat(queuedLookup.get()).isNotNull();
+            queuedLookup.get().run();
+            verify(tmdbClient, never()).getPersonDetails("103");
+        }
+    }
+
+    @Test
+    @DisplayName("[prepareForCategories] Should Skip Remote Lookups - When A Later Category Is Invalid")
+    void shouldSkipRemoteLookupsWhenALaterCategoryIsInvalid() {
+        PicksTemplate template = template(null, null);
+        var invalid = new PickTargetService.CategoryTarget<>(null, new PickTargetDTO(null, "102", null));
+
+        assertThatThrownBy(() -> service.prepareForCategories(template, List.of(openPerson(template, "101"), invalid)))
+                .isInstanceOf(BadRequestException.class);
+        verifyNoInteractions(tmdbClient, contentService);
+    }
+
+    private PickTargetService withExecutor(Executor executor) {
+        return new PickTargetServiceImpl(contentService, contentRepository, optionRepository, tmdbClient,
+                new com.watchwise.watchwise_api.common.transaction.NewTransactionExecutor(), executor);
+    }
+
+    private PickTargetService.CategoryTarget<PickTargetDTO> openPerson(PicksTemplate template, String personId) {
+        return new PickTargetService.CategoryTarget<>(category(template, PickAllowedType.PERSON, PickCategoryOptionMode.OPEN),
+                new PickTargetDTO(null, personId, null));
     }
 
     @BeforeEach

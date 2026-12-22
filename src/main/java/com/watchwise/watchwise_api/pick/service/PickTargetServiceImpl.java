@@ -25,7 +25,8 @@ import com.watchwise.watchwise_api.pickstemplate.entity.PicksTemplate;
 import com.watchwise.watchwise_api.pickstemplate.entity.PicksTemplateCategory;
 import com.watchwise.watchwise_api.pickstemplate.entity.PicksTemplateOption;
 import com.watchwise.watchwise_api.pickstemplate.repository.PicksTemplateOptionRepository;
-import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.stereotype.Service;
 
 import java.time.LocalDate;
@@ -33,14 +34,19 @@ import java.time.format.DateTimeParseException;
 import java.util.UUID;
 import java.util.Collection;
 import java.util.List;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
+import java.util.concurrent.Executor;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
 @Service
-@RequiredArgsConstructor
 public class PickTargetServiceImpl implements PickTargetService {
 
     private final ContentService contentService;
@@ -48,11 +54,32 @@ public class PickTargetServiceImpl implements PickTargetService {
     private final PicksTemplateOptionRepository optionRepository;
     private final TmdbClient tmdbClient;
     private final NewTransactionExecutor transactions;
+    private final Executor targetValidationExecutor;
+
+    @Autowired
+    public PickTargetServiceImpl(ContentService contentService, ContentRepository contentRepository,
+                                 PicksTemplateOptionRepository optionRepository, TmdbClient tmdbClient,
+                                 NewTransactionExecutor transactions,
+                                 @Qualifier("picksTargetValidationExecutor") Executor targetValidationExecutor) {
+        this.contentService = contentService;
+        this.contentRepository = contentRepository;
+        this.optionRepository = optionRepository;
+        this.tmdbClient = tmdbClient;
+        this.transactions = transactions;
+        this.targetValidationExecutor = targetValidationExecutor;
+    }
+
+    public PickTargetServiceImpl(ContentService contentService, ContentRepository contentRepository,
+                                 PicksTemplateOptionRepository optionRepository, TmdbClient tmdbClient,
+                                 NewTransactionExecutor transactions) {
+        this(contentService, contentRepository, optionRepository, tmdbClient, transactions, Runnable::run);
+    }
 
     @Override
     public PreparedPickTarget prepareForCategory(UUID viewerId, PicksTemplate template,
             PicksTemplateCategory category, PickTargetDTO target) {
-        return prepareForCategory(template, category, target, () -> fixedOptions(category.getId()));
+        TargetPreparation preparation = prepareSelection(category, target, () -> fixedOptions(category.getId()));
+        return preparation.withLookup(lookupTarget(template, preparation.lookup()));
     }
 
     @Override
@@ -62,21 +89,61 @@ public class PickTargetServiceImpl implements PickTargetService {
         Map<UUID, List<FixedOptionReference>> options = fixedCategoryIds.isEmpty() ? Map.of()
                 : transactions.runInNewTransaction(() -> loadFixedOptions(fixedCategoryIds).entrySet().stream()
                         .collect(Collectors.toMap(Map.Entry::getKey, entry -> fixedReferences(entry.getValue()))));
-        return selections.stream().map(selection -> {
+        List<CategoryTarget<TargetPreparation>> preparedSelections = selections.stream().map(selection -> {
             PicksTemplateCategory category = requireSelectionCategory(selection.category());
-            PreparedPickTarget prepared = prepareForCategory(template, category, selection.target(),
-                    () -> options.getOrDefault(category.getId(), List.of()));
-            return new CategoryTarget<>(category, prepared);
+            return new CategoryTarget<>(category, prepareSelection(category, selection.target(),
+                    () -> options.getOrDefault(category.getId(), List.of())));
         }).toList();
+        Set<TargetLookup> lookups = preparedSelections.stream().map(selection -> selection.target().lookup())
+                .collect(Collectors.toCollection(LinkedHashSet::new));
+        if (lookups.isEmpty()) return List.of();
+        if (lookups.size() == 1) {
+            PreparedPickTarget target = lookupTarget(template, lookups.iterator().next());
+            return preparedSelections.stream()
+                    .map(selection -> new CategoryTarget<>(selection.category(), selection.target().withLookup(target)))
+                    .toList();
+        }
+
+        Map<TargetLookup, CompletableFuture<PreparedPickTarget>> futures = new LinkedHashMap<>();
+        try {
+            for (TargetLookup lookup : lookups) {
+                futures.put(lookup, submitLookup(template, lookup));
+            }
+            return preparedSelections.stream().map(selection -> {
+                TargetPreparation preparation = selection.target();
+                PreparedPickTarget target = futures.get(preparation.lookup()).join();
+                return new CategoryTarget<>(selection.category(), preparation.withLookup(target));
+            }).toList();
+        } catch (RuntimeException | Error failure) {
+            futures.values().forEach(future -> future.cancel(true));
+            if (failure instanceof CompletionException completed) {
+                if (completed.getCause() instanceof RuntimeException cause) throw cause;
+                if (completed.getCause() instanceof Error cause) throw cause;
+            }
+            throw failure;
+        }
     }
 
-    private PreparedPickTarget prepareForCategory(PicksTemplate template, PicksTemplateCategory category,
-            PickTargetDTO target, Supplier<List<FixedOptionReference>> fixedOptions) {
+    private CompletableFuture<PreparedPickTarget> submitLookup(PicksTemplate template, TargetLookup lookup) {
+        try {
+            return CompletableFuture.supplyAsync(() -> lookupTarget(template, lookup), targetValidationExecutor);
+        } catch (RejectedExecutionException rejected) {
+            return CompletableFuture.failedFuture(rejected);
+        }
+    }
+
+    private TargetPreparation prepareSelection(PicksTemplateCategory category, PickTargetDTO target,
+                                               Supplier<List<FixedOptionReference>> fixedOptions) {
         requireCategory(category);
         ResolvedPickTarget.TargetKey key = normalize(category, target);
         FixedOptionReference fixed = category.getOptionMode() == PickCategoryOptionMode.FIXED
                 ? fixedOptions.get().stream().filter(option -> option.key().equals(key)).findFirst()
                     .orElseThrow(() -> new BadRequestException("Target is not a fixed option for this category")) : null;
+        return new TargetPreparation(new TargetLookup(key, fixed == null && (key.content() != null || key.contextContent() != null)), fixed);
+    }
+
+    private PreparedPickTarget lookupTarget(PicksTemplate template, TargetLookup lookup) {
+        ResolvedPickTarget.TargetKey key = lookup.key();
         LocalDate releaseDate = null;
         if (key.personTmdbId() != null) {
             requireFound(tmdbClient.getPersonDetails(key.personTmdbId()), "person");
@@ -86,11 +153,19 @@ public class PickTargetServiceImpl implements PickTargetService {
             ensureEligible(template, releaseDate);
         }
         return new PreparedPickTarget(key,
-                fixed == null && key.content() != null ? prepareContent(key.content()) : null,
-                fixed == null && key.contextContent() != null ? prepareContent(key.contextContent()) : null,
-                fixed == null ? null : fixed.contentId(),
-                fixed == null ? null : fixed.contextContentId(),
-                new PreparedTargetValidation(key, true, releaseDate));
+                lookup.prepareContent() && key.content() != null ? prepareContent(key.content()) : null,
+                lookup.prepareContent() && key.contextContent() != null ? prepareContent(key.contextContent()) : null,
+                null, null, new PreparedTargetValidation(key, true, releaseDate));
+    }
+
+    private record TargetLookup(ResolvedPickTarget.TargetKey key, boolean prepareContent) { }
+
+    private record TargetPreparation(TargetLookup lookup, FixedOptionReference fixed) {
+        PreparedPickTarget withLookup(PreparedPickTarget target) {
+            if (fixed == null) return target;
+            return new PreparedPickTarget(target.key(), null, null, fixed.contentId(), fixed.contextContentId(),
+                    target.validation());
+        }
     }
 
     @Override
