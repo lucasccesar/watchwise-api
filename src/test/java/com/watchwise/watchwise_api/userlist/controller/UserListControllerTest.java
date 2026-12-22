@@ -316,7 +316,7 @@ class UserListControllerTest {
         UserListResponseDTO dto = buildResponseDto();
         when(userListService.updateUserList(currentUserId, listId, updateDTO)).thenReturn(dto);
 
-        ResponseEntity<UserListResponseDTO> result = userListController.updateUserList(listId, updateDTO);
+        ResponseEntity<UserListResponseDTO> result = userListController.updateUserList(listId, updateDTO, null);
 
         assertThat(result.getStatusCode()).isEqualTo(HttpStatus.OK);
         assertThat(result.getBody()).isEqualTo(dto);
@@ -329,9 +329,24 @@ class UserListControllerTest {
         UserListPatchDTO updateDTO = new UserListPatchDTO("New name", null, null);
         when(userListService.updateUserList(currentUserId, listId, updateDTO)).thenReturn(buildResponseDto());
 
-        userListController.updateUserList(listId, updateDTO);
+        userListController.updateUserList(listId, updateDTO, null);
 
         verify(userListService).updateUserList(currentUserId, listId, updateDTO);
+    }
+
+    @Test
+    @DisplayName("[updateUserList] Should Return NoContent And Apply Minimal Preference - When Prefer Contains Minimal")
+    void shouldReturnNoContentAndApplyMinimalPreferenceWhenPreferContainsMinimal() {
+        UUID listId = UUID.randomUUID();
+        UserListPatchDTO updateDTO = new UserListPatchDTO("New name", null, null);
+
+        ResponseEntity<UserListResponseDTO> result = userListController.updateUserList(
+                listId, updateDTO, List.of("respond-async, return=minimal; handled=strict"));
+
+        assertThat(result.getStatusCode()).isEqualTo(HttpStatus.NO_CONTENT);
+        assertThat(result.getHeaders().getFirst("Preference-Applied")).isEqualTo("return=minimal");
+        assertThat(result.getBody()).isNull();
+        verify(userListService).updateUserListWithoutRepresentation(currentUserId, listId, updateDTO);
     }
 
     @Test

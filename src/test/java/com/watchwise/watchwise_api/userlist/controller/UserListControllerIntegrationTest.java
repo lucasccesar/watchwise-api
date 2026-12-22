@@ -422,10 +422,18 @@ class UserListControllerIntegrationTest {
                         .header("Prefer", "return=minimal"))
                 .andExpect(status().isBadRequest());
         mockMvc.perform(updateRequest(owner, list.getId(), "{\"name\":\"After\",\"description\":\"Saved\"}")
-                        .header("Prefer", "return=minimal"))
+                        .header("Prefer", "RETURN=MINIMAL"))
                 .andExpect(status().isNoContent())
                 .andExpect(header().string("Preference-Applied", "return=minimal"))
                 .andExpect(content().string(""));
+        mockMvc.perform(updateRequest(owner, list.getId(), "{\"description\":\"Representation wins\"}")
+                        .header("Prefer", "return=representation, return=minimal"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.description").value("Representation wins"));
+        mockMvc.perform(updateRequest(owner, list.getId(), "{\"description\":\"Multi header minimal\"}")
+                        .header("Prefer", "respond-async", "return=minimal; handled=strict"))
+                .andExpect(status().isNoContent())
+                .andExpect(header().string("Preference-Applied", "return=minimal"));
         mockMvc.perform(updateRequest(owner, list.getId(), "{\"description\":\"Legacy body\"}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.name").value("After"))

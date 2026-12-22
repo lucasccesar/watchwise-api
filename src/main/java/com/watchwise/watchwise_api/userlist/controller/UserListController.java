@@ -1,5 +1,6 @@
 package com.watchwise.watchwise_api.userlist.controller;
 
+import com.watchwise.watchwise_api.common.http.PreferHeaderParser;
 import com.watchwise.watchwise_api.common.dto.PageResponseDTO;
 import com.watchwise.watchwise_api.common.dto.PageWithBackdropResponseDTO;
 import com.watchwise.watchwise_api.common.idempotency.IdempotentPublication;
@@ -38,6 +39,7 @@ import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.UUID;
+import java.util.List;
 
 @RestController
 @RequiredArgsConstructor
@@ -231,19 +233,15 @@ public class UserListController {
     @PatchMapping("/lists/{listId}")
     public ResponseEntity<UserListResponseDTO> updateUserList(
             @PathVariable UUID listId,
-            @Valid @RequestBody UserListPatchDTO userListPatchDTO
+            @Valid @RequestBody UserListPatchDTO userListPatchDTO,
+            @RequestHeader(name = "Prefer", required = false) List<String> preferHeaders
     ) {
+        if (PreferHeaderParser.prefersMinimalRepresentation(preferHeaders)) {
+            userListService.updateUserListWithoutRepresentation(getCurrentUserId(), listId, userListPatchDTO);
+            return ResponseEntity.noContent().header("Preference-Applied", "return=minimal").build();
+        }
         UserListResponseDTO updated = userListService.updateUserList(getCurrentUserId(), listId, userListPatchDTO);
         return ResponseEntity.ok(updated);
-    }
-
-    @PatchMapping(value = "/lists/{listId}", headers = "Prefer=return=minimal")
-    public ResponseEntity<Void> updateUserListWithoutRepresentation(
-            @PathVariable UUID listId,
-            @Valid @RequestBody UserListPatchDTO userListPatchDTO
-    ) {
-        userListService.updateUserListWithoutRepresentation(getCurrentUserId(), listId, userListPatchDTO);
-        return ResponseEntity.noContent().header("Preference-Applied", "return=minimal").build();
     }
 
     @DeleteMapping("/lists/{listId}")

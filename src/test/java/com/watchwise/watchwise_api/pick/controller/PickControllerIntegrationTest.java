@@ -312,6 +312,45 @@ class PickControllerIntegrationTest {
     }
 
     @Test
+    @DisplayName("[updatePick] Should Respect First Prefer Value And Minimal Return - When Updating Visibility")
+    void shouldRespectFirstPreferValueAndMinimalReturnWhenUpdatingVisibility() throws Exception {
+        RegisteredUser viewer = registerUser("pickpreferupdate");
+        UUID pickId = UUID.randomUUID();
+        when(pickService.updatePick(eq(viewer.id()), eq(pickId), any())).thenReturn(response(viewer.id()));
+
+        mockMvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch(
+                                "/picks/{pickId}", pickId)
+                        .cookie(viewer.accessToken(), viewer.csrfToken())
+                        .header("X-XSRF-TOKEN", viewer.csrfToken().getValue())
+                        .header("Prefer", "return=representation, return=minimal")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"visibility\":\"PRIVATE\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.userId").value(viewer.id().toString()));
+        mockMvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch(
+                                "/picks/{pickId}", pickId)
+                        .cookie(viewer.accessToken(), viewer.csrfToken())
+                        .header("X-XSRF-TOKEN", viewer.csrfToken().getValue())
+                        .header("Prefer", "respond-async", "return=minimal; handled=strict")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"visibility\":\"PRIVATE\"}"))
+                .andExpect(status().isNoContent())
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers
+                        .header().string("Preference-Applied", "return=minimal"));
+        mockMvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch(
+                                "/picks/{pickId}", pickId)
+                        .cookie(viewer.accessToken(), viewer.csrfToken())
+                        .header("X-XSRF-TOKEN", viewer.csrfToken().getValue())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"visibility\":\"PRIVATE\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.userId").value(viewer.id().toString()));
+
+        verify(pickService, times(2)).updatePick(eq(viewer.id()), eq(pickId), any());
+        verify(pickService).updatePickVisibility(eq(viewer.id()), eq(pickId), any());
+    }
+
+    @Test
     @DisplayName("[getTemplatePicks] Should Return Not Found - When Template Does Not Exist")
     void shouldReturnNotFoundForUnknownTemplatePicks() throws Exception {
         RegisteredUser viewer = registerUser("unknownpicktemplate");

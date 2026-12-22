@@ -1,5 +1,6 @@
 package com.watchwise.watchwise_api.pick.controller;
 
+import com.watchwise.watchwise_api.common.http.PreferHeaderParser;
 import com.watchwise.watchwise_api.common.dto.PageResponseDTO;
 import com.watchwise.watchwise_api.pick.dto.PickCreationDTO;
 import com.watchwise.watchwise_api.pick.dto.PickPatchDTO;
@@ -22,6 +23,7 @@ import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.UUID;
+import java.util.List;
 
 @RestController
 @RequiredArgsConstructor
@@ -85,15 +87,13 @@ public class PickController {
 
     @PatchMapping("/picks/{pickId}")
     public ResponseEntity<PickResponseDTO> updatePick(@PathVariable UUID pickId,
-                                                      @Valid @RequestBody PickPatchDTO dto) {
+                                                      @Valid @RequestBody PickPatchDTO dto,
+                                                      @RequestHeader(name = "Prefer", required = false) List<String> preferHeaders) {
+        if (PreferHeaderParser.prefersMinimalRepresentation(preferHeaders)) {
+            pickService.updatePickVisibility(currentUserId(), pickId, dto);
+            return ResponseEntity.noContent().header("Preference-Applied", "return=minimal").build();
+        }
         return ResponseEntity.ok(pickService.updatePick(currentUserId(), pickId, dto));
-    }
-
-    @PatchMapping(value = "/picks/{pickId}", headers = "Prefer=return=minimal")
-    public ResponseEntity<Void> updatePickVisibility(@PathVariable UUID pickId,
-            @Valid @RequestBody PickPatchDTO dto) {
-        pickService.updatePickVisibility(currentUserId(), pickId, dto);
-        return ResponseEntity.noContent().header("Preference-Applied", "return=minimal").build();
     }
 
     @DeleteMapping("/picks/{pickId}")

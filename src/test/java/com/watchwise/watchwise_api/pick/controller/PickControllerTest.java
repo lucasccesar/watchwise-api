@@ -13,6 +13,7 @@ import com.watchwise.watchwise_api.pickstemplate.dto.PicksTemplatePreviewDTO;
 import com.watchwise.watchwise_api.pickstemplate.entity.PickOrigin;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
@@ -120,6 +121,22 @@ class PickControllerTest {
 
         verify(pickService).deletePick(currentUserId, pickId);
         verify(selectionService).deleteSelection(currentUserId, pickId, categoryId);
+    }
+
+    @Test
+    @DisplayName("[updatePick] Should Return NoContent And Apply Minimal Preference - When Header Uses Case Insensitive Minimal")
+    void shouldReturnNoContentAndApplyMinimalPreferenceWhenHeaderUsesCaseInsensitiveMinimal() throws Exception {
+        UUID pickId = UUID.randomUUID();
+
+        mockMvc.perform(patch("/picks/{pickId}", pickId)
+                        .header("Prefer", "RETURN=MINIMAL")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"visibility\":\"PRIVATE\"}"))
+                .andExpect(status().isNoContent())
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers
+                        .header().string("Preference-Applied", "return=minimal"));
+
+        verify(pickService).updatePickVisibility(eq(currentUserId), eq(pickId), any());
     }
 
     @Test
