@@ -559,7 +559,7 @@ public class DiaryEntryServiceImpl implements DiaryEntryService {
             List<SeriesProgressReadRepository.SeriesProgressCandidate> batch = allRows.subList(start, end);
             List<SeriesInProgressResponseDTO> presented;
             try {
-                presented = assembleSeriesProgressRows(target, userId, batch, refreshSnapshots(batch)).content();
+                presented = assembleSeriesProgressRows(target, userId, batch, refreshSnapshots(batch), false).content();
             } catch (TmdbUnavailableException exception) {
                 if (candidatesWithNextEpisode.isEmpty()) {
                     throw exception;
@@ -616,7 +616,7 @@ public class DiaryEntryServiceImpl implements DiaryEntryService {
                 seriesProgressReadRepository.findStartedCandidatesByUserId(
                         userId, effectiveSort, effectiveDirection, pageRequest);
         AssembledSeriesProgress assembled = assembleSeriesProgressRows(
-                target, userId, page.getContent(), snapshots);
+                target, userId, page.getContent(), snapshots, true);
         List<SeriesInProgressResponseDTO> content = assembled.content().stream()
                 .map(seriesProgressAssembler::splitCompletedSeasonProgress)
                 .toList();
@@ -637,7 +637,8 @@ public class DiaryEntryServiceImpl implements DiaryEntryService {
             User target,
             UUID userId,
             List<SeriesProgressReadRepository.SeriesProgressCandidate> rows,
-            Map<String, SeriesProgressMetadataRefreshService.Snapshot> snapshots) {
+            Map<String, SeriesProgressMetadataRefreshService.Snapshot> snapshots,
+            boolean includeLastWatchedTitle) {
         if (rows.isEmpty()) {
             return new AssembledSeriesProgress(List.of(), null);
         }
@@ -670,7 +671,7 @@ public class DiaryEntryServiceImpl implements DiaryEntryService {
                         LinkedHashMap::new));
         Map<String, SeriesProgressPresentationEnricher.Enrichment> presentation = Optional.ofNullable(
                         seriesProgressPresentationEnricher.enrich(
-                                target, rows, seasonProgressBySeries, watchedCoordinates, customPosterBySeries))
+                                target, rows, seasonProgressBySeries, watchedCoordinates, includeLastWatchedTitle))
                 .orElseGet(Map::of);
 
         List<SeriesInProgressResponseDTO> content = rows.stream()

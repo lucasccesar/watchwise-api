@@ -128,7 +128,7 @@ public class SeriesProgressReaderImpl implements SeriesProgressReader {
                         LinkedHashMap::new));
         return presentationEnricher.enrich(
                 viewer, rows, seasonProgressBySeries,
-                watchedCoordinates == null ? Set.of() : watchedCoordinates, Map.of());
+                watchedCoordinates == null ? Set.of() : watchedCoordinates, true);
     }
 
     @Override

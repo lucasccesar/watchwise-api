@@ -50,7 +50,7 @@ public class SeriesProgressPresentationEnricher {
             List<SeriesProgressReadRepository.SeriesProgressCandidate> pageRows,
             Map<String, List<SeasonProgressDTO>> seasonProgressBySeries,
             Set<WatchedEpisodeCoordinate> watchedCoordinates,
-            Map<String, String> customSeriesPosters) {
+            boolean includeLastWatchedTitle) {
         String language = targetUser.getPreferredLanguage();
         LocalDate today = LocalDate.now();
         Map<String, Set<WatchedEpisodeCoordinate>> coordinatesBySeries = watchedCoordinates == null
@@ -61,7 +61,8 @@ public class SeriesProgressPresentationEnricher {
 
         var pending = pageRows.stream().collect(Collectors.toMap(
                 SeriesProgressReadRepository.SeriesProgressCandidate::getSeriesTmdbId,
-                row -> resolveAsync(() -> enrichOne(row, language, today, seasonProgressBySeries, coordinatesBySeries))));
+                row -> resolveAsync(() -> enrichOne(
+                        row, language, today, seasonProgressBySeries, coordinatesBySeries, includeLastWatchedTitle))));
         try {
             return pending.keySet().stream().collect(Collectors.toUnmodifiableMap(
                     Function.identity(), id -> pending.get(id).join()));
@@ -109,7 +110,8 @@ public class SeriesProgressPresentationEnricher {
             String language,
             LocalDate today,
             Map<String, List<SeasonProgressDTO>> seasonProgressBySeries,
-            Map<String, Set<WatchedEpisodeCoordinate>> coordinatesBySeries) {
+            Map<String, Set<WatchedEpisodeCoordinate>> coordinatesBySeries,
+            boolean includeLastWatchedTitle) {
         String seriesTmdbId = row.getSeriesTmdbId();
         TmdbLookupResult<TmdbTvFullDetails> seriesLookup = tmdbClient.getTvFullDetails(seriesTmdbId, language);
         if (!(seriesLookup instanceof TmdbLookupResult.Found<TmdbTvFullDetails> found)) {
@@ -117,7 +119,7 @@ public class SeriesProgressPresentationEnricher {
         }
 
         TmdbTvFullDetails series = found.value();
-        String lastEpisodeTitle = resolveLastEpisodeTitle(row, language);
+        String lastEpisodeTitle = includeLastWatchedTitle ? resolveLastEpisodeTitle(row, language) : null;
         ProgressEpisodeDTO nextEpisode = null;
         try {
             nextEpisode = nextEpisodeResolver.resolveNext(

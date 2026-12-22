@@ -23,6 +23,8 @@ import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 class SeriesProgressPresentationEnricherTest {
@@ -50,7 +52,7 @@ class SeriesProgressPresentationEnricherTest {
         try (var executor = Executors.newFixedThreadPool(2)) {
             var concurrentEnricher = new SeriesProgressPresentationEnricher(tmdbClient, nextEpisodeResolver, executor);
             var result = concurrentEnricher.enrich(user, List.of(row("101", null, null), row("102", null, null)),
-                    Map.of(), Set.of(), Map.of());
+                    Map.of(), Set.of(), true);
             assertThat(result).containsOnlyKeys("101", "102");
             assertThat(result.get("101").seriesTitle()).isEqualTo("101");
             assertThat(result.get("102").seriesTitle()).isEqualTo("102");
@@ -65,7 +67,7 @@ class SeriesProgressPresentationEnricherTest {
         var stoppedEnricher = new SeriesProgressPresentationEnricher(tmdbClient, nextEpisodeResolver,
                 task -> ((ShutdownAwareRunnable) task).onShutdownRejection());
 
-        var result = stoppedEnricher.enrich(user, List.of(row("101", null, null)), Map.of(), Set.of(), Map.of());
+        var result = stoppedEnricher.enrich(user, List.of(row("101", null, null)), Map.of(), Set.of(), true);
 
         assertThat(result).containsOnlyKeys("101");
         assertThat(result.get("101").seriesTitle()).isNull();
@@ -96,13 +98,29 @@ class SeriesProgressPresentationEnricherTest {
                 List.of(row),
                 Map.of("1399", List.of(new SeasonProgressDTO(1, 2L, 3, 66.6))),
                 Set.of(),
-                Map.of("1399", "/custom.jpg"));
+                true);
 
         SeriesProgressPresentationEnricher.Enrichment enrichment = result.get("1399");
         assertThat(enrichment.seriesTitle()).isEqualTo("Breaking Bad");
         assertThat(enrichment.seriesPosterPath()).isEqualTo("/poster.jpg");
         assertThat(enrichment.lastWatchedEpisodeTitle()).isEqualTo("Last Episode");
         assertThat(enrichment.nextEpisode()).isEqualTo(next);
+    }
+
+    @Test
+    @DisplayName("[enrich] Should Resolve The Next Episode Without Reading The Last Episode - When Loading Home")
+    void shouldSkipLastWatchedTitleForHome() {
+        User user = mock(User.class);
+        when(user.getPreferredLanguage()).thenReturn("en-US");
+        TmdbTvFullDetails series = mock(TmdbTvFullDetails.class);
+        when(tmdbClient.getTvFullDetails("1399", "en-US")).thenReturn(new TmdbLookupResult.Found<>(series));
+        var next = new ProgressEpisodeDTO(1, 4, "Next", LocalDate.now(), 52, null, true);
+        when(nextEpisodeResolver.resolveNext(series, "en-US", List.of(), Set.of(), LocalDate.now())).thenReturn(next);
+
+        var result = enricher.enrich(user, List.of(row("1399", 1, 3)), Map.of(), Set.of(), false);
+
+        assertThat(result.get("1399").nextEpisode()).isEqualTo(next);
+        verify(tmdbClient, never()).getEpisodeFullDetails("1399", 1, 3, "en-US");
     }
 
     @Test
@@ -114,7 +132,7 @@ class SeriesProgressPresentationEnricherTest {
                 .thenReturn(new TmdbLookupResult.NotFound<>());
 
         Map<String, SeriesProgressPresentationEnricher.Enrichment> result = enricher.enrich(
-                user, List.of(row), Map.of("404", List.of()), Set.of(), Map.of());
+                user, List.of(row), Map.of("404", List.of()), Set.of(), true);
 
         assertThat(result).containsKey("404");
         assertThat(result.get("404").seriesTitle()).isNull();

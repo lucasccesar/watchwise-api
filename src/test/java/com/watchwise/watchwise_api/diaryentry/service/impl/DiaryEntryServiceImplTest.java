@@ -1243,7 +1243,7 @@ class DiaryEntryServiceImplTest {
                 SeriesProgressReadRepository.SeriesProgressSort.LAST_WATCHED, Sort.Direction.DESC, Pageable.unpaged()))
                 .thenReturn(new PageImpl<>(candidates));
         when(seriesProgressMetadataRefreshService.getSnapshotsForRead(any(), any())).thenReturn(Map.of());
-        when(seriesProgressPresentationEnricher.enrich(any(), any(), any(), any(), any()))
+        when(seriesProgressPresentationEnricher.enrich(any(), any(), any(), any(), eq(false)))
                 .thenReturn(seriesIds.stream().collect(Collectors.toMap(id -> id, id ->
                         new SeriesProgressPresentationEnricher.Enrichment("Series " + id, null, null,
                                 new ProgressEpisodeDTO(1, 2, "Next", LocalDate.of(2026, 9, 22), 60, null, true)))));
@@ -1283,7 +1283,7 @@ class DiaryEntryServiceImplTest {
                                 seriesTmdbId, 5, 16, 1012, 16,
                                 LocalDate.of(2026, 9, 22), LocalDateTime.now())))));
         when(seriesProgressPresentationEnricher.enrich(
-                any(), any(), any(), any(), any()))
+                any(), any(), any(), any(), eq(true)))
                 .thenReturn(Map.of(seriesTmdbId, new SeriesProgressPresentationEnricher.Enrichment(
                         "Breaking Bad", "/poster.jpg", "Ozymandias",
                         new ProgressEpisodeDTO(5, 15, "Granite State", LocalDate.of(2013, 9, 22),

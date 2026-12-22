@@ -76,7 +76,7 @@ class SeriesProgressReaderImplTest {
         SeriesProgressReadRepository.SeriesProgressCandidate unwatched = row("1396", 0L);
         SeriesProgressReadRepository.SeriesProgressCandidate completed = row("94605", 2L);
         when(userRepository.findById(viewerId())).thenReturn(Optional.of(viewer));
-        when(presentationEnricher.enrich(eq(viewer), anyList(), anyMap(), anySet(), anyMap()))
+        when(presentationEnricher.enrich(eq(viewer), anyList(), anyMap(), anySet(), eq(true)))
                 .thenReturn(Map.of());
         when(seriesProgressReadRepository.findProgressByUserIdAndSeriesTmdbIds(viewerId(), seriesIds))
                 .thenReturn(List.of(unwatched, completed));
@@ -116,7 +116,7 @@ class SeriesProgressReaderImplTest {
         assertThat(parent.totalReleasedEpisodeCount()).isEqualTo(2);
         assertThat(outcome.backdropPath()).isNull();
         verify(diaryEntryRepository).findWatchedEpisodeCoordinates(viewerId(), List.of("1396"));
-        verify(presentationEnricher).enrich(eq(viewer), eq(List.of(card)), anyMap(), anySet(), anyMap());
+        verify(presentationEnricher).enrich(eq(viewer), eq(List.of(card)), anyMap(), anySet(), eq(true));
     }
     @Test
     void returnsEmptyMapWithoutRepositoryCallsWhenThereAreNoUsableSeriesIds() {
