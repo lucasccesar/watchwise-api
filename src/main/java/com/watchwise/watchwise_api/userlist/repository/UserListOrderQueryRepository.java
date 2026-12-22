@@ -76,9 +76,14 @@ public class UserListOrderQueryRepository {
 
     public void applyListRanks(UUID ownerId, int offset, Map<UUID, Integer> ranks, Map<UUID, LocalDateTime> movedAt) {
         List<UUID> ids = List.copyOf(ranks.keySet());
+        var params = new MapSqlParameterSource().addValue("ownerId", ownerId).addValue("offset", offset)
+                .addValue("ids", new SqlArrayValue("uuid", ids.toArray()))
+                .addValue("positions", new SqlArrayValue("integer", ids.stream().map(ranks::get).toArray()))
+                .addValue("movedAt", new SqlArrayValue("timestamp", ids.stream().map(movedAt::get).toArray()));
         int parked = jdbc.update("""
-                UPDATE user_lists SET rank = rank + :offset WHERE user_id = :ownerId AND id IN (:ids)
-                """, Map.of("ownerId", ownerId, "offset", offset, "ids", ids));
+                UPDATE user_lists SET rank = rank + :offset
+                WHERE user_id = :ownerId AND id = ANY(CAST(:ids AS uuid[]))
+                """, params);
         if (parked != ids.size()) throw new DataIntegrityViolationException("Unexpected owner list count while parking ranks");
 
         int settled = jdbc.update("""
@@ -87,10 +92,7 @@ public class UserListOrderQueryRepository {
                 FROM unnest(CAST(:ids AS uuid[]), CAST(:positions AS integer[]), CAST(:movedAt AS timestamp[]))
                   AS ranks(id, position, moved_at)
                 WHERE list.user_id = :ownerId AND list.id = ranks.id
-                """, Map.of("ownerId", ownerId,
-                "ids", new SqlArrayValue("uuid", ids.toArray(UUID[]::new)),
-                "positions", new SqlArrayValue("integer", ids.stream().map(ranks::get).toArray(Integer[]::new)),
-                "movedAt", new SqlArrayValue("timestamp", ids.stream().map(movedAt::get).toArray(LocalDateTime[]::new))));
+                """, params);
         if (settled != ids.size()) throw new DataIntegrityViolationException("Unexpected owner list count while settling ranks");
     }
 
@@ -116,9 +118,9 @@ public class UserListOrderQueryRepository {
     public void applyItemPositions(UUID listId, int offset, Map<UUID, Integer> positions, Map<UUID, LocalDateTime> movedAt) {
         List<UUID> ids = List.copyOf(positions.keySet());
         var params = new MapSqlParameterSource().addValue("listId", listId).addValue("offset", offset)
-                .addValue("ids", new SqlArrayValue("uuid", ids.toArray(UUID[]::new)))
-                .addValue("positions", new SqlArrayValue("integer", ids.stream().map(positions::get).toArray(Integer[]::new)))
-                .addValue("movedAt", new SqlArrayValue("timestamp", ids.stream().map(movedAt::get).toArray(LocalDateTime[]::new)));
+                .addValue("ids", new SqlArrayValue("uuid", ids.toArray()))
+                .addValue("positions", new SqlArrayValue("integer", ids.stream().map(positions::get).toArray()))
+                .addValue("movedAt", new SqlArrayValue("timestamp", ids.stream().map(movedAt::get).toArray()));
         int parked = jdbc.update("""
                 UPDATE user_list_items SET position = position + :offset
                 WHERE user_list_id = :listId AND id = ANY(CAST(:ids AS uuid[]))
@@ -155,9 +157,9 @@ public class UserListOrderQueryRepository {
                 .addValue("delta", delta));
     }
 
-    public void setListPosition(UUID ownerId, UUID listId, int position) {
+    public void setListPosition(UUID ownerId, UUID listId, int position, LocalDateTime updatedAt) {
         jdbc.update("UPDATE user_lists SET rank = :position, updated_at = :updatedAt WHERE id = :listId AND user_id = :ownerId",
-                Map.of("position", position, "updatedAt", LocalDateTime.now(), "listId", listId, "ownerId", ownerId));
+                Map.of("position", position, "updatedAt", updatedAt, "listId", listId, "ownerId", ownerId));
     }
 
     public void parkItem(UUID listId, UUID itemId, int position) {
@@ -181,9 +183,9 @@ public class UserListOrderQueryRepository {
                 .addValue("delta", delta));
     }
 
-    public void setItemPosition(UUID listId, UUID itemId, int position) {
+    public void setItemPosition(UUID listId, UUID itemId, int position, LocalDateTime updatedAt) {
         jdbc.update("UPDATE user_list_items SET position = :position, updated_at = :updatedAt WHERE id = :itemId AND user_list_id = :listId",
-                Map.of("position", position, "updatedAt", LocalDateTime.now(), "itemId", itemId, "listId", listId));
+                Map.of("position", position, "updatedAt", updatedAt, "itemId", itemId, "listId", listId));
     }
 
     public record ListOrderRow(UUID id, int position, String label) { }

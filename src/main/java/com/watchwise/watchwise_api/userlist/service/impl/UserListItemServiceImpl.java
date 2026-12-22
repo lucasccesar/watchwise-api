@@ -652,14 +652,13 @@ public class UserListItemServiceImpl implements UserListItemService {
     @Override
     @Transactional
     public void removeItem(UUID userId, UUID listId, UUID itemId) {
-        findOwnedList(userId, listId);
-        UUID childListId = userListItemRepository.findChildListIdForRemoval(listId, itemId).orElse(null);
+        UUID childListId = userListItemRepository.findChildListIdForRemoval(listId, itemId, userId).orElse(null);
         if (childListId == null) {
             findOwnedListForUpdate(userId, listId);
+            lockListItemRows(listId);
         } else {
             lockParentAndChildForStructure(userId, listId, childListId);
         }
-        lockListItemRows(listId);
 
         deleteAndCloseGap(findOwnedItem(listId, itemId));
     }
@@ -804,14 +803,8 @@ public class UserListItemServiceImpl implements UserListItemService {
 
     private UserList findOwnedListForUpdate(UUID userId, UUID listId) {
         lockOwners(List.of(userId));
-        UserList userList = userListRepository.findByIdForUpdate(listId)
+        return userListRepository.findByIdAndUserIdForUpdate(listId, userId)
                 .orElseThrow(() -> new NotFoundException("List not found"));
-
-        if (!userList.getUser().getId().equals(userId)) {
-            throw new NotFoundException("List not found");
-        }
-
-        return userList;
     }
 
     private UserList lockParentAndChildForStructure(UUID userId, UUID parentListId, UUID childListId) {

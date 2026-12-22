@@ -1544,21 +1544,29 @@ class UserListControllerIntegrationTest {
     }
 
     @Test
-    void shouldDeleteAListWithContentAndCompactLaterRanks() throws Exception {
+    @DisplayName("[deleteUserList] Should Remove The Items And Compact The Ranks - When Later Ranks Have Gaps")
+    void shouldRemoveTheItemsAndCompactTheRanksWhenLaterRanksHaveGaps() throws Exception {
         RegisteredUser user = registerUser("deletepopulatedlist");
-        String items = "[" + contentRefJson("5000", "MOVIE") + "]";
+        mockMvc.perform(createRequest(user, creationBody("Primeira", null, null))).andExpect(status().isCreated());
+        String items = "[" + contentRefJson("5000", "MOVIE") + "," + contentRefJson("5001", "MOVIE") + "]";
         MvcResult result = mockMvc.perform(createBulkRequest(user, bulkCreationBody("Alvo", null, null, items)))
                 .andExpect(status().isCreated()).andReturn();
-        String listId = com.jayway.jsonpath.JsonPath.read(result.getResponse().getContentAsString(), "$.id");
-        UUID id = UUID.fromString(listId);
-        mockMvc.perform(createRequest(user, creationBody("Sentinela", null, null))).andExpect(status().isCreated());
-        assertThat(userListItemRepository.findByUserListIdOrderByPositionAsc(id)).hasSize(1);
+        UUID id = UUID.fromString(com.jayway.jsonpath.JsonPath.read(result.getResponse().getContentAsString(), "$.id"));
+        mockMvc.perform(createRequest(user, creationBody("Terceira", null, null))).andExpect(status().isCreated());
+        mockMvc.perform(createRequest(user, creationBody("Ultima", null, null))).andExpect(status().isCreated());
+        jdbcTemplate.update("UPDATE user_lists SET rank = 7 WHERE user_id = ? AND rank = 4", user.id());
+        String revisionQuery = "SELECT user_list_order_revision FROM users WHERE id = ?";
+        Long previousRevision = jdbcTemplate.queryForObject(revisionQuery, Long.class, user.id());
+        assertThat(userListItemRepository.findByUserListIdOrderByPositionAsc(id)).hasSize(2);
 
         mockMvc.perform(deleteRequest(user, id)).andExpect(status().isNoContent());
 
         assertThat(userListRepository.findById(id)).isEmpty();
         assertThat(userListItemRepository.findByUserListIdOrderByPositionAsc(id)).isEmpty();
-        assertThat(userListRepository.findByUserId(user.id())).extracting(UserList::getRank).containsExactly(1);
+        assertThat(userListRepository.findByUserId(user.id())).extracting(UserList::getRank)
+                .containsExactlyInAnyOrder(1, 2, 3);
+        assertThat(jdbcTemplate.queryForObject(revisionQuery, Long.class, user.id()))
+                .isEqualTo(previousRevision + 3);
     }
 
     @Test

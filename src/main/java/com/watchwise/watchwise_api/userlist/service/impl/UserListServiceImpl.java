@@ -736,35 +736,22 @@ public class UserListServiceImpl implements UserListService {
     @Transactional
     public void deleteUserList(UUID userId, UUID listId) {
         advisoryLock.lock(UserListStructureLock.IDENTITY);
-        LockedListDeletion deletion = lockListAndInboundReferencesForDeletion(userId, listId);
-        UserList userList = deletion.list();
+        UserList userList = lockListAndInboundReferencesForDeletion(userId, listId);
         Integer deletedRank = userList.getRank();
 
         importLedger.markDeletedByTarget(userId, "USER_LIST", listId);
         userListItemService.removeItemsReferencingChildLists(List.of(listId));
-        if (!deletion.ownedItems().isEmpty()) {
-            userListItemRepository.deleteAllByIdInBatch(
-                    deletion.ownedItems().stream().map(UserListItem::getId).toList());
-            // JPQL bulk deletes bypass the persistence context. The locked items no longer exist.
-            deletion.ownedItems().forEach(entityManager::detach);
-        }
+        userListItemRepository.deleteByUserListId(listId);
         userListRepository.delete(userList);
         userListRepository.flush();
 
-        if (deletedRank != null) {
-            int nextRank = deletedRank;
-            for (UserList laterList : userListRepository
-                    .findByUserIdAndRankGreaterThanOrderByRankAscIdAsc(userId, deletedRank)) {
-                if (laterList.getRank() != nextRank) {
-                    laterList.setRank(nextRank);
-                    userListRepository.saveAndFlush(laterList);
-                }
-                nextRank++;
-            }
+        if (deletedRank != null && deletedRank < Integer.MAX_VALUE) {
+            userListRepository.parkRanksInRange(userId, deletedRank + 1, Integer.MAX_VALUE, RANK_PARK_OFFSET);
+            userListRepository.compactParkedRanksFrom(userId, RANK_PARK_OFFSET, deletedRank);
         }
     }
 
-    private LockedListDeletion lockListAndInboundReferencesForDeletion(UUID userId, UUID listId) {
+    private UserList lockListAndInboundReferencesForDeletion(UUID userId, UUID listId) {
         findOwnedList(userId, listId);
         Set<UUID> parentListIds = Set.copyOf(
                 userListItemRepository.findDistinctParentListIdsByChildListIdIn(List.of(listId)));
@@ -803,18 +790,14 @@ public class UserListServiceImpl implements UserListService {
                 lockedTarget = affectedList;
             }
         }
-        List<UserListItem> targetItems = List.of();
         for (UUID affectedListId : listIdsToLock) {
-            List<UserListItem> items = userListItemRepository.findByUserListIdForUpdateOrderByPositionAsc(affectedListId);
             if (affectedListId.equals(listId)) {
-                targetItems = items;
+                userListItemRepository.lockItemIdsByUserListId(listId);
+            } else {
+                userListItemRepository.findByUserListIdForUpdateOrderByPositionAsc(affectedListId);
             }
         }
-
-        return new LockedListDeletion(Objects.requireNonNull(lockedTarget), targetItems);
-    }
-
-    private record LockedListDeletion(UserList list, List<UserListItem> ownedItems) {
+        return Objects.requireNonNull(lockedTarget);
     }
 
     private void lockOwners(Collection<UUID> ownerIds) {

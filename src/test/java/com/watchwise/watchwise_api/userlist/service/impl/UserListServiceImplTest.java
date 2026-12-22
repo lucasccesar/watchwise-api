@@ -2381,34 +2381,23 @@ class UserListServiceImplTest {
         UserList deletedList = buildList(lucas, "Deleted", null, UserListVisibility.PUBLIC);
         deletedList.setRank(2);
         when(userListRepository.findByIdForUpdate(deletedList.getId())).thenReturn(Optional.of(deletedList));
-        UserListItem ownedItem = UserListItem.builder().id(UUID.randomUUID()).userList(deletedList).build();
-        when(userListItemRepository.findByUserListIdForUpdateOrderByPositionAsc(deletedList.getId()))
-                .thenReturn(List.of(ownedItem));
-        UserList laterList = buildList(lucas, "Later", null, UserListVisibility.PUBLIC);
-        laterList.setRank(3);
-        UserList lastList = buildList(lucas, "Last", null, UserListVisibility.PUBLIC);
-        lastList.setRank(7);
         when(userListRepository.findById(deletedList.getId())).thenReturn(Optional.of(deletedList));
-        when(userListRepository.findByUserIdAndRankGreaterThanOrderByRankAscIdAsc(lucasId, 2))
-                .thenReturn(List.of(laterList, lastList));
 
         userListService.deleteUserList(lucasId, deletedList.getId());
 
-        assertThat(laterList.getRank()).isEqualTo(2);
-        assertThat(lastList.getRank()).isEqualTo(3);
         InOrder inOrder = inOrder(advisoryLock, userRepository, userListRepository, userListItemRepository, userListItemService);
         inOrder.verify(advisoryLock).lock(UserListStructureLock.IDENTITY);
         inOrder.verify(userListRepository).findById(deletedList.getId());
         inOrder.verify(userRepository).findByIdForListCreation(lucasId);
         inOrder.verify(userListRepository).findByIdForUpdate(deletedList.getId());
-        inOrder.verify(userListItemRepository).findByUserListIdForUpdateOrderByPositionAsc(deletedList.getId());
+        inOrder.verify(userListItemRepository).lockItemIdsByUserListId(deletedList.getId());
         inOrder.verify(userListItemService).removeItemsReferencingChildLists(List.of(deletedList.getId()));
-        inOrder.verify(userListItemRepository).deleteAllByIdInBatch(List.of(ownedItem.getId()));
+        inOrder.verify(userListItemRepository).deleteByUserListId(deletedList.getId());
         inOrder.verify(userListRepository).delete(deletedList);
         inOrder.verify(userListRepository).flush();
-        inOrder.verify(userListRepository).findByUserIdAndRankGreaterThanOrderByRankAscIdAsc(lucasId, 2);
-        inOrder.verify(userListRepository).saveAndFlush(laterList);
-        inOrder.verify(userListRepository).saveAndFlush(lastList);
+        inOrder.verify(userListRepository).parkRanksInRange(lucasId, 3, Integer.MAX_VALUE,
+                UserListServiceImpl.RANK_PARK_OFFSET);
+        inOrder.verify(userListRepository).compactParkedRanksFrom(lucasId, UserListServiceImpl.RANK_PARK_OFFSET, 2);
     }
 
     @Test
@@ -2425,7 +2414,7 @@ class UserListServiceImplTest {
 
         userListService.deleteUserList(lucasId, deletedList.getId());
 
-        verify(userListRepository).findByUserIdAndRankGreaterThanOrderByRankAscIdAsc(lucasId, 4);
+        verify(userListRepository).compactParkedRanksFrom(lucasId, UserListServiceImpl.RANK_PARK_OFFSET, 4);
         InOrder inOrder = inOrder(userRepository, userListRepository, entityManager);
         inOrder.verify(userRepository).findByIdForListCreation(lucasId);
         inOrder.verify(userListRepository).findByIdForUpdate(deletedList.getId());

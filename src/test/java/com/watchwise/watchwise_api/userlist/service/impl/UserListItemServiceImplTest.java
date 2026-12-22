@@ -8,6 +8,7 @@ import com.watchwise.watchwise_api.common.exception.ConflictException;
 import com.watchwise.watchwise_api.common.exception.ForbiddenException;
 import com.watchwise.watchwise_api.common.exception.NotFoundException;
 import com.watchwise.watchwise_api.common.transaction.AdvisoryLock;
+import com.watchwise.watchwise_api.common.transaction.UserListStructureLock;
 import com.watchwise.watchwise_api.content.dto.ContentRefCreationDTO;
 import com.watchwise.watchwise_api.content.dto.ContentRefDTO;
 import com.watchwise.watchwise_api.content.dto.ContentStateDTO;
@@ -159,6 +160,9 @@ class UserListItemServiceImplTest {
         lenient().when(userListRepository.findById(listId)).thenReturn(Optional.of(scifi));
         lenient().when(userListRepository.findByIdForUpdate(any(UUID.class)))
                 .thenAnswer(invocation -> userListRepository.findById(invocation.getArgument(0)));
+
+        lenient().when(userListRepository.findByIdAndUserIdForUpdate(listId, lucasId))
+                .thenReturn(Optional.of(scifi));
 
         lenient().when(userListContentStateService.resolve(any(), any()))
                 .thenReturn(new UserListContentStateResult(Map.of(), Map.of()));
@@ -700,7 +704,7 @@ class UserListItemServiceImplTest {
     @Test
     @DisplayName("[addItem] Should Insert At Position One - When List Is Empty")
     void shouldInsertAtPositionOneWhenListIsEmpty() {
-        when(userListRepository.findByIdForUpdate(listId)).thenReturn(Optional.of(scifi));
+        when(userListRepository.findByIdAndUserIdForUpdate(listId, lucasId)).thenReturn(Optional.of(scifi));
         when(userListItemRepository.existsByUserListIdAndChildListIdIsNotNull(listId)).thenReturn(false);
         stubContentResolution(fightClub, ContentType.MOVIE);
         when(userListItemRepository.countByUserListId(listId)).thenReturn(0L);
@@ -722,7 +726,6 @@ class UserListItemServiceImplTest {
     @Test
     @DisplayName("[addItem] Should Throw BadRequestException - When Inserting An Episode Into A List That Already Has A Movie")
     void shouldThrowBadRequestExceptionWhenInsertingAnEpisodeIntoAListThatAlreadyHasAMovie() {
-        when(userListRepository.findByIdForUpdate(listId)).thenReturn(Optional.of(scifi));
         when(userListItemRepository.existsByUserListIdAndChildListIdIsNotNull(listId)).thenReturn(false);
         when(userListItemRepository.findDistinctContentTypesByUserListId(listId)).thenReturn(Set.of(ContentType.MOVIE));
 
@@ -738,7 +741,7 @@ class UserListItemServiceImplTest {
     @DisplayName("[addItem] Should Insert A Series - When List Already Has A Movie")
     void shouldInsertASeriesWhenListAlreadyHasAMovie() {
         Content theWire = buildContent("1438", ContentType.SERIES);
-        when(userListRepository.findByIdForUpdate(listId)).thenReturn(Optional.of(scifi));
+        when(userListRepository.findByIdAndUserIdForUpdate(listId, lucasId)).thenReturn(Optional.of(scifi));
         when(userListItemRepository.existsByUserListIdAndChildListIdIsNotNull(listId)).thenReturn(false);
         when(userListItemRepository.findDistinctContentTypesByUserListId(listId)).thenReturn(Set.of(ContentType.MOVIE));
         stubContentResolution(theWire, ContentType.SERIES);
@@ -756,7 +759,7 @@ class UserListItemServiceImplTest {
     @Test
     @DisplayName("[addItem] Should Allow Any Type - When List Has No Content Items Yet")
     void shouldAllowAnyTypeWhenListHasNoContentItemsYet() {
-        when(userListRepository.findByIdForUpdate(listId)).thenReturn(Optional.of(scifi));
+        when(userListRepository.findByIdAndUserIdForUpdate(listId, lucasId)).thenReturn(Optional.of(scifi));
         when(userListItemRepository.existsByUserListIdAndChildListIdIsNotNull(listId)).thenReturn(false);
         when(userListItemRepository.findDistinctContentTypesByUserListId(listId)).thenReturn(Set.of());
         stubContentResolution(fightClub, ContentType.MOVIE);
@@ -773,7 +776,6 @@ class UserListItemServiceImplTest {
     @Test
     @DisplayName("[addItems] Should Throw BadRequestException - When A Later Item In The Same Payload Violates The Group Established By An Earlier Item")
     void shouldThrowBadRequestExceptionWhenALaterItemInTheSamePayloadViolatesTheGroupEstablishedByAnEarlierItem() {
-        when(userListRepository.findByIdForUpdate(listId)).thenReturn(Optional.of(scifi));
         when(userListItemRepository.existsByUserListIdAndChildListIdIsNotNull(listId)).thenReturn(false);
         when(userListItemRepository.findDistinctContentTypesByUserListId(listId)).thenReturn(Set.of());
 
@@ -788,7 +790,7 @@ class UserListItemServiceImplTest {
     @Test
     @DisplayName("[addItem] Should Persist CustomPosterUrl - When Content Item Provides One")
     void shouldPersistCustomPosterUrlWhenContentItemProvidesOne() {
-        when(userListRepository.findByIdForUpdate(listId)).thenReturn(Optional.of(scifi));
+        when(userListRepository.findByIdAndUserIdForUpdate(listId, lucasId)).thenReturn(Optional.of(scifi));
         when(userListItemRepository.existsByUserListIdAndChildListIdIsNotNull(listId)).thenReturn(false);
         stubContentResolution(fightClub, ContentType.MOVIE);
         when(userListItemRepository.countByUserListId(listId)).thenReturn(0L);
@@ -815,7 +817,7 @@ class UserListItemServiceImplTest {
     @Test
     @DisplayName("[addItem] Should Insert At Next Free Position - When List Already Has Items And No Position Given")
     void shouldInsertAtNextFreePositionWhenListAlreadyHasItemsAndNoPositionGiven() {
-        when(userListRepository.findByIdForUpdate(listId)).thenReturn(Optional.of(scifi));
+        when(userListRepository.findByIdAndUserIdForUpdate(listId, lucasId)).thenReturn(Optional.of(scifi));
         when(userListItemRepository.existsByUserListIdAndChildListIdIsNotNull(listId)).thenReturn(false);
         stubContentResolution(fightClub, ContentType.MOVIE);
         when(userListItemRepository.countByUserListId(listId)).thenReturn(2L);
@@ -833,7 +835,7 @@ class UserListItemServiceImplTest {
     @Test
     @DisplayName("[addItem] Should Shift Existing Items Forward - When An Explicit Position Is Given")
     void shouldShiftExistingItemsForwardWhenAnExplicitPositionIsGiven() {
-        when(userListRepository.findByIdForUpdate(listId)).thenReturn(Optional.of(scifi));
+        when(userListRepository.findByIdAndUserIdForUpdate(listId, lucasId)).thenReturn(Optional.of(scifi));
         when(userListItemRepository.existsByUserListIdAndChildListIdIsNotNull(listId)).thenReturn(false);
         stubContentResolution(fightClub, ContentType.MOVIE);
         when(userListItemRepository.countByUserListId(listId)).thenReturn(2L);
@@ -853,7 +855,7 @@ class UserListItemServiceImplTest {
     @Test
     @DisplayName("[addItem] Should Throw BadRequestException - When Position Is Greater Than The Next Free Position")
     void shouldThrowBadRequestExceptionWhenPositionIsGreaterThanTheNextFreePosition() {
-        when(userListRepository.findByIdForUpdate(listId)).thenReturn(Optional.of(scifi));
+        when(userListRepository.findByIdAndUserIdForUpdate(listId, lucasId)).thenReturn(Optional.of(scifi));
         when(userListItemRepository.existsByUserListIdAndChildListIdIsNotNull(listId)).thenReturn(false);
         stubContentResolution(fightClub, ContentType.MOVIE);
         when(userListItemRepository.countByUserListId(listId)).thenReturn(0L);
@@ -870,7 +872,6 @@ class UserListItemServiceImplTest {
     void shouldInsertANestedListItemWhenChildListIdIsProvidedAndListIsOwnedByTheCaller() {
         UUID childListId = UUID.randomUUID();
         UserList childList = buildUserList(childListId, lucas, "List of lists' target", UserListVisibility.PUBLIC);
-        when(userListRepository.findByIdForUpdate(listId)).thenReturn(Optional.of(scifi));
         when(userListItemRepository.existsByUserListIdAndContentIdIsNotNull(listId)).thenReturn(false);
         when(userListRepository.findById(childListId)).thenReturn(Optional.of(childList));
         when(userListItemRepository.existsByUserListIdAndChildListIdIsNotNull(childListId)).thenReturn(false);
@@ -890,7 +891,6 @@ class UserListItemServiceImplTest {
     void shouldInsertANestedListItemWhenChildListIdReferencesAnotherUsersPublicList() {
         UUID childListId = UUID.randomUUID();
         UserList childList = buildUserList(childListId, marina, "Marina's public list", UserListVisibility.PUBLIC);
-        when(userListRepository.findByIdForUpdate(listId)).thenReturn(Optional.of(scifi));
         when(userListItemRepository.existsByUserListIdAndContentIdIsNotNull(listId)).thenReturn(false);
         when(userListRepository.findById(childListId)).thenReturn(Optional.of(childList));
         when(userListItemRepository.existsByUserListIdAndChildListIdIsNotNull(childListId)).thenReturn(false);
@@ -908,7 +908,6 @@ class UserListItemServiceImplTest {
     void shouldRevalidateChildVisibilityAfterLockingTheOwnerAndList() {
         UUID childListId = UUID.randomUUID();
         UserList childList = buildUserList(childListId, marina, "Recently private", UserListVisibility.PUBLIC);
-        when(userListRepository.findByIdForUpdate(listId)).thenReturn(Optional.of(scifi));
         when(userListRepository.findById(childListId)).thenReturn(Optional.of(childList));
         when(userListItemRepository.existsByUserListIdAndContentIdIsNotNull(listId)).thenReturn(false);
         lenient().when(userListItemRepository.save(any(UserListItem.class)))
@@ -935,7 +934,6 @@ class UserListItemServiceImplTest {
     void shouldThrowForbiddenExceptionWhenChildListIdReferencesAnotherUsersPrivateList() {
         UUID childListId = UUID.randomUUID();
         UserList childList = buildUserList(childListId, marina, "Marina's private list", UserListVisibility.PRIVATE);
-        when(userListRepository.findByIdForUpdate(listId)).thenReturn(Optional.of(scifi));
         when(userListItemRepository.existsByUserListIdAndContentIdIsNotNull(listId)).thenReturn(false);
         when(userListRepository.findById(childListId)).thenReturn(Optional.of(childList));
 
@@ -952,7 +950,6 @@ class UserListItemServiceImplTest {
     void shouldInsertANestedListItemWhenChildListIdReferencesAFollowersOnlyListAndCallerFollowsItsOwner() {
         UUID childListId = UUID.randomUUID();
         UserList childList = buildUserList(childListId, marina, "Marina's followers-only list", UserListVisibility.FOLLOWERS);
-        when(userListRepository.findByIdForUpdate(listId)).thenReturn(Optional.of(scifi));
         when(userListItemRepository.existsByUserListIdAndContentIdIsNotNull(listId)).thenReturn(false);
         when(userListRepository.findById(childListId)).thenReturn(Optional.of(childList));
         when(followerRepository.existsByFollowerIdAndFollowedIdAndStatus(lucasId, marinaId, FollowStatus.ACCEPTED)).thenReturn(true);
@@ -971,7 +968,6 @@ class UserListItemServiceImplTest {
     void shouldThrowForbiddenExceptionWhenChildListIdReferencesAFollowersOnlyListAndCallerDoesNotFollowItsOwner() {
         UUID childListId = UUID.randomUUID();
         UserList childList = buildUserList(childListId, marina, "Marina's followers-only list", UserListVisibility.FOLLOWERS);
-        when(userListRepository.findByIdForUpdate(listId)).thenReturn(Optional.of(scifi));
         when(userListItemRepository.existsByUserListIdAndContentIdIsNotNull(listId)).thenReturn(false);
         when(userListRepository.findById(childListId)).thenReturn(Optional.of(childList));
         when(followerRepository.existsByFollowerIdAndFollowedIdAndStatus(lucasId, marinaId, FollowStatus.ACCEPTED)).thenReturn(false);
@@ -988,7 +984,6 @@ class UserListItemServiceImplTest {
     @DisplayName("[addItem] Should Throw NotFoundException - When ChildListId Does Not Exist")
     void shouldThrowNotFoundExceptionWhenChildListIdDoesNotExist() {
         UUID childListId = UUID.randomUUID();
-        when(userListRepository.findByIdForUpdate(listId)).thenReturn(Optional.of(scifi));
         when(userListItemRepository.existsByUserListIdAndContentIdIsNotNull(listId)).thenReturn(false);
         when(userListRepository.findById(childListId)).thenReturn(Optional.empty());
 
@@ -1001,7 +996,6 @@ class UserListItemServiceImplTest {
     @Test
     @DisplayName("[addItem] Should Throw BadRequestException - When ChildListId Is The Item's Own List")
     void shouldThrowBadRequestExceptionWhenChildListIdIsTheItemsOwnList() {
-        when(userListRepository.findByIdForUpdate(listId)).thenReturn(Optional.of(scifi));
         when(userListRepository.findById(listId)).thenReturn(Optional.of(scifi));
         when(userListItemRepository.existsByUserListIdAndContentIdIsNotNull(listId)).thenReturn(false);
 
@@ -1016,7 +1010,6 @@ class UserListItemServiceImplTest {
     void shouldThrowBadRequestExceptionWhenChildListIdAlreadyContainsNestedLists() {
         UUID childListId = UUID.randomUUID();
         UserList childList = buildUserList(childListId, lucas, "Already a list of lists", UserListVisibility.PUBLIC);
-        when(userListRepository.findByIdForUpdate(listId)).thenReturn(Optional.of(scifi));
         when(userListItemRepository.existsByUserListIdAndContentIdIsNotNull(listId)).thenReturn(false);
         when(userListRepository.findById(childListId)).thenReturn(Optional.of(childList));
         when(userListItemRepository.existsByUserListIdAndChildListIdIsNotNull(childListId)).thenReturn(true);
@@ -1032,7 +1025,6 @@ class UserListItemServiceImplTest {
     void shouldThrowBadRequestExceptionWhenParentListIsAlreadyNestedInsideAnotherList() {
         UUID childListId = UUID.randomUUID();
         UserList childList = buildUserList(childListId, lucas, "Would-be grandchild list", UserListVisibility.PUBLIC);
-        when(userListRepository.findByIdForUpdate(listId)).thenReturn(Optional.of(scifi));
         when(userListItemRepository.existsByUserListIdAndContentIdIsNotNull(listId)).thenReturn(false);
         when(userListRepository.findById(childListId)).thenReturn(Optional.of(childList));
         when(userListItemRepository.existsByChildListId(listId)).thenReturn(true);
@@ -1049,7 +1041,6 @@ class UserListItemServiceImplTest {
     @DisplayName("[addItem] Should Throw BadRequestException - When List Already Contains Content Items And ChildListId Is Given")
     void shouldThrowBadRequestExceptionWhenListAlreadyContainsContentItemsAndChildListIdIsGiven() {
         UUID childListId = UUID.randomUUID();
-        when(userListRepository.findByIdForUpdate(listId)).thenReturn(Optional.of(scifi));
         when(userListItemRepository.existsByUserListIdAndContentIdIsNotNull(listId)).thenReturn(true);
 
         assertThatThrownBy(() -> userListItemService.addItem(
@@ -1063,7 +1054,6 @@ class UserListItemServiceImplTest {
     @Test
     @DisplayName("[addItem] Should Throw BadRequestException - When List Already Contains Nested Lists And Content Is Given")
     void shouldThrowBadRequestExceptionWhenListAlreadyContainsNestedListsAndContentIsGiven() {
-        when(userListRepository.findByIdForUpdate(listId)).thenReturn(Optional.of(scifi));
         when(userListItemRepository.existsByUserListIdAndChildListIdIsNotNull(listId)).thenReturn(true);
 
         assertThatThrownBy(() -> userListItemService.addItem(
@@ -1119,7 +1109,7 @@ class UserListItemServiceImplTest {
     @Test
     @DisplayName("[addItem] Should Throw ConflictException With Specific Message - When Content Is Already In The List")
     void shouldThrowConflictExceptionWithSpecificMessageWhenContentIsAlreadyInTheList() {
-        when(userListRepository.findByIdForUpdate(listId)).thenReturn(Optional.of(scifi));
+        when(userListRepository.findByIdAndUserIdForUpdate(listId, lucasId)).thenReturn(Optional.of(scifi));
         when(userListItemRepository.existsByUserListIdAndChildListIdIsNotNull(listId)).thenReturn(false);
         stubContentResolution(fightClub, ContentType.MOVIE);
         when(userListItemRepository.countByUserListId(listId)).thenReturn(0L);
@@ -1138,7 +1128,6 @@ class UserListItemServiceImplTest {
     void shouldThrowConflictExceptionWithSpecificMessageWhenListIsAlreadyNestedInTheList() {
         UUID childListId = UUID.randomUUID();
         UserList childList = buildUserList(childListId, lucas, "Nested", UserListVisibility.PUBLIC);
-        when(userListRepository.findByIdForUpdate(listId)).thenReturn(Optional.of(scifi));
         when(userListItemRepository.existsByUserListIdAndContentIdIsNotNull(listId)).thenReturn(false);
         when(userListRepository.findById(childListId)).thenReturn(Optional.of(childList));
         when(userListItemRepository.existsByUserListIdAndChildListIdIsNotNull(childListId)).thenReturn(false);
@@ -1155,7 +1144,7 @@ class UserListItemServiceImplTest {
     @Test
     @DisplayName("[addItem] Should Throw ConflictException With Specific Message - When Position Was Just Taken By A Concurrent Insert")
     void shouldThrowConflictExceptionWithSpecificMessageWhenPositionWasJustTakenByAConcurrentInsert() {
-        when(userListRepository.findByIdForUpdate(listId)).thenReturn(Optional.of(scifi));
+        when(userListRepository.findByIdAndUserIdForUpdate(listId, lucasId)).thenReturn(Optional.of(scifi));
         when(userListItemRepository.existsByUserListIdAndChildListIdIsNotNull(listId)).thenReturn(false);
         stubContentResolution(fightClub, ContentType.MOVIE);
         when(userListItemRepository.countByUserListId(listId)).thenReturn(0L);
@@ -1172,7 +1161,7 @@ class UserListItemServiceImplTest {
     @Test
     @DisplayName("[addItem] Should Throw ConflictException With Generic Message - When Constraint Name Is Unknown")
     void shouldThrowConflictExceptionWithGenericMessageWhenConstraintNameIsUnknown() {
-        when(userListRepository.findByIdForUpdate(listId)).thenReturn(Optional.of(scifi));
+        when(userListRepository.findByIdAndUserIdForUpdate(listId, lucasId)).thenReturn(Optional.of(scifi));
         when(userListItemRepository.existsByUserListIdAndChildListIdIsNotNull(listId)).thenReturn(false);
         stubContentResolution(fightClub, ContentType.MOVIE);
         when(userListItemRepository.countByUserListId(listId)).thenReturn(0L);
@@ -1189,7 +1178,7 @@ class UserListItemServiceImplTest {
     @Test
     @DisplayName("[addItem] Should Log The Original Exception - When Constraint Name Is Unknown")
     void shouldLogTheOriginalExceptionWhenConstraintNameIsUnknown() {
-        when(userListRepository.findByIdForUpdate(listId)).thenReturn(Optional.of(scifi));
+        when(userListRepository.findByIdAndUserIdForUpdate(listId, lucasId)).thenReturn(Optional.of(scifi));
         when(userListItemRepository.existsByUserListIdAndChildListIdIsNotNull(listId)).thenReturn(false);
         stubContentResolution(fightClub, ContentType.MOVIE);
         when(userListItemRepository.countByUserListId(listId)).thenReturn(0L);
@@ -1221,7 +1210,7 @@ class UserListItemServiceImplTest {
     @Test
     @DisplayName("[addItem] Should Throw ConflictException With Generic Message - When Cause Is Not ConstraintViolationException")
     void shouldThrowConflictExceptionWithGenericMessageWhenCauseIsNotConstraintViolationException() {
-        when(userListRepository.findByIdForUpdate(listId)).thenReturn(Optional.of(scifi));
+        when(userListRepository.findByIdAndUserIdForUpdate(listId, lucasId)).thenReturn(Optional.of(scifi));
         when(userListItemRepository.existsByUserListIdAndChildListIdIsNotNull(listId)).thenReturn(false);
         stubContentResolution(fightClub, ContentType.MOVIE);
         when(userListItemRepository.countByUserListId(listId)).thenReturn(0L);
@@ -1239,7 +1228,7 @@ class UserListItemServiceImplTest {
     @Test
     @DisplayName("[addItem] Should Throw ConflictException With Generic Message - When Cause Is Null")
     void shouldThrowConflictExceptionWithGenericMessageWhenCauseIsNull() {
-        when(userListRepository.findByIdForUpdate(listId)).thenReturn(Optional.of(scifi));
+        when(userListRepository.findByIdAndUserIdForUpdate(listId, lucasId)).thenReturn(Optional.of(scifi));
         when(userListItemRepository.existsByUserListIdAndChildListIdIsNotNull(listId)).thenReturn(false);
         stubContentResolution(fightClub, ContentType.MOVIE);
         when(userListItemRepository.countByUserListId(listId)).thenReturn(0L);
@@ -1258,7 +1247,7 @@ class UserListItemServiceImplTest {
     void shouldInsertAllItemsInTheOrderSentWhenAllItemsAreValid() {
         Content contentA = buildContent("550", ContentType.MOVIE);
         Content contentB = buildContent("551", ContentType.MOVIE);
-        when(userListRepository.findByIdForUpdate(listId)).thenReturn(Optional.of(scifi));
+        when(userListRepository.findByIdAndUserIdForUpdate(listId, lucasId)).thenReturn(Optional.of(scifi));
         when(userListItemRepository.existsByUserListIdAndChildListIdIsNotNull(listId)).thenReturn(false);
         when(contentService.getOrCreateReference(contentRefCreation("550"))).thenReturn(buildContentRefDto(contentA));
         when(contentService.getOrCreateReference(contentRefCreation("551"))).thenReturn(buildContentRefDto(contentB));
@@ -1290,7 +1279,7 @@ class UserListItemServiceImplTest {
     @DisplayName("[addItems] Should Resolve Content Before Locking The Owner - When Metadata Is Needed")
     void shouldResolveContentBeforeLockingTheOwnerWhenMetadataIsNeeded() {
         ContentRefDTO contentRef = buildContentRefDto(fightClub);
-        when(userListRepository.findByIdForUpdate(listId)).thenReturn(Optional.of(scifi));
+        when(userListRepository.findByIdAndUserIdForUpdate(listId, lucasId)).thenReturn(Optional.of(scifi));
         when(userListItemRepository.existsByUserListIdAndChildListIdIsNotNull(listId)).thenReturn(false);
         when(contentService.getOrCreateReference(contentRefCreation("550"))).thenReturn(contentRef);
         when(contentRepository.getReferenceById(fightClub.getId())).thenReturn(fightClub);
@@ -1303,7 +1292,7 @@ class UserListItemServiceImplTest {
         var lockOrder = inOrder(contentService, userRepository, userListRepository);
         lockOrder.verify(contentService).getOrCreateReference(contentRefCreation("550"));
         lockOrder.verify(userRepository).findByIdForListCreation(lucasId);
-        lockOrder.verify(userListRepository).findByIdForUpdate(listId);
+        lockOrder.verify(userListRepository).findByIdAndUserIdForUpdate(listId, lucasId);
     }
 
     @Test
@@ -1312,7 +1301,7 @@ class UserListItemServiceImplTest {
         UUID importedContentId = UUID.randomUUID();
         Content imported = buildContent("777", ContentType.MOVIE);
         imported.setId(importedContentId);
-        when(userListRepository.findByIdForUpdate(listId)).thenReturn(Optional.of(scifi));
+        when(userListRepository.findByIdAndUserIdForUpdate(listId, lucasId)).thenReturn(Optional.of(scifi));
         when(contentRepository.findAllById(List.of(importedContentId))).thenReturn(List.of(imported));
         when(contentRepository.getReferenceById(importedContentId)).thenReturn(imported);
         when(userListItemRepository.findDistinctContentTypesByUserListId(listId)).thenReturn(Set.of(ContentType.MOVIE));
@@ -1335,7 +1324,7 @@ class UserListItemServiceImplTest {
     @Test
     @DisplayName("[addItems] Should Throw ConflictException - When Two Items In The Same Call Resolve To The Same Content")
     void shouldThrowConflictExceptionWhenTwoItemsInTheSameCallResolveToTheSameContent() {
-        when(userListRepository.findByIdForUpdate(listId)).thenReturn(Optional.of(scifi));
+        when(userListRepository.findByIdAndUserIdForUpdate(listId, lucasId)).thenReturn(Optional.of(scifi));
         when(userListItemRepository.existsByUserListIdAndChildListIdIsNotNull(listId)).thenReturn(false);
         stubContentResolution(fightClub, ContentType.MOVIE);
         when(userListItemRepository.countByUserListId(listId)).thenReturn(0L);
@@ -1354,7 +1343,6 @@ class UserListItemServiceImplTest {
     @Test
     @DisplayName("[addItems] Should Throw BadRequestException - When List Already Contains Nested Lists")
     void shouldThrowBadRequestExceptionWhenListAlreadyContainsNestedListsOnAddItems() {
-        when(userListRepository.findByIdForUpdate(listId)).thenReturn(Optional.of(scifi));
         when(userListItemRepository.existsByUserListIdAndChildListIdIsNotNull(listId)).thenReturn(true);
 
         assertThatThrownBy(() -> userListItemService.addItems(lucasId, listId,
@@ -1368,7 +1356,7 @@ class UserListItemServiceImplTest {
     @Test
     @DisplayName("[addItems] Should Throw NotFoundException - When List Does Not Exist")
     void shouldThrowNotFoundExceptionWhenListDoesNotExistOnAddItems() {
-        when(userListRepository.findByIdForUpdate(listId)).thenReturn(Optional.empty());
+        when(userListRepository.findById(listId)).thenReturn(Optional.empty());
 
         assertThatThrownBy(() -> userListItemService.addItems(lucasId, listId,
                 new UserListItemBulkCreationDTO(List.of(contentRefCreation("550")))))
@@ -1381,7 +1369,6 @@ class UserListItemServiceImplTest {
     @Test
     @DisplayName("[addItems] Should Throw NotFoundException - When List Belongs To A Different User")
     void shouldThrowNotFoundExceptionWhenListBelongsToADifferentUserOnAddItems() {
-        when(userListRepository.findByIdForUpdate(listId)).thenReturn(Optional.of(scifi));
 
         assertThatThrownBy(() -> userListItemService.addItems(marinaId, listId,
                 new UserListItemBulkCreationDTO(List.of(contentRefCreation("550")))))
@@ -1398,7 +1385,6 @@ class UserListItemServiceImplTest {
     void shouldChangeDescriptionWhenADifferentValueIsProvided() {
         UserListItem item = buildContentItem(scifi, fightClub, 1);
         item.setDescription("Old description");
-        when(userListRepository.findById(listId)).thenReturn(Optional.of(scifi));
         when(userListItemRepository.findById(item.getId())).thenReturn(Optional.of(item));
         when(userListItemRepository.save(any(UserListItem.class))).thenAnswer(invocation -> invocation.getArgument(0));
 
@@ -1414,7 +1400,6 @@ class UserListItemServiceImplTest {
     void shouldNotSaveWhenSameDescriptionValueIsProvided() {
         UserListItem item = buildContentItem(scifi, fightClub, 1);
         item.setDescription("Same description");
-        when(userListRepository.findById(listId)).thenReturn(Optional.of(scifi));
         when(userListItemRepository.findById(item.getId())).thenReturn(Optional.of(item));
 
         userListItemService.updateItem(lucasId, listId, item.getId(), new UserListItemPatchDTO(null, "Same description"));
@@ -1427,7 +1412,6 @@ class UserListItemServiceImplTest {
     @DisplayName("[updateItem] Should Change CustomPosterUrl - When A Different Value Is Provided")
     void shouldChangeCustomPosterUrlWhenADifferentValueIsProvided() {
         UserListItem item = buildContentItem(scifi, fightClub, 1);
-        when(userListRepository.findById(listId)).thenReturn(Optional.of(scifi));
         when(userListItemRepository.findById(item.getId())).thenReturn(Optional.of(item));
 
         userListItemService.updateItem(lucasId, listId, item.getId(),
@@ -1445,7 +1429,6 @@ class UserListItemServiceImplTest {
                 item.getId(), buildContentRefDto(fightClub), null, 1, null, LocalDateTime.now(), LocalDateTime.now());
         String requestedPoster = "/requested.png";
         String canonicalPoster = "/canonical.png";
-        when(userListRepository.findById(listId)).thenReturn(Optional.of(scifi));
         when(userListItemRepository.findById(item.getId())).thenReturn(Optional.of(item));
         when(userListItemMapper.userListItemToResponseDto(item)).thenReturn(mapped);
         when(userContentPosterService.findByUserAndContentIds(lucasId, List.of(fightClub.getId())))
@@ -1462,7 +1445,6 @@ class UserListItemServiceImplTest {
     @DisplayName("[updateItem] Should Upsert CustomPosterUrl - When A Value Is Provided")
     void shouldUpsertCustomPosterUrlWhenAValueIsProvided() {
         UserListItem item = buildContentItem(scifi, fightClub, 1);
-        when(userListRepository.findById(listId)).thenReturn(Optional.of(scifi));
         when(userListItemRepository.findById(item.getId())).thenReturn(Optional.of(item));
 
         userListItemService.updateItem(lucasId, listId, item.getId(),
@@ -1478,7 +1460,6 @@ class UserListItemServiceImplTest {
     void shouldThrowBadRequestExceptionWhenCustomPosterUrlIsProvidedAgainstAChildListItem() {
         UserList childList = buildUserList(UUID.randomUUID(), lucas, "Nested", UserListVisibility.PUBLIC);
         UserListItem item = buildChildListItem(scifi, childList, 1);
-        when(userListRepository.findById(listId)).thenReturn(Optional.of(scifi));
         when(userListItemRepository.findById(item.getId())).thenReturn(Optional.of(item));
 
         assertThatThrownBy(() -> userListItemService.updateItem(lucasId, listId, item.getId(),
@@ -1493,7 +1474,6 @@ class UserListItemServiceImplTest {
     @DisplayName("[updateItem] Should Not Change Anything - When Both Position And Description Are Null")
     void shouldNotChangeAnythingWhenBothPositionAndDescriptionAreNull() {
         UserListItem item = buildContentItem(scifi, fightClub, 1);
-        when(userListRepository.findById(listId)).thenReturn(Optional.of(scifi));
         when(userListItemRepository.findById(item.getId())).thenReturn(Optional.of(item));
 
         userListItemService.updateItem(lucasId, listId, item.getId(), new UserListItemPatchDTO(null, null));
@@ -1506,7 +1486,6 @@ class UserListItemServiceImplTest {
     @DisplayName("[updateItem] Should Park Item Then Bulk Shift Others Forward - When Moving To An Earlier Position")
     void shouldParkItemThenBulkShiftOthersForwardWhenMovingToAnEarlierPosition() {
         UserListItem d = buildContentItem(scifi, buildContent("4", ContentType.MOVIE), 4);
-        when(userListRepository.findById(listId)).thenReturn(Optional.of(scifi));
         when(userListItemRepository.findById(d.getId())).thenReturn(Optional.of(d));
         when(userListItemRepository.countByUserListId(listId)).thenReturn(4L);
         List<Integer> savedPositions = new ArrayList<>();
@@ -1532,7 +1511,6 @@ class UserListItemServiceImplTest {
     @DisplayName("[updateItem] Should Park Item Then Bulk Shift Others Backward - When Moving To A Later Position")
     void shouldParkItemThenBulkShiftOthersBackwardWhenMovingToALaterPosition() {
         UserListItem a = buildContentItem(scifi, buildContent("1", ContentType.MOVIE), 1);
-        when(userListRepository.findById(listId)).thenReturn(Optional.of(scifi));
         when(userListItemRepository.findById(a.getId())).thenReturn(Optional.of(a));
         when(userListItemRepository.countByUserListId(listId)).thenReturn(4L);
         List<Integer> savedPositions = new ArrayList<>();
@@ -1558,7 +1536,6 @@ class UserListItemServiceImplTest {
     @DisplayName("[updateItem] Should Not Save - When New Position Equals Current Position")
     void shouldNotSaveWhenNewPositionEqualsCurrentPosition() {
         UserListItem item = buildContentItem(scifi, fightClub, 2);
-        when(userListRepository.findById(listId)).thenReturn(Optional.of(scifi));
         when(userListItemRepository.findById(item.getId())).thenReturn(Optional.of(item));
 
         userListItemService.updateItem(lucasId, listId, item.getId(), new UserListItemPatchDTO(2, null));
@@ -1572,7 +1549,6 @@ class UserListItemServiceImplTest {
     @DisplayName("[updateItem] Should Update Both Position And Description - When Both Are Provided")
     void shouldUpdateBothPositionAndDescriptionWhenBothAreProvided() {
         UserListItem item = buildContentItem(scifi, fightClub, 1);
-        when(userListRepository.findById(listId)).thenReturn(Optional.of(scifi));
         when(userListItemRepository.findById(item.getId())).thenReturn(Optional.of(item));
         when(userListItemRepository.countByUserListId(listId)).thenReturn(2L);
         when(userListItemRepository.save(any(UserListItem.class))).thenAnswer(invocation -> invocation.getArgument(0));
@@ -1587,7 +1563,6 @@ class UserListItemServiceImplTest {
     @DisplayName("[updateItem] Should Throw BadRequestException - When New Position Is Greater Than The Current Item Count")
     void shouldThrowBadRequestExceptionWhenNewPositionIsGreaterThanTheCurrentItemCount() {
         UserListItem item = buildContentItem(scifi, fightClub, 1);
-        when(userListRepository.findById(listId)).thenReturn(Optional.of(scifi));
         when(userListItemRepository.findById(item.getId())).thenReturn(Optional.of(item));
         when(userListItemRepository.countByUserListId(listId)).thenReturn(1L);
 
@@ -1602,7 +1577,7 @@ class UserListItemServiceImplTest {
     @Test
     @DisplayName("[updateItem] Should Throw NotFoundException - When List Does Not Exist")
     void shouldThrowNotFoundExceptionWhenListDoesNotExistOnUpdate() {
-        when(userListRepository.findById(listId)).thenReturn(Optional.empty());
+        when(userListRepository.findByIdAndUserIdForUpdate(listId, lucasId)).thenReturn(Optional.empty());
 
         assertThatThrownBy(() -> userListItemService.updateItem(
                 lucasId, listId, UUID.randomUUID(), new UserListItemPatchDTO(1, null)))
@@ -1615,7 +1590,6 @@ class UserListItemServiceImplTest {
     @Test
     @DisplayName("[updateItem] Should Throw NotFoundException - When List Belongs To A Different User")
     void shouldThrowNotFoundExceptionWhenListBelongsToADifferentUserOnUpdate() {
-        when(userListRepository.findById(listId)).thenReturn(Optional.of(scifi));
 
         assertThatThrownBy(() -> userListItemService.updateItem(
                 marinaId, listId, UUID.randomUUID(), new UserListItemPatchDTO(1, null)))
@@ -1629,7 +1603,6 @@ class UserListItemServiceImplTest {
     @DisplayName("[updateItem] Should Throw NotFoundException - When Item Does Not Exist")
     void shouldThrowNotFoundExceptionWhenItemDoesNotExistOnUpdate() {
         UUID itemId = UUID.randomUUID();
-        when(userListRepository.findById(listId)).thenReturn(Optional.of(scifi));
         when(userListItemRepository.findById(itemId)).thenReturn(Optional.empty());
 
         assertThatThrownBy(() -> userListItemService.updateItem(
@@ -1643,7 +1616,6 @@ class UserListItemServiceImplTest {
     void shouldThrowNotFoundExceptionWhenItemBelongsToADifferentListOnUpdate() {
         UserList anotherList = buildUserList(UUID.randomUUID(), lucas, "Another list", UserListVisibility.PUBLIC);
         UserListItem item = buildContentItem(anotherList, fightClub, 1);
-        when(userListRepository.findById(listId)).thenReturn(Optional.of(scifi));
         when(userListItemRepository.findById(item.getId())).thenReturn(Optional.of(item));
 
         assertThatThrownBy(() -> userListItemService.updateItem(
@@ -1656,7 +1628,6 @@ class UserListItemServiceImplTest {
     @DisplayName("[updateItem] Should Throw ConflictException - When A Concurrent Update Causes A Data Integrity Violation")
     void shouldThrowConflictExceptionWhenAConcurrentUpdateCausesADataIntegrityViolationOnUpdate() {
         UserListItem item = buildContentItem(scifi, fightClub, 1);
-        when(userListRepository.findById(listId)).thenReturn(Optional.of(scifi));
         when(userListItemRepository.findById(item.getId())).thenReturn(Optional.of(item));
         when(userListItemRepository.countByUserListId(listId)).thenReturn(2L);
         when(userListItemRepository.save(any(UserListItem.class)))
@@ -1672,7 +1643,6 @@ class UserListItemServiceImplTest {
     @DisplayName("[removeItem] Should Delete And Park/Settle Positions - When No Remaining Item Has A Higher Position")
     void shouldDeleteAndNotShiftWhenNoRemainingItemHasAHigherPosition() {
         UserListItem item = buildContentItem(scifi, fightClub, 1);
-        when(userListRepository.findById(listId)).thenReturn(Optional.of(scifi));
         when(userListItemRepository.findById(item.getId())).thenReturn(Optional.of(item));
 
         userListItemService.removeItem(lucasId, listId, item.getId());
@@ -1691,7 +1661,6 @@ class UserListItemServiceImplTest {
     @DisplayName("[removeItem] Should Park And Settle Remaining Positions - When Item Removed Is In The Middle")
     void shouldShiftRemainingPositionsDownWhenItemRemovedIsInTheMiddle() {
         UserListItem removed = buildContentItem(scifi, fightClub, 2);
-        when(userListRepository.findById(listId)).thenReturn(Optional.of(scifi));
         when(userListItemRepository.findById(removed.getId())).thenReturn(Optional.of(removed));
 
         userListItemService.removeItem(lucasId, listId, removed.getId());
@@ -1708,48 +1677,71 @@ class UserListItemServiceImplTest {
     void shouldLockOwnerBeforeListWhenClosingAPositionGap() {
         UserListItem removed = buildContentItem(scifi, fightClub, 2);
         when(userRepository.findByIdForListCreation(lucasId)).thenReturn(Optional.of(lucas));
-        when(userListRepository.findById(listId)).thenReturn(Optional.of(scifi));
-        when(userListRepository.findByIdForUpdate(listId)).thenReturn(Optional.of(scifi));
+        when(userListRepository.findByIdAndUserIdForUpdate(listId, lucasId)).thenReturn(Optional.of(scifi));
         when(userListItemRepository.findById(removed.getId())).thenReturn(Optional.of(removed));
 
         userListItemService.removeItem(lucasId, listId, removed.getId());
 
         var lockOrder = inOrder(userRepository, userListRepository, userListItemRepository);
         lockOrder.verify(userRepository).findByIdForListCreation(lucasId);
-        lockOrder.verify(userListRepository).findByIdForUpdate(listId);
+        lockOrder.verify(userListRepository).findByIdAndUserIdForUpdate(listId, lucasId);
         lockOrder.verify(userListItemRepository).findByUserListIdForUpdateOrderByPositionAsc(listId);
         lockOrder.verify(userListItemRepository).findById(removed.getId());
+        verify(userListRepository, never()).findById(listId);
+    }
+
+    @Test
+    @DisplayName("[removeItem] Should Lock Each Set Of Item Rows Once - When Removing A Nested List")
+    void shouldLockEachSetOfItemRowsOnceWhenRemovingANestedList() {
+        UUID childId = UUID.randomUUID();
+        UserList child = buildUserList(childId, marina, "Child", UserListVisibility.PUBLIC);
+        UserListItem nested = UserListItem.builder().id(UUID.randomUUID()).userList(scifi)
+                .childList(child).position(1).build();
+        when(userListRepository.findById(childId)).thenReturn(Optional.of(child));
+        when(userListItemRepository.findChildListIdForRemoval(listId, nested.getId(), lucasId))
+                .thenReturn(Optional.of(childId));
+        when(userListItemRepository.findById(nested.getId())).thenReturn(Optional.of(nested));
+
+        userListItemService.removeItem(lucasId, listId, nested.getId());
+
+        verify(advisoryLock).lock(UserListStructureLock.IDENTITY);
+        verify(userListItemRepository).findByUserListIdForUpdateOrderByPositionAsc(listId);
+        verify(userListItemRepository).findByUserListIdForUpdateOrderByPositionAsc(childId);
+        verify(userListItemRepository).delete(nested);
     }
 
     @Test
     @DisplayName("[removeItem] Should Throw NotFoundException - When List Does Not Exist")
     void shouldThrowNotFoundExceptionWhenListDoesNotExistOnRemove() {
-        when(userListRepository.findById(listId)).thenReturn(Optional.empty());
+        when(userListRepository.findByIdAndUserIdForUpdate(listId, lucasId)).thenReturn(Optional.empty());
 
         assertThatThrownBy(() -> userListItemService.removeItem(lucasId, listId, UUID.randomUUID()))
                 .isInstanceOf(NotFoundException.class)
                 .hasMessage("List not found");
 
-        verifyNoInteractions(userListItemRepository);
+        verify(userListItemRepository, never()).findByUserListIdForUpdateOrderByPositionAsc(listId);
     }
 
     @Test
     @DisplayName("[removeItem] Should Throw NotFoundException - When List Belongs To A Different User")
     void shouldThrowNotFoundExceptionWhenListBelongsToADifferentUserOnRemove() {
-        when(userListRepository.findById(listId)).thenReturn(Optional.of(scifi));
 
-        assertThatThrownBy(() -> userListItemService.removeItem(marinaId, listId, UUID.randomUUID()))
+        UUID nestedItemId = UUID.randomUUID();
+        when(userListItemRepository.findChildListIdForRemoval(listId, nestedItemId, marinaId))
+                .thenReturn(Optional.empty());
+        assertThatThrownBy(() -> userListItemService.removeItem(marinaId, listId, nestedItemId))
                 .isInstanceOf(NotFoundException.class)
                 .hasMessage("List not found");
 
-        verifyNoInteractions(userListItemRepository);
+        verifyNoInteractions(advisoryLock);
+        verify(userListRepository, never()).findByIdForUpdate(listId);
+        verify(userListItemRepository, never()).findByUserListIdForUpdateOrderByPositionAsc(listId);
     }
 
     @Test
     @DisplayName("[removeItem] Should Throw NotFoundException - When Item Does Not Exist")
     void shouldThrowNotFoundExceptionWhenItemDoesNotExist() {
         UUID itemId = UUID.randomUUID();
-        when(userListRepository.findById(listId)).thenReturn(Optional.of(scifi));
         when(userListItemRepository.findById(itemId)).thenReturn(Optional.empty());
 
         assertThatThrownBy(() -> userListItemService.removeItem(lucasId, listId, itemId))
@@ -1762,7 +1754,6 @@ class UserListItemServiceImplTest {
     void shouldThrowNotFoundExceptionWhenItemBelongsToADifferentList() {
         UserList anotherList = buildUserList(UUID.randomUUID(), lucas, "Another list", UserListVisibility.PUBLIC);
         UserListItem item = buildContentItem(anotherList, fightClub, 1);
-        when(userListRepository.findById(listId)).thenReturn(Optional.of(scifi));
         when(userListItemRepository.findById(item.getId())).thenReturn(Optional.of(item));
 
         assertThatThrownBy(() -> userListItemService.removeItem(lucasId, listId, item.getId()))

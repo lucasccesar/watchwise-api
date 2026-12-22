@@ -31,6 +31,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.Clock;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -63,6 +64,7 @@ public class UserListOrderServiceImpl implements UserListOrderService {
     private final AdvisoryLock advisoryLock;
     private final ContentCardAssembler contentCardAssembler;
     private final UserListOrderSnapshotReader snapshotReader;
+    private final Clock clock;
 
     @Override
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
@@ -124,14 +126,16 @@ public class UserListOrderServiceImpl implements UserListOrderService {
         Set<UUID> ownedIds = ranks.stream().map(UserListOrderQueryRepository.ListRank::id).collect(Collectors.toSet());
         assertAllTargetsPresent(referencedIds(patch.moves()), ownedIds, "List move target was not found");
 
+        LocalDateTime moveTime = LocalDateTime.now(clock);
         try {
             if (hasContiguousRanks(ranks)) {
-                RankChanges changes = applyMoves(ranks.stream().map(UserListOrderQueryRepository.ListRank::id).toList(), patch.moves());
+                RankChanges changes = applyMoves(ranks.stream().map(UserListOrderQueryRepository.ListRank::id).toList(),
+                        patch.moves(), Set.of(), moveTime);
                 if (!changes.positions().isEmpty()) {
                     orderQueries.applyListRanks(userId, ranks.size(), changes.positions(), changes.movedAt());
                 }
             } else {
-                reorderLegacyListRanks(userId, patch.moves(), ranks.size());
+                reorderLegacyListRanks(userId, patch.moves(), ranks.size(), moveTime);
             }
         } catch (DataIntegrityViolationException exception) {
             throw new ConflictException("Lists could not be reordered due to a concurrent update");
@@ -146,15 +150,18 @@ public class UserListOrderServiceImpl implements UserListOrderService {
         return true;
     }
 
-    private RankChanges applyMoves(List<UUID> original, List<UserListOrderMoveDTO> moves) {
+    private RankChanges applyMoves(List<UUID> original, List<UserListOrderMoveDTO> moves,
+                                   Set<UUID> inaccessibleItemIds, LocalDateTime moveTime) {
         List<UUID> order = new ArrayList<>(original);
         Map<UUID, LocalDateTime> movedAt = new LinkedHashMap<>();
         for (UserListOrderMoveDTO move : moves) {
             int oldIndex = order.indexOf(move.movedId());
-            int newIndex = targetPosition(oldIndex, order.indexOf(move.anchorId()), move.side());
+            int anchorIndex = order.indexOf(move.anchorId());
+            assertMoveDoesNotCrossHiddenItems(order, inaccessibleItemIds, oldIndex, anchorIndex);
+            int newIndex = targetPosition(oldIndex, anchorIndex, move.side());
             if (oldIndex != newIndex) {
                 order.add(newIndex, order.remove(oldIndex));
-                movedAt.put(move.movedId(), LocalDateTime.now());
+                movedAt.put(move.movedId(), moveTime);
             }
         }
         if (movedAt.isEmpty()) return new RankChanges(Map.of(), Map.of());
@@ -167,16 +174,30 @@ public class UserListOrderServiceImpl implements UserListOrderService {
         return new RankChanges(finalRanks, movedAt);
     }
 
+    private void assertMoveDoesNotCrossHiddenItems(List<UUID> order, Set<UUID> inaccessibleItemIds,
+                                                   int oldIndex, int anchorIndex) {
+        if (inaccessibleItemIds.isEmpty()) return;
+        if (inaccessibleItemIds.contains(order.get(oldIndex)) || inaccessibleItemIds.contains(order.get(anchorIndex))) {
+            throw new BadRequestException("An inaccessible nested list cannot be used in an order move");
+        }
+        int lowerIndex = Math.min(oldIndex, anchorIndex);
+        int upperIndex = Math.max(oldIndex, anchorIndex);
+        if (order.subList(lowerIndex + 1, upperIndex).stream().anyMatch(inaccessibleItemIds::contains)) {
+            throw new BadRequestException("List items cannot be moved across an inaccessible nested list");
+        }
+    }
+
     private record RankChanges(Map<UUID, Integer> positions, Map<UUID, LocalDateTime> movedAt) {}
 
-    private void reorderLegacyListRanks(UUID userId, List<UserListOrderMoveDTO> moves, int count) {
+    private void reorderLegacyListRanks(UUID userId, List<UserListOrderMoveDTO> moves, int count,
+                                        LocalDateTime moveTime) {
         for (UserListOrderMoveDTO move : moves) {
             Map<UUID, Integer> latest = orderQueries.findListPositions(userId, Set.of(move.movedId(), move.anchorId()));
             Integer oldPosition = latest.get(move.movedId());
             Integer anchorPosition = latest.get(move.anchorId());
             if (oldPosition == null || anchorPosition == null) throw new BadRequestException("List move target was not found");
             int newPosition = targetPosition(oldPosition, anchorPosition, move.side());
-            if (newPosition != oldPosition) applyListMove(userId, move.movedId(), oldPosition, newPosition, count);
+            if (newPosition != oldPosition) applyListMove(userId, move.movedId(), oldPosition, newPosition, count, moveTime);
         }
     }
 
@@ -196,16 +217,17 @@ public class UserListOrderServiceImpl implements UserListOrderService {
         Map<UUID, UserListOrderQueryRepository.ItemOrderState> initialStates = items.stream()
                 .collect(Collectors.toMap(UserListOrderQueryRepository.ItemOrderState::id, item -> item));
         assertAllTargetsPresent(allTargetIds, initialStates.keySet(), "List item move target was not found");
+        LocalDateTime moveTime = LocalDateTime.now(clock);
         try {
-            if (isContiguousContentList(items)) {
+            if (hasContiguousPositions(items)) {
                 RankChanges changes = applyMoves(items.stream().map(UserListOrderQueryRepository.ItemOrderState::id).toList(),
-                        patch.moves());
+                        patch.moves(), inaccessibleItemIds(userId, items), moveTime);
                 if (!changes.positions().isEmpty()) {
                     orderQueries.applyItemPositions(listId, items.size(), changes.positions(), changes.movedAt());
                 }
             } else {
                 assertNestedTargetsVisible(userId, allTargetIds.stream().map(initialStates::get).toList());
-                reorderItemsWithExistingChecks(userId, listId, patch.moves(), items.size());
+                reorderItemsWithExistingChecks(userId, listId, patch.moves(), items.size(), moveTime);
             }
         } catch (DataIntegrityViolationException exception) {
             throw new ConflictException("List items could not be reordered due to a concurrent update");
@@ -213,15 +235,16 @@ public class UserListOrderServiceImpl implements UserListOrderService {
         return new UserListOrderRevisionDTO(Long.toString(currentItemRevision(userId, listId)));
     }
 
-    private boolean isContiguousContentList(List<UserListOrderQueryRepository.ItemOrderState> items) {
+    private boolean hasContiguousPositions(List<UserListOrderQueryRepository.ItemOrderState> items) {
         for (int index = 0; index < items.size(); index++) {
             var item = items.get(index);
-            if (item.childListId() != null || item.position() != index + 1) return false;
+            if (item.position() != index + 1) return false;
         }
         return true;
     }
 
-    private void reorderItemsWithExistingChecks(UUID userId, UUID listId, List<UserListOrderMoveDTO> moves, int count) {
+    private void reorderItemsWithExistingChecks(UUID userId, UUID listId, List<UserListOrderMoveDTO> moves,
+                                                int count, LocalDateTime moveTime) {
         for (UserListOrderMoveDTO move : moves) {
             Map<UUID, UserListOrderQueryRepository.ItemOrderState> latest =
                     orderQueries.findItemPositions(listId, Set.of(move.movedId(), move.anchorId()));
@@ -234,12 +257,13 @@ public class UserListOrderServiceImpl implements UserListOrderService {
             assertNoInaccessibleNestedListBetween(userId, listId, moved.position(), anchor.position());
             int targetPosition = targetPosition(moved.position(), anchor.position(), move.side());
             if (targetPosition != moved.position()) {
-                applyItemMove(listId, move.movedId(), moved.position(), targetPosition, count);
+                applyItemMove(listId, move.movedId(), moved.position(), targetPosition, count, moveTime);
             }
         }
     }
 
-    private void applyListMove(UUID userId, UUID movedId, int oldPosition, int newPosition, int count) {
+    private void applyListMove(UUID userId, UUID movedId, int oldPosition, int newPosition, int count,
+                               LocalDateTime moveTime) {
         orderQueries.parkList(userId, movedId, count + 1);
         boolean movingForward = newPosition < oldPosition;
         int rangeStart = movingForward ? newPosition : oldPosition + 1;
@@ -247,10 +271,11 @@ public class UserListOrderServiceImpl implements UserListOrderService {
         int shiftDelta = movingForward ? 1 : -1;
         orderQueries.parkListRange(userId, rangeStart, rangeEnd, POSITION_PARK_OFFSET);
         orderQueries.settleListRange(userId, POSITION_PARK_OFFSET, shiftDelta);
-        orderQueries.setListPosition(userId, movedId, newPosition);
+        orderQueries.setListPosition(userId, movedId, newPosition, moveTime);
     }
 
-    private void applyItemMove(UUID listId, UUID movedId, int oldPosition, int newPosition, int count) {
+    private void applyItemMove(UUID listId, UUID movedId, int oldPosition, int newPosition, int count,
+                               LocalDateTime moveTime) {
         orderQueries.parkItem(listId, movedId, count + 1);
         boolean movingForward = newPosition < oldPosition;
         int rangeStart = movingForward ? newPosition : oldPosition + 1;
@@ -258,19 +283,25 @@ public class UserListOrderServiceImpl implements UserListOrderService {
         int shiftDelta = movingForward ? 1 : -1;
         orderQueries.parkItemRange(listId, rangeStart, rangeEnd, POSITION_PARK_OFFSET);
         orderQueries.settleItemRange(listId, POSITION_PARK_OFFSET, shiftDelta);
-        orderQueries.setItemPosition(listId, movedId, newPosition);
+        orderQueries.setItemPosition(listId, movedId, newPosition, moveTime);
     }
 
     private void assertNestedTargetsVisible(
             UUID viewerId, Collection<UserListOrderQueryRepository.ItemOrderState> states) {
-        Set<UUID> childListIds = states.stream().map(UserListOrderQueryRepository.ItemOrderState::childListId)
-                .filter(java.util.Objects::nonNull).collect(Collectors.toSet());
-        if (childListIds.isEmpty()) return;
-        Set<UUID> visibleChildIds = Set.copyOf(
-                userListItemRepository.findVisibleChildListIdsByIdIn(childListIds, viewerId));
-        if (!visibleChildIds.containsAll(childListIds)) {
+        if (!inaccessibleItemIds(viewerId, states).isEmpty()) {
             throw new BadRequestException("An inaccessible nested list cannot be used in an order move");
         }
+    }
+
+    private Set<UUID> inaccessibleItemIds(
+            UUID viewerId, Collection<UserListOrderQueryRepository.ItemOrderState> states) {
+        Set<UUID> childListIds = states.stream().map(UserListOrderQueryRepository.ItemOrderState::childListId)
+                .filter(Objects::nonNull).collect(Collectors.toSet());
+        if (childListIds.isEmpty()) return Set.of();
+        Set<UUID> visibleChildIds = Set.copyOf(
+                userListItemRepository.findVisibleChildListIdsByIdIn(childListIds, viewerId));
+        return states.stream().filter(item -> item.childListId() != null && !visibleChildIds.contains(item.childListId()))
+                .map(UserListOrderQueryRepository.ItemOrderState::id).collect(Collectors.toSet());
     }
 
     private void assertNoInaccessibleNestedListBetween(

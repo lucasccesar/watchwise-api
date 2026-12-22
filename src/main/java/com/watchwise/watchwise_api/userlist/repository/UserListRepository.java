@@ -31,6 +31,10 @@ public interface UserListRepository extends JpaRepository<UserList, UUID> {
     @Query("SELECT ul FROM UserList ul WHERE ul.id = :id")
     Optional<UserList> findByIdForUpdate(@Param("id") UUID id);
 
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("SELECT ul FROM UserList ul WHERE ul.id = :id AND ul.user.id = :userId")
+    Optional<UserList> findByIdAndUserIdForUpdate(@Param("id") UUID id, @Param("userId") UUID userId);
+
     Page<UserList> findByUserId(UUID userId, Pageable pageable);
 
     @Query(value = """
@@ -138,6 +142,19 @@ public interface UserListRepository extends JpaRepository<UserList, UUID> {
     void parkRanksInRange(
             @Param("userId") UUID userId,
             @Param("rangeStart") int rangeStart, @Param("rangeEnd") int rangeEnd, @Param("offset") int offset);
+
+    @Modifying
+    @Query(value = """
+            WITH ranked AS (
+                SELECT id, :startingRank + ROW_NUMBER() OVER (ORDER BY rank, id) - 1 AS new_rank
+                FROM user_lists
+                WHERE user_id = :userId AND rank > :offset
+            )
+            UPDATE user_lists ul SET rank = ranked.new_rank
+            FROM ranked WHERE ul.id = ranked.id
+            """, nativeQuery = true)
+    void compactParkedRanksFrom(@Param("userId") UUID userId, @Param("offset") int offset,
+                                @Param("startingRank") int startingRank);
 
     @Modifying
     @Query("UPDATE UserList ul SET ul.rank = ul.rank - :offset + :delta WHERE ul.user.id = :userId AND ul.rank > :offset")

@@ -21,9 +21,19 @@ public interface UserListItemRepository extends JpaRepository<UserListItem, UUID
 
     @Query("""
             SELECT child.id FROM UserListItem item JOIN item.childList child
-            WHERE item.id = :itemId AND item.userList.id = :listId
+            WHERE item.id = :itemId AND item.userList.id = :listId AND item.userList.user.id = :userId
             """)
-    Optional<UUID> findChildListIdForRemoval(@Param("listId") UUID listId, @Param("itemId") UUID itemId);
+    Optional<UUID> findChildListIdForRemoval(@Param("listId") UUID listId, @Param("itemId") UUID itemId,
+                                             @Param("userId") UUID userId);
+
+    @Query(value = """
+            SELECT id FROM user_list_items WHERE user_list_id = :userListId ORDER BY position, id FOR UPDATE
+            """, nativeQuery = true)
+    List<UUID> lockItemIdsByUserListId(@Param("userListId") UUID userListId);
+
+    @Modifying
+    @Query("DELETE FROM UserListItem item WHERE item.userList.id = :userListId")
+    void deleteByUserListId(@Param("userListId") UUID userListId);
 
     @Query("""
             SELECT DISTINCT child FROM UserList child JOIN FETCH child.user
