@@ -2,6 +2,8 @@ package com.watchwise.watchwise_api.platformimport.service.impl;
 
 import com.watchwise.watchwise_api.calendar.entity.CalendarScheduleCompleteness;
 import com.watchwise.watchwise_api.calendar.repository.CalendarScheduleCompletenessRepository;
+import com.watchwise.watchwise_api.calendar.service.CalendarScheduleLookup;
+import com.watchwise.watchwise_api.calendar.service.CalendarScheduleProvider;
 import com.watchwise.watchwise_api.common.exception.NotFoundException;
 import com.watchwise.watchwise_api.common.exception.TmdbUnavailableException;
 import com.watchwise.watchwise_api.content.dto.MediaReference;
@@ -39,6 +41,7 @@ public class WatchScopeSnapshotPreparer {
     private static final int OVERLAY_SCHEMA_VERSION = 1;
 
     private final CompletionScopeLoader completionScopeLoader;
+    private final CalendarScheduleProvider scheduleProvider;
     private final CalendarScheduleCompletenessRepository scheduleCompletenessRepository;
     private final UserRepository userRepository;
     private final ObjectMapper objectMapper;
@@ -46,11 +49,13 @@ public class WatchScopeSnapshotPreparer {
 
     public WatchScopeSnapshotPreparer(
             CompletionScopeLoader completionScopeLoader,
+            CalendarScheduleProvider scheduleProvider,
             CalendarScheduleCompletenessRepository scheduleCompletenessRepository,
             UserRepository userRepository,
             ObjectMapper objectMapper,
             Clock clock) {
         this.completionScopeLoader = completionScopeLoader;
+        this.scheduleProvider = scheduleProvider;
         this.scheduleCompletenessRepository = scheduleCompletenessRepository;
         this.userRepository = userRepository;
         this.objectMapper = objectMapper;
@@ -122,6 +127,9 @@ public class WatchScopeSnapshotPreparer {
                 loaded = matchingCompleteLocalScope(target, owner, now, loaded, marker.orElseThrow())
                         .orElse(loaded);
             }
+            if (!loaded.scope().releaseComplete() && !loaded.scope().episodes().isEmpty()) {
+                loaded = refreshUnverifiedScope(target, owner, now).orElse(loaded);
+            }
             ConfirmedWatchScopeSnapshot snapshot = new ConfirmedWatchScopeSnapshot(target,
                     loaded.scheduleVersion(), loaded.validUntil(), loaded.scope().releaseComplete(),
                     loaded.scope().episodes().stream().sorted(Comparator
@@ -132,6 +140,35 @@ public class WatchScopeSnapshotPreparer {
         } catch (NotFoundException | TmdbUnavailableException unavailable) {
             return new LoadedScope(null, "WATCH_SCOPE_SCHEDULE_UNAVAILABLE");
         }
+    }
+
+    private Optional<VersionedCompletionScope> refreshUnverifiedScope(MediaReference target, User owner, Instant now) {
+        String region = owner.getPreferredRegion();
+        String language = owner.getPreferredLanguage();
+        try {
+            return switch (target.type()) {
+                case SERIES -> scheduleProvider.loadSeriesFresh(target.tmdbId(), region, language)
+                        instanceof CalendarScheduleLookup.FoundSeries found
+                        ? completeFreshScope(target, completionScopeLoader.loadPreparedSeries(
+                                target, region, language, now, found.schedule()), now)
+                        : Optional.empty();
+                case SEASON -> scheduleProvider.loadSeasonFresh(
+                        target.seriesTmdbId(), target.seasonNumber(), region, language)
+                        instanceof CalendarScheduleLookup.Found found
+                        ? completeFreshScope(target, completionScopeLoader.loadPrepared(
+                                target, region, language, now, found.batch()), now)
+                        : Optional.empty();
+                default -> Optional.empty();
+            };
+        } catch (NotFoundException | TmdbUnavailableException unavailable) {
+            return Optional.empty();
+        }
+    }
+
+    private Optional<VersionedCompletionScope> completeFreshScope(
+            MediaReference target, VersionedCompletionScope scope, Instant now) {
+        return Optional.of(scope).filter(value -> target.equals(value.scope().reference())
+                && value.scope().releaseComplete() && value.validUntil().isAfter(now));
     }
 
     private Optional<VersionedCompletionScope> matchingCompleteLocalScope(

@@ -48,6 +48,7 @@ import java.util.function.Consumer;
 public class ImportWorker {
     private static final Logger log = LoggerFactory.getLogger(ImportWorker.class);
     private static final int MAX_BATCH_SIZE = 200;
+    private static final int WATCH_SCOPE_PREPARATION_BATCH_SIZE = 20;
     private static final int DEFAULT_MAX_JOBS = 10;
     private static final Duration LEASE_DURATION = Duration.ofMinutes(2);
     private static final Duration FAILURE_BACKOFF = Duration.ofMinutes(1);
@@ -463,7 +464,7 @@ public class ImportWorker {
         while (true) {
             List<ImportItem> page = itemRepository.findHistoryRowsAfter(context.jobId(), context.ownerId(),
                     context.planGeneration(), kinds, outcomes, afterOrdinal, afterId,
-                    PageRequest.of(0, MAX_BATCH_SIZE));
+                    PageRequest.of(0, WATCH_SCOPE_PREPARATION_BATCH_SIZE));
             if (page.isEmpty()) break;
             List<ImportUnitTransaction.WatchScopePreparation> prepared = new ArrayList<>();
             for (ImportItem item : page) {
@@ -482,7 +483,7 @@ public class ImportWorker {
             if (!prepared.isEmpty() && !unitTransaction.saveWatchScopePreparations(context, prepared)) {
                 throw new StaleImportExecutionException();
             }
-            if (page.size() < MAX_BATCH_SIZE) break;
+            if (page.size() < WATCH_SCOPE_PREPARATION_BATCH_SIZE) break;
         }
         return waitingForUser;
     }
