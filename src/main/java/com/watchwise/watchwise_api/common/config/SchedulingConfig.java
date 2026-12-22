@@ -15,6 +15,11 @@ import java.util.concurrent.TimeUnit;
 @EnableScheduling
 public class SchedulingConfig {
     @Bean(defaultCandidate = false, destroyMethod = "shutdown")
+    ScheduledExecutorService importWorkerScheduler() {
+        return Executors.newSingleThreadScheduledExecutor(Thread.ofPlatform().name("import-worker").daemon().factory());
+    }
+
+    @Bean(defaultCandidate = false, destroyMethod = "shutdown")
     ScheduledExecutorService importRuntimeScheduler() {
         return Executors.newSingleThreadScheduledExecutor(Thread.ofPlatform().name("import-runtime").daemon().factory());
     }

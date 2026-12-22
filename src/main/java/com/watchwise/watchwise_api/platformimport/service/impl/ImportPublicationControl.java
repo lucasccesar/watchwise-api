@@ -1,5 +1,6 @@
 package com.watchwise.watchwise_api.platformimport.service.impl;
 
+import com.watchwise.watchwise_api.common.transaction.UserImportPublicationStatus;
 import lombok.RequiredArgsConstructor;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Component;
@@ -10,7 +11,7 @@ import java.util.UUID;
 
 @Component
 @RequiredArgsConstructor
-public class ImportPublicationControl {
+public class ImportPublicationControl implements UserImportPublicationStatus {
     private final JdbcClient jdbc;
 
     public void register(UUID jobId) {
@@ -24,6 +25,7 @@ public class ImportPublicationControl {
         return stagedItems(jobId) != null;
     }
 
+    @Override
     public boolean isPublishingFor(UUID ownerId) {
         return jdbc.sql("""
                 SELECT EXISTS (

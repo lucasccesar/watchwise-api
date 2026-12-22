@@ -10,6 +10,7 @@ import com.watchwise.watchwise_api.common.exception.ConflictException;
 import com.watchwise.watchwise_api.common.exception.TmdbUnavailableException;
 import com.watchwise.watchwise_api.common.transaction.NewTransactionExecutor;
 import com.watchwise.watchwise_api.common.transaction.UserContentMutationLock;
+import com.watchwise.watchwise_api.common.transaction.UserImportPublicationStatus;
 import com.watchwise.watchwise_api.content.dto.MediaReference;
 import com.watchwise.watchwise_api.content.entity.Content;
 import com.watchwise.watchwise_api.content.entity.ContentType;
@@ -27,10 +28,8 @@ import com.watchwise.watchwise_api.diarycompletion.service.CompletionCalculator;
 import com.watchwise.watchwise_api.diarycompletion.service.CompletionScopeLoader;
 import com.watchwise.watchwise_api.diarycompletion.service.DiaryCompletionService;
 import com.watchwise.watchwise_api.diaryentry.repository.DiaryEntryRepository;
-import com.watchwise.watchwise_api.platformimport.service.impl.ImportPublicationControl;
 import com.watchwise.watchwise_api.user.entity.User;
 import com.watchwise.watchwise_api.user.repository.UserRepository;
-import lombok.RequiredArgsConstructor;
 import org.hibernate.StaleObjectStateException;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.dao.OptimisticLockingFailureException;
@@ -57,7 +56,6 @@ import java.util.function.Function;
 import java.util.stream.Collectors;
 
 @Service
-@RequiredArgsConstructor
 public class DiaryCompletionServiceImpl implements DiaryCompletionService {
 
     private static final Duration SERIES_MARKER_REFRESH_COOLDOWN = Duration.ofHours(1);
@@ -75,6 +73,7 @@ public class DiaryCompletionServiceImpl implements DiaryCompletionService {
     private final UserRepository userRepository;
     private final UserContentMutationLock userContentMutationLock;
     private final NewTransactionExecutor newTransactionExecutor;
+    private final UserImportPublicationStatus importPublicationStatus;
     private final AtomicInteger seasonScopeCursor = new AtomicInteger();
     private final Cache<SeasonRepairScope, SeasonRepairCursor> seasonRepairCursors = Caffeine.newBuilder()
             .maximumSize(10_000)
@@ -84,7 +83,38 @@ public class DiaryCompletionServiceImpl implements DiaryCompletionService {
     @Autowired
     private CalendarScheduleRefreshService calendarScheduleRefreshService;
     @Autowired
-    private ImportPublicationControl publicationControl;
+    public DiaryCompletionServiceImpl(CompletionScopeLoader scopeLoader, CompletionCalculator completionCalculator,
+                                      UserSeriesHistoryStateRepository historyStateRepository,
+                                      DiaryCompletionProjectionRepository projectionRepository,
+                                      CalendarScheduleCompletenessRepository completenessRepository,
+                                      DiaryEntryRepository diaryEntryRepository, ContentRepository contentRepository,
+                                      UserRepository userRepository, UserContentMutationLock userContentMutationLock,
+                                      NewTransactionExecutor newTransactionExecutor,
+                                      UserImportPublicationStatus importPublicationStatus) {
+        this.scopeLoader = scopeLoader;
+        this.completionCalculator = completionCalculator;
+        this.historyStateRepository = historyStateRepository;
+        this.projectionRepository = projectionRepository;
+        this.completenessRepository = completenessRepository;
+        this.diaryEntryRepository = diaryEntryRepository;
+        this.contentRepository = contentRepository;
+        this.userRepository = userRepository;
+        this.userContentMutationLock = userContentMutationLock;
+        this.newTransactionExecutor = newTransactionExecutor;
+        this.importPublicationStatus = importPublicationStatus;
+    }
+
+    DiaryCompletionServiceImpl(CompletionScopeLoader scopeLoader, CompletionCalculator completionCalculator,
+                               UserSeriesHistoryStateRepository historyStateRepository,
+                               DiaryCompletionProjectionRepository projectionRepository,
+                               CalendarScheduleCompletenessRepository completenessRepository,
+                               DiaryEntryRepository diaryEntryRepository, ContentRepository contentRepository,
+                               UserRepository userRepository, UserContentMutationLock userContentMutationLock,
+                               NewTransactionExecutor newTransactionExecutor) {
+        this(scopeLoader, completionCalculator, historyStateRepository, projectionRepository, completenessRepository,
+                diaryEntryRepository, contentRepository, userRepository, userContentMutationLock,
+                newTransactionExecutor, ownerId -> false);
+    }
 
     @Override
     public void refreshStaleScopes(UUID ownerId, Instant now) {
@@ -259,7 +289,7 @@ public class DiaryCompletionServiceImpl implements DiaryCompletionService {
     }
 
     private boolean publicationInProgress(UUID ownerId) {
-        return publicationControl != null && publicationControl.isPublishingFor(ownerId);
+        return importPublicationStatus.isPublishingFor(ownerId);
     }
 
     @Override

@@ -124,7 +124,7 @@ public class ImportWorker {
         this.enabled = enabled;
     }
 
-    @Scheduled(fixedDelayString = "${app.import.worker.fixed-delay-ms:1000}")
+    @Scheduled(fixedDelayString = "${app.import.worker.fixed-delay-ms:1000}", scheduler = "importWorkerScheduler")
     public void runScheduled() {
         if (!enabled) return;
         try {

@@ -7,6 +7,7 @@ import com.watchwise.watchwise_api.calendar.entity.CalendarScheduleSnapshot;
 import com.watchwise.watchwise_api.calendar.service.CalendarScheduleProvider;
 import com.watchwise.watchwise_api.calendar.service.impl.CalendarScheduleRefreshService;
 import com.watchwise.watchwise_api.common.transaction.NewTransactionExecutor;
+import com.watchwise.watchwise_api.common.transaction.UserImportPublicationStatus;
 import com.watchwise.watchwise_api.common.transaction.UserContentMutationLock;
 import com.watchwise.watchwise_api.content.entity.Content;
 import com.watchwise.watchwise_api.content.entity.ContentType;
@@ -93,8 +94,24 @@ class DiaryCompletionServiceImplTest {
     @Mock
     private CalendarScheduleRefreshService calendarScheduleRefreshService;
 
+    @Mock
+    private UserImportPublicationStatus importPublicationStatus;
+
     @InjectMocks
     private DiaryCompletionServiceImpl service;
+
+    @Test
+    @DisplayName("[refreshStaleScopes] Should Skip Completion Refresh - When User Import Publication Is Active")
+    void shouldSkipCompletionRefreshWhenUserImportPublicationIsActive() {
+        DiaryCompletionServiceImpl publishingService = new DiaryCompletionServiceImpl(
+                scopeLoader, completionCalculator, historyStateRepository, projectionRepository,
+                completenessRepository, diaryEntryRepository, contentRepository, userRepository,
+                userContentMutationLock, newTransactionExecutor, OWNER_ID::equals);
+
+        publishingService.refreshStaleScopes(OWNER_ID, Instant.parse("2026-12-22T12:00:00Z"));
+
+        verifyNoInteractions(userRepository, diaryEntryRepository, scopeLoader, projectionRepository);
+    }
 
     @Test
     @DisplayName("[refreshStaleSeasonScopes] Should Resume At The First Unchecked Candidate - When Admission Limit Is Reached")
