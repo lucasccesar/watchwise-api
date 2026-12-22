@@ -166,6 +166,7 @@ class CalendarScheduleRefreshServiceTest {
     }
 
     @Test
+    @DisplayName("[refreshSeriesInBackground] Should Synchronize Series Schedule - When Fresh Details Are Available")
     void shouldPersistFreshSeriesSchedulesFromBackgroundRepair() throws InterruptedException {
         var fresh = remoteSeries("1396", "BR", "pt-BR");
         CountDownLatch synchronizedSchedule = new CountDownLatch(1);

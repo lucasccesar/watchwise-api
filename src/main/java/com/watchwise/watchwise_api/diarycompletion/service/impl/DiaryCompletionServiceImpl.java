@@ -815,7 +815,6 @@ public class DiaryCompletionServiceImpl implements DiaryCompletionService {
             Map<Integer, List<EpisodeWatch>> watchesBySeason, Map<Integer, Long> seasonVersions) {
         Map<Integer, Content> byNumber = seasons.stream()
                 .collect(Collectors.toMap(Content::getSeasonNumber, Function.identity()));
-        // Different owners may need the same references. Acquire them in the same order.
         scopes.entrySet().stream().sorted(Map.Entry.comparingByKey()).forEach(entry -> {
             int seasonNumber = entry.getKey();
             addProjections(projections, ownerId, historyRevision, byNumber.get(seasonNumber), entry.getValue(),

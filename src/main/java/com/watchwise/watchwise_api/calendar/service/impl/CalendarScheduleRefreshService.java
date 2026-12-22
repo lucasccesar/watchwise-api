@@ -137,7 +137,6 @@ public class CalendarScheduleRefreshService {
                             ? refreshSeriesFreshReserved(refreshKey)
                             : refreshSeasonFreshReserved(refreshKey, clock.instant());
                     if (!refreshed || refreshKey.discovery()) {
-                        // A remote series response may still contain only partial season data.
                         refreshBackoff.put(refreshKey, true);
                     }
                 } finally {

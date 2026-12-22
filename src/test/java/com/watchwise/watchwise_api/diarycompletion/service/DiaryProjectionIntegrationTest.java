@@ -549,7 +549,7 @@ class DiaryProjectionIntegrationTest {
     }
 
     @Test
-    @DisplayName("[refreshMissingSeasonCandidates] Should Recover Season And Series Completions From Episode-Only History")
+    @DisplayName("[refreshDiaryViewScopes] Should Recover Season And Series Completions - When History Contains Only Episodes")
     void shouldRecoverSeasonAndSeriesCompletionsFromEpisodeOnlyHistory() throws Exception {
         RegisteredUser owner = registerUser();
         User user = userRepository.findById(owner.id()).orElseThrow();
