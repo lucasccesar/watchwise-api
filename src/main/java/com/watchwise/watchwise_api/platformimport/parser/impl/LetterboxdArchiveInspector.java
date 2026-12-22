@@ -14,6 +14,8 @@ import java.util.*;
 
 @Component
 public class LetterboxdArchiveInspector {
+    public static final Set<String> EXPORT_DIRECTORIES = Set.of("likes/", "deleted/", "orphaned/", "lists/");
+
     private final SafeImportReader archiveReader;
     private final CsvRecordReader csv;
     private final LetterboxdItemCsvParserImpl items;
@@ -30,7 +32,7 @@ public class LetterboxdArchiveInspector {
         if (archiveReader == null) throw new IllegalStateException("Archive inspection requires a safe import reader");
         Map<ImportRecordKind, Long> counts = zeroCounts();
         List<ImportListInventory> lists = new ArrayList<>();
-        archiveReader.forEachEntry(artifact,
+        archiveReader.forEachEntry(artifact, EXPORT_DIRECTORIES,
                 (path, input) -> inspectEntry(path, input, context, counts, lists));
         return inventory(counts, lists);
     }
@@ -44,21 +46,14 @@ public class LetterboxdArchiveInspector {
 
     private void inspectEntry(String path, InputStream input, ImportReadContext context,
                               Map<ImportRecordKind, Long> counts, List<ImportListInventory> lists) {
-        String filename = path.substring(path.lastIndexOf('/') + 1).toLowerCase(Locale.ROOT);
-        ImportRecordKind kind = switch (filename) {
-            case "diary.csv" -> ImportRecordKind.DIARY_EVENT;
-            case "reviews.csv" -> ImportRecordKind.REVIEW;
-            case "watched.csv" -> ImportRecordKind.WATCHED_MARKER;
-            case "ratings.csv" -> ImportRecordKind.CURRENT_RATING;
-            case "watchlist.csv" -> ImportRecordKind.WATCHLIST_ITEM;
-            default -> null;
-        };
+        ImportRecordKind kind = recordKind(path);
+        if (kind == null) return;
         try {
-            if (kind != null) {
+            if (kind != ImportRecordKind.LIST_METADATA) {
                 long rowCount = items.validateAndCountRows(
                         new InputStreamReader(input, StandardCharsets.UTF_8), path, kind);
                 counts.merge(kind, rowCount, Long::sum);
-            } else if (filename.equals("list-v7.csv")) {
+            } else {
                 long[] itemCount = {0};
                 var metadata = items.parseList(new InputStreamReader(input, StandardCharsets.UTF_8),
                         context == null ? syntheticContext() : context, path, record -> {
@@ -72,6 +67,23 @@ public class LetterboxdArchiveInspector {
         } catch (UncheckedIOException ex) {
             throw new BadRequestException(path + " field csv: malformed CSV input");
         }
+    }
+
+    public static ImportRecordKind recordKind(String path) {
+        String name = path.toLowerCase(Locale.ROOT);
+        return switch (name) {
+            case "diary.csv" -> ImportRecordKind.DIARY_EVENT;
+            case "reviews.csv" -> ImportRecordKind.REVIEW;
+            case "watched.csv" -> ImportRecordKind.WATCHED_MARKER;
+            case "ratings.csv" -> ImportRecordKind.CURRENT_RATING;
+            case "watchlist.csv" -> ImportRecordKind.WATCHLIST_ITEM;
+            case "list-v7.csv" -> ImportRecordKind.LIST_METADATA;
+            default -> {
+                int separator = name.indexOf('/');
+                yield name.startsWith("lists/") && name.endsWith(".csv") && name.indexOf('/', separator + 1) < 0
+                        ? ImportRecordKind.LIST_METADATA : null;
+            }
+        };
     }
 
     private ImportReadContext syntheticContext() {

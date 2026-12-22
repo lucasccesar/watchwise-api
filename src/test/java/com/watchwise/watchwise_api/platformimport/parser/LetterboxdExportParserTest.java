@@ -132,6 +132,25 @@ class LetterboxdExportParserTest {
     }
 
     @Test
+    @DisplayName("[inspectFiles] Should Keep Only Active Records - When Archive Includes Auxiliary Directories")
+    void shouldInspectActiveRecordsAndNamedLists() throws Exception {
+        String list = new String(resource("list-v7.csv").readAllBytes(), StandardCharsets.UTF_8);
+        var inventory = new LetterboxdArchiveInspector(new CsvRecordReader(new ImportLimits())).inspectFiles(Map.of(
+                "diary.csv", resource("diary.csv"), "reviews.csv", resource("reviews.csv"),
+                "deleted/diary.csv", resource("diary.csv"), "orphaned/reviews.csv", resource("reviews.csv"),
+                "likes/reviews.csv", new ByteArrayInputStream("Date,Content\n".getBytes(StandardCharsets.UTF_8)),
+                "lists/favorites.csv", new ByteArrayInputStream(
+                        list.replaceFirst("^7", "Letterboxd list export v7").getBytes(StandardCharsets.UTF_8))));
+
+        assertThat(inventory.categories()).contains(new com.watchwise.watchwise_api.platformimport.model.ImportCategoryInventory(
+                ImportRecordKind.DIARY_EVENT, 2L, true));
+        assertThat(inventory.lists()).singleElement().satisfies(listInfo -> {
+            assertThat(listInfo.name()).isEqualTo("Synthetic List");
+            assertThat(listInfo.itemCount()).isEqualTo(2);
+        });
+    }
+
+    @Test
     @DisplayName("[inspectFiles] Should Reject A Recognized CSV With An Unexpected Header")
     void shouldRejectRecognizedCsvWithUnexpectedHeader() {
         String malformed = "Date,Title,Year\n2025-06-01,Film,2020\n";

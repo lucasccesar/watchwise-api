@@ -23,6 +23,7 @@ import java.util.Map;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
@@ -112,6 +113,18 @@ class SafeImportReaderTest {
         reader.forEachEntry(artifact(reader), (name, input) -> names.add(name));
         assertThat(names).containsExactlyInAnyOrder("diary.csv", "deleted/diary.csv", "orphaned/reviews.csv");
         assertThat(names).doesNotContain("reviews.csv");
+    }
+
+    @Test
+    @DisplayName("[forEachEntry] Should Preserve The Common Directory - When It Is Part Of The Export Format")
+    void shouldPreserveAnExportDirectoryWhenItContainsAllEntries() throws Exception {
+        List<String> names = new ArrayList<>();
+        SafeImportReader reader = reader(zip(new String[]{"likes/reviews.csv"}, new byte[][]{{1}}),
+                new ImportLimits(), names);
+
+        reader.forEachEntry(artifact(reader), Set.of("likes/"), (name, input) -> names.add(name));
+
+        assertThat(names).containsExactly("likes/reviews.csv");
     }
 
     @Test

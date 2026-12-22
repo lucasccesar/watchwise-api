@@ -102,7 +102,7 @@ public class LetterboxdItemCsvParserImpl implements LetterboxdItemCsvParser {
                         state[0] = ListState.METADATA_ROW;
                         return;
                     }
-                    if (row.size() != 1 || !"7".equals(row.getFirst()))
+                    if (row.size() != 1 || !List.of("7", "Letterboxd list export v7").contains(row.getFirst()))
                         throw failure(sourcePath, recordNo[0], "version", "Expected Letterboxd list version 7");
                     state[0] = ListState.METADATA_HEADER;
                 }

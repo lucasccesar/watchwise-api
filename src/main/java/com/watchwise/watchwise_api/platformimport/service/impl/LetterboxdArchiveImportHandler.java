@@ -19,7 +19,6 @@ import tools.jackson.databind.ObjectMapper;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.util.HashSet;
-import java.util.Locale;
 import java.util.Set;
 import java.util.UUID;
 import java.util.function.Consumer;
@@ -58,22 +57,17 @@ public class LetterboxdArchiveImportHandler implements ImportModeHandler {
                           Consumer<NormalizedImportRecord> sink) {
         Set<String> selectedLists = selection.listIds();
         try (ReadableImportArtifact artifact = artifacts.open(context.artifact())) {
-            reader.forEachEntry(artifact, (path, input) -> {
-                String file = path.substring(path.lastIndexOf('/') + 1).toLowerCase(Locale.ROOT);
-                switch (file) {
-                    case "diary.csv" -> parseHistoryFile(input, context, path, ImportRecordKind.DIARY_EVENT,
-                            selection, sink);
-                    case "reviews.csv" -> parseHistoryFile(input, context, path, ImportRecordKind.REVIEW,
-                            selection, sink);
-                    case "watched.csv" -> parseHistoryFile(input, context, path, ImportRecordKind.WATCHED_MARKER,
-                            selection, sink);
-                    case "ratings.csv" -> parseHistoryFile(input, context, path, ImportRecordKind.CURRENT_RATING,
-                            selection, sink);
-                    case "watchlist.csv" -> {
+            reader.forEachEntry(artifact, LetterboxdArchiveInspector.EXPORT_DIRECTORIES, (path, input) -> {
+                ImportRecordKind kind = LetterboxdArchiveInspector.recordKind(path);
+                if (kind == null) return;
+                switch (kind) {
+                    case DIARY_EVENT, REVIEW, WATCHED_MARKER, CURRENT_RATING ->
+                            parseHistoryFile(input, context, path, kind, selection, sink);
+                    case WATCHLIST_ITEM -> {
                         if (selection.watchlist()) parser.parse(new InputStreamReader(input, StandardCharsets.UTF_8),
                                 context, path, ImportRecordKind.WATCHLIST_ITEM, sink);
                     }
-                    case "list-v7.csv" -> {
+                    case LIST_METADATA -> {
                         if (!selectedLists.isEmpty()) parseSelectedList(input, context, path, selectedLists, sink);
                     }
                     default -> { }

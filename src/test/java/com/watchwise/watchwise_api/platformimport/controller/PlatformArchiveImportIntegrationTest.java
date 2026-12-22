@@ -422,13 +422,14 @@ class PlatformArchiveImportIntegrationTest {
         aliasService.remember(owner.getId(), new AliasQuery("Primer", 2004, ContentType.MOVIE),
                 new ImportTarget.ContentTarget(MediaReference.movie(movieId)), AliasTrust.USER_CONFIRMED);
 
-        String listCsv = "7\n"
+        String listCsv = "Letterboxd list export v7\n"
                 + "Date,Name,Tags,URL,Description\n"
                 + "2026-10-20,Sci-fi discoveries,science fiction,"
                 + "https://letterboxd.com/lucas/list/sci-fi-discoveries/,Personal selection\n"
                 + "Position,Name,Year,URL,Description\n"
                 + "1,Primer,2004,https://letterboxd.com/film/primer/,Personal item note\n";
-        ImportJobDTO job = createAndInspect(owner, zip(Map.of("data/list-v7.csv", listCsv)),
+        ImportJobDTO job = createAndInspect(owner, zip(Map.of("data/lists/sci-fi-discoveries.csv", listCsv,
+                        "data/likes/lists.csv", "Date,Content\n")),
                 ImportSourceFormat.LETTERBOXD_ZIP, ImportPlatform.LETTERBOXD, null);
 
         assertThat(job.inventory().lists()).singleElement().satisfies(list -> {
@@ -593,7 +594,12 @@ class PlatformArchiveImportIntegrationTest {
                 "data/watched.csv", "Date,Name,Year,Letterboxd URI\n"
                         + "2025-06-01,Primer,2004,https://letterboxd.com/film/primer/\n",
                 "data/ratings.csv", "Date,Name,Year,Letterboxd URI,Rating\n"
-                        + "2025-06-03,Primer,2004,https://letterboxd.com/film/primer/,5\n"));
+                        + "2025-06-03,Primer,2004,https://letterboxd.com/film/primer/,5\n",
+                "data/likes/reviews.csv", "Date,Content\n",
+                "data/deleted/diary.csv", "Date,Name,Year,Letterboxd URI,Rating,Rewatch,Tags,Watched Date\n"
+                        + "2025-06-03,Primer,2004,https://letterboxd.com/film/deleted-entry/,5,false,,2025-05-31\n",
+                "data/orphaned/reviews.csv", "Date,Name,Year,Letterboxd URI,Rating,Rewatch,Review,Tags,Watched Date\n"
+                        + "2025-06-04,Primer,2004,https://letterboxd.com/film/orphaned-review/,5,false,Orphaned,,2025-06-01\n"));
         ImportJobDTO job = createAndInspect(owner, archive,
                 ImportSourceFormat.LETTERBOXD_ZIP, ImportPlatform.LETTERBOXD, null);
         job = jobService.select(owner.getId(), job.id(), new ImportSelectionDTO(job.previewVersion(),

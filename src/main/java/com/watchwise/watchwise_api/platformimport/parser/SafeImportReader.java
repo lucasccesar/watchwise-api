@@ -63,6 +63,11 @@ public class SafeImportReader {
     }
 
     public void forEachEntry(ReadableImportArtifact artifact, BiConsumer<String, InputStream> consumer) {
+        forEachEntry(artifact, Set.of(), consumer);
+    }
+
+    public void forEachEntry(ReadableImportArtifact artifact, Set<String> archiveDirectories,
+                             BiConsumer<String, InputStream> consumer) {
         try {
             Path path = artifact.path();
             if (Files.size(path) > limits.maxUploadBytes()) throw new BadRequestException("Import archive exceeds compressed byte limit");
@@ -76,6 +81,7 @@ public class SafeImportReader {
                     checked.sort(java.util.Comparator.comparing(
                             entry -> normalize(entry.getName()), SafeImportReader::compareNatural));
                     String root = commonRoot(checked);
+                    if (root != null && archiveDirectories.contains(root.toLowerCase(java.util.Locale.ROOT))) root = null;
                     Set<String> strippedNames = new HashSet<>();
                     for (ZipArchiveEntry entry : checked) {
                         if (entry.isDirectory()) continue;
