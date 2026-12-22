@@ -34,6 +34,7 @@ import com.watchwise.watchwise_api.user.service.EmailConfirmationService;
 import com.watchwise.watchwise_api.user.service.RegistrationStartResult;
 import com.watchwise.watchwise_api.user.service.UserVisibilityService;
 import org.hibernate.exception.ConstraintViolationException;
+import jakarta.persistence.EntityManager;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -50,6 +51,7 @@ import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.test.util.ReflectionTestUtils;
 
 import java.time.LocalDateTime;
 import java.util.List;
@@ -64,6 +66,9 @@ import static org.mockito.Mockito.*;
 
 @ExtendWith(MockitoExtension.class)
 class UserServiceImplTest {
+    @Mock
+    private EntityManager entityManager;
+
     @Mock
     private UserMapper userMapper;
 
@@ -115,6 +120,7 @@ class UserServiceImplTest {
 
     @BeforeEach
     void setUp() {
+        ReflectionTestUtils.setField(userService, "entityManager", entityManager);
         postUserDTO = new PostUserDTO(
                 "  JohnDoe  ",
                 "  JOHN.DOE@EMAIL.COM  ",
