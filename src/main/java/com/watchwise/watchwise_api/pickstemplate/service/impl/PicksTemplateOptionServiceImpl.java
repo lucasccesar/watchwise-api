@@ -100,8 +100,10 @@ public class PicksTemplateOptionServiceImpl implements PicksTemplateOptionServic
             throw new BadRequestException("A template can contain at most 200 options");
         }
         ResolvedPickTarget target = pickTargetService.validateFixedOption(actorId, template, category, dto.target());
+        int nextDisplayOrder = optionRepository.findMaxDisplayOrderByCategoryId(categoryId) + 1;
         PicksTemplateOption saved = FixedOptionPersistence.saveAndFlush(optionRepository, PicksTemplateOption.builder().category(category).content(target.content())
-                .personTmdbId(target.personTmdbId()).contextContent(target.contextContent()).createdAt(LocalDateTime.now()).build());
+                .personTmdbId(target.personTmdbId()).contextContent(target.contextContent())
+                .displayOrder(nextDisplayOrder).createdAt(LocalDateTime.now()).build());
         return toDto(saved);
     }
 

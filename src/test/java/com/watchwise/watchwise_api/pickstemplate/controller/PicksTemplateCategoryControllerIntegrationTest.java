@@ -6,10 +6,44 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpMethod;
 
+import java.util.UUID;
+
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
 class PicksTemplateCategoryControllerIntegrationTest extends PicksDomainIntegrationSupport {
+
+    @Test
+    @DisplayName("[addCategory] Should Preserve Option Order And Append At The Next Position - When The Category Has Initial Options")
+    void shouldPreserveOptionOrderAndAppendAtTheNextPositionWhenTheCategoryHasInitialOptions() throws Exception {
+        var template = template();
+        String categoriesPath = "/picks-templates/" + template.id() + "/categories";
+        var response = mvc.perform(authenticated(owner, HttpMethod.POST, categoriesPath,
+                        categoryBody("PERSON", """
+                                [{"target":{"personTmdbId":"84"}},{"target":{"personTmdbId":"42"}}]
+                                """)))
+                .andExpect(status().isCreated())
+                .andReturn();
+        UUID categoryId = UUID.fromString(com.jayway.jsonpath.JsonPath.read(
+                response.getResponse().getContentAsString(), "$.id"));
+        var initial = options.findByCategoryId(categoryId);
+        assertThat(initial).extracting(option -> option.getPersonTmdbId()).containsExactly("84", "42");
+        assertThat(initial).extracting(option -> option.getDisplayOrder()).containsExactly(1, 2);
+        assertThat(initial).extracting(option -> option.getCreatedAt()).containsOnly(initial.getFirst().getCreatedAt());
+        var last = initial.getLast();
+        last.setDisplayOrder(4);
+        options.saveAndFlush(last);
+
+        mvc.perform(authenticated(owner, HttpMethod.POST, categoriesPath + "/" + categoryId + "/options",
+                        """
+                        {"target":{"personTmdbId":"7"}}
+                        """))
+                .andExpect(status().isCreated());
+
+        var saved = options.findByCategoryId(categoryId);
+        assertThat(saved).extracting(option -> option.getPersonTmdbId()).containsExactly("84", "42", "7");
+        assertThat(saved).extracting(option -> option.getDisplayOrder()).containsExactly(1, 4, 5);
+    }
 
     @Test
     @DisplayName("[addCategory] Should Roll Back Category With 409 - When Initial Person Targets Are Duplicated")

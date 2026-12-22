@@ -13,5 +13,6 @@ public class PicksTemplateOption {
     @ManyToOne(fetch = FetchType.LAZY) @JoinColumn(name = "content_id") private Content content;
     @Column(name = "person_tmdb_id", length = 20) @Setter private String personTmdbId;
     @ManyToOne(fetch = FetchType.LAZY) @JoinColumn(name = "context_content_id") private Content contextContent;
+    @Column(name = "display_order", nullable = false) @Setter private Integer displayOrder;
     @Column(name = "created_at", nullable = false) @Setter private LocalDateTime createdAt;
 }

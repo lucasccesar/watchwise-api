@@ -86,6 +86,20 @@ class PicksTemplateImportIntegrationTest extends PicksDomainIntegrationSupport {
     }
 
     @Test
+    @DisplayName("[completeImport] Should Persist The Nominee Order - When Multiple Options Share A Creation Time")
+    void shouldPersistNomineeOrderWhenMultipleOptionsShareACreationTime() {
+        completeImport("""
+                {"schemaVersion":1,"title":"Awards","categories":[
+                  {"name":"Actors","type":"person","nominees":[{"personTmdbId":"42"},{"personTmdbId":"7"}]}
+                ]}
+                """);
+        var saved = options.findByCategoryId(categories.findAll().getFirst().getId());
+        assertThat(saved).extracting(option -> option.getPersonTmdbId()).containsExactly("42", "7");
+        assertThat(saved).extracting(option -> option.getDisplayOrder()).containsExactly(1, 2);
+        assertThat(saved).extracting(option -> option.getCreatedAt()).containsOnly(saved.getFirst().getCreatedAt());
+    }
+
+    @Test
     @DisplayName("[ofTemplate] Should Ignore Formatting And Nominee Order - When Aggregate Content Is Equivalent")
     void shouldIgnoreFormattingAndNomineeOrderWhenAggregateContentIsEquivalent() {
         var first = parse("""

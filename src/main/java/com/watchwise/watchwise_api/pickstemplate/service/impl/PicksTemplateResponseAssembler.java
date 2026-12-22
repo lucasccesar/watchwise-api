@@ -62,7 +62,8 @@ public class PicksTemplateResponseAssembler {
 
     private PicksTemplateCategoryDTO toCategoryDto(PicksTemplateCategory category, List<PicksTemplateOption> categoryOptions) {
         List<PicksTemplateOptionDTO> optionDtos = categoryOptions.stream()
-                .sorted(Comparator.comparing(PicksTemplateOption::getCreatedAt).thenComparing(option -> option.getId().toString()))
+                .sorted(Comparator.comparing(PicksTemplateOption::getDisplayOrder)
+                        .thenComparing(option -> option.getId().toString()))
                 .map(option -> new PicksTemplateOptionDTO(option.getId(),
                         optionMapper.picksTemplateOptionToSearchDto(option), option.getCreatedAt())).toList();
         return new PicksTemplateCategoryDTO(category.getId(), category.getName(), category.getDescription(),

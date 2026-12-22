@@ -17,6 +17,7 @@ public interface PicksTemplateOptionRepository extends JpaRepository<PicksTempla
             left join fetch option.content
             left join fetch option.contextContent
             where option.category.id = :categoryId
+            order by option.displayOrder, option.id
             """)
     List<PicksTemplateOption> findByCategoryId(@Param("categoryId") UUID categoryId);
 
@@ -25,6 +26,7 @@ public interface PicksTemplateOptionRepository extends JpaRepository<PicksTempla
             left join fetch option.content
             left join fetch option.contextContent
             where option.category.id in :categoryIds
+            order by option.displayOrder, option.id
             """)
     List<PicksTemplateOption> findByCategoryIdIn(@Param("categoryIds") Collection<UUID> categoryIds);
 
@@ -33,7 +35,11 @@ public interface PicksTemplateOptionRepository extends JpaRepository<PicksTempla
             left join fetch option.content
             left join fetch option.contextContent
             where option.category.id = :categoryId
+            order by option.displayOrder, option.id
             """, countQuery = "select count(option) from PicksTemplateOption option where option.category.id = :categoryId")
     Page<PicksTemplateOption> findByCategoryId(@Param("categoryId") UUID categoryId, Pageable pageable);
+    @Query("select coalesce(max(option.displayOrder), 0) from PicksTemplateOption option where option.category.id = :categoryId")
+    int findMaxDisplayOrderByCategoryId(@Param("categoryId") UUID categoryId);
+
     boolean existsByCategoryIdAndContentIdAndPersonTmdbIdAndContextContentId(UUID categoryId, UUID contentId, String personTmdbId, UUID contextContentId);
 }

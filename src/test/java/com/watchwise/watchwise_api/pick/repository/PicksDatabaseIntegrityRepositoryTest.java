@@ -379,8 +379,8 @@ class PicksDatabaseIntegrityRepositoryTest {
     private UUID insertOption(UUID categoryId, UUID contentId, String personTmdbId, UUID contextContentId) {
         UUID id = UUID.randomUUID();
         jdbcTemplate.update("""
-                INSERT INTO picks_template_options (id, category_id, content_id, person_tmdb_id, context_content_id, created_at)
-                VALUES (?, ?, ?, ?, ?, ?)
+                INSERT INTO picks_template_options (id, category_id, content_id, person_tmdb_id, context_content_id, created_at, display_order)
+                VALUES (?, ?, ?, ?, ?, ?, 1)
                 """, id, categoryId, contentId, personTmdbId, contextContentId, LocalDateTime.now());
         return id;
     }

@@ -289,6 +289,7 @@ class PicksTemplateOptionServiceImplTest {
         when(pickTargetService.validateFixedOption(eq(actorId), eq(category.getPicksTemplate()), eq(category), any())).thenReturn(target);
         when(optionRepository.saveAndFlush(any())).thenAnswer(invocation -> {
             PicksTemplateOption saved = invocation.getArgument(0);
+            assertThat(saved.getDisplayOrder()).isEqualTo(1);
             saved.setId(UUID.randomUUID());
             return saved;
         });

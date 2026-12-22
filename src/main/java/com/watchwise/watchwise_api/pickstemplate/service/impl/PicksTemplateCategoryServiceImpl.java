@@ -110,13 +110,15 @@ public class PicksTemplateCategoryServiceImpl implements PicksTemplateCategorySe
     private void saveInitialOptions(UUID actorId, PicksTemplate template, PicksTemplateCategory category,
                                     List<PicksTemplateOptionCreationDTO> options, LocalDateTime now) {
         if (options == null) return;
-        for (PicksTemplateOptionCreationDTO optionDto : options) {
+        for (int optionIndex = 0; optionIndex < options.size(); optionIndex++) {
+            PicksTemplateOptionCreationDTO optionDto = options.get(optionIndex);
             if (optionDto == null) {
                 throw new com.watchwise.watchwise_api.common.exception.BadRequestException("Fixed option must not be null");
             }
             ResolvedPickTarget target = pickTargetService.validateFixedOption(actorId, template, category, optionDto.target());
             FixedOptionPersistence.saveAndFlush(optionRepository, PicksTemplateOption.builder().category(category).content(target.content())
-                    .personTmdbId(target.personTmdbId()).contextContent(target.contextContent()).createdAt(now).build());
+                    .personTmdbId(target.personTmdbId()).contextContent(target.contextContent())
+                    .displayOrder(optionIndex + 1).createdAt(now).build());
         }
     }
 

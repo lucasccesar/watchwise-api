@@ -24,6 +24,7 @@ import org.testcontainers.containers.PostgreSQLContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import java.time.LocalDateTime;
+import java.util.List;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
@@ -39,8 +40,8 @@ class PicksTemplateOptionRepositoryTest {
         PicksTemplate template = templateRepository.saveAndFlush(PicksTemplate.builder().origin(PickOrigin.OFFICIAL).name("Awards").createdAt(now).updatedAt(now).build());
         PicksTemplateCategory category = categoryRepository.saveAndFlush(PicksTemplateCategory.builder().picksTemplate(template).name("Winner").group(PickCategoryGroup.PRIMARY).displayOrder(1).allowedType(PickAllowedType.MOVIE).optionMode(PickCategoryOptionMode.FIXED).createdAt(now).updatedAt(now).build());
         Content content = contentRepository.saveAndFlush(Content.builder().tmdbId("550").type(ContentType.MOVIE).createdAt(now).updatedAt(now).build());
-        repository.saveAndFlush(PicksTemplateOption.builder().category(category).content(content).createdAt(now).build());
-        assertThatThrownBy(() -> repository.saveAndFlush(PicksTemplateOption.builder().category(category).content(content).createdAt(now).build())).isInstanceOf(DataIntegrityViolationException.class);
+        repository.saveAndFlush(PicksTemplateOption.builder().category(category).content(content).displayOrder(1).createdAt(now).build());
+        assertThatThrownBy(() -> repository.saveAndFlush(PicksTemplateOption.builder().category(category).content(content).displayOrder(1).createdAt(now).build())).isInstanceOf(DataIntegrityViolationException.class);
     }
 
     @Test
@@ -49,8 +50,8 @@ class PicksTemplateOptionRepositoryTest {
         PicksTemplate template = templateRepository.saveAndFlush(PicksTemplate.builder().origin(PickOrigin.OFFICIAL).name("Awards").createdAt(now).updatedAt(now).build());
         PicksTemplateCategory category = categoryRepository.saveAndFlush(PicksTemplateCategory.builder().picksTemplate(template).name("Actor").group(PickCategoryGroup.PRIMARY).displayOrder(1).allowedType(PickAllowedType.PERSON).optionMode(PickCategoryOptionMode.FIXED).createdAt(now).updatedAt(now).build());
         Content context = contentRepository.saveAndFlush(Content.builder().tmdbId("1399").type(ContentType.SERIES).createdAt(now).updatedAt(now).build());
-        repository.save(PicksTemplateOption.builder().category(category).personTmdbId("287").createdAt(now).build());
-        repository.saveAndFlush(PicksTemplateOption.builder().category(category).personTmdbId("287").contextContent(context).createdAt(now).build());
+        repository.save(PicksTemplateOption.builder().category(category).personTmdbId("287").displayOrder(1).createdAt(now).build());
+        repository.saveAndFlush(PicksTemplateOption.builder().category(category).personTmdbId("287").contextContent(context).displayOrder(2).createdAt(now).build());
 
         assertThat(repository.findByCategoryId(category.getId())).hasSize(2);
         assertThat(repository.existsByCategoryIdAndContentIdAndPersonTmdbIdAndContextContentId(category.getId(), null, "287", null)).isTrue();
@@ -127,11 +128,11 @@ class PicksTemplateOptionRepositoryTest {
                     .createdAt(now).updatedAt(now).build());
             Content context = contentRepository.save(Content.builder().tmdbId("20" + index).type(ContentType.SERIES)
                     .createdAt(now).updatedAt(now).build());
-            repository.save(PicksTemplateOption.builder().category(movies).content(content).createdAt(now.plusSeconds(index)).build());
+            repository.save(PicksTemplateOption.builder().category(movies).content(content).displayOrder(index).createdAt(now.plusSeconds(index)).build());
             repository.save(PicksTemplateOption.builder().category(people).personTmdbId("30" + index)
-                    .contextContent(context).createdAt(now.plusSeconds(index)).build());
+                    .contextContent(context).displayOrder(index).createdAt(now.plusSeconds(index)).build());
         }
-        repository.save(PicksTemplateOption.builder().category(people).personTmdbId("400").createdAt(now.plusSeconds(4)).build());
+        repository.save(PicksTemplateOption.builder().category(people).personTmdbId("400").displayOrder(4).createdAt(now.plusSeconds(4)).build());
         entityManager.flush();
         return java.util.List.of(movies.getId(), people.getId());
     }
@@ -159,13 +160,40 @@ class PicksTemplateOptionRepositoryTest {
     }
 
     @Test
+    @DisplayName("[findByCategoryId] Should Preserve Display Order Across Pages - When Options Share A Creation Time")
+    void shouldPreserveDisplayOrderAcrossPagesWhenOptionsShareACreationTime() {
+        LocalDateTime now = LocalDateTime.of(2026, 12, 22, 12, 0);
+        PicksTemplate template = templateRepository.save(PicksTemplate.builder().origin(PickOrigin.OFFICIAL)
+                .name("Performances").createdAt(now).updatedAt(now).build());
+        PicksTemplateCategory category = categoryRepository.save(PicksTemplateCategory.builder().picksTemplate(template)
+                .name("Actor").group(PickCategoryGroup.PRIMARY).displayOrder(1).allowedType(PickAllowedType.PERSON)
+                .optionMode(PickCategoryOptionMode.FIXED).createdAt(now).updatedAt(now).build());
+        repository.saveAllAndFlush(List.of(
+                PicksTemplateOption.builder().category(category).personTmdbId("72").displayOrder(2).createdAt(now).build(),
+                PicksTemplateOption.builder().category(category).personTmdbId("74").displayOrder(4).createdAt(now).build(),
+                PicksTemplateOption.builder().category(category).personTmdbId("71").displayOrder(1).createdAt(now).build(),
+                PicksTemplateOption.builder().category(category).personTmdbId("73").displayOrder(3).createdAt(now).build()));
+        entityManager.clear();
+
+        assertThat(repository.findByCategoryId(category.getId()))
+                .extracting(PicksTemplateOption::getPersonTmdbId).containsExactly("71", "72", "73", "74");
+        assertThat(repository.findByCategoryIdIn(List.of(category.getId())))
+                .extracting(PicksTemplateOption::getPersonTmdbId).containsExactly("71", "72", "73", "74");
+        assertThat(repository.findByCategoryId(category.getId(), PageRequest.of(0, 2)).getContent())
+                .extracting(PicksTemplateOption::getPersonTmdbId).containsExactly("71", "72");
+        assertThat(repository.findByCategoryId(category.getId(), PageRequest.of(1, 2)).getContent())
+                .extracting(PicksTemplateOption::getPersonTmdbId).containsExactly("73", "74");
+        assertThat(repository.findMaxDisplayOrderByCategoryId(category.getId())).isEqualTo(4);
+    }
+
+    @Test
     void pagesOptionsInTheDatabase() {
         LocalDateTime now = LocalDateTime.now();
         PicksTemplate template = templateRepository.saveAndFlush(PicksTemplate.builder().origin(PickOrigin.OFFICIAL).name("Awards").createdAt(now).updatedAt(now).build());
         PicksTemplateCategory category = categoryRepository.saveAndFlush(PicksTemplateCategory.builder().picksTemplate(template).name("Actor").group(PickCategoryGroup.PRIMARY).displayOrder(1).allowedType(PickAllowedType.PERSON).optionMode(PickCategoryOptionMode.FIXED).createdAt(now).updatedAt(now).build());
         repository.saveAllAndFlush(java.util.List.of(
-                PicksTemplateOption.builder().category(category).personTmdbId("287").createdAt(now).build(),
-                PicksTemplateOption.builder().category(category).personTmdbId("288").createdAt(now).build()));
+                PicksTemplateOption.builder().category(category).personTmdbId("287").displayOrder(1).createdAt(now).build(),
+                PicksTemplateOption.builder().category(category).personTmdbId("288").displayOrder(2).createdAt(now).build()));
 
         Page<PicksTemplateOption> page = repository.findByCategoryId(category.getId(), PageRequest.of(1, 1));
 

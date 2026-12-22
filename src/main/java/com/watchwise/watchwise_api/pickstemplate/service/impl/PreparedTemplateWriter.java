@@ -30,7 +30,6 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Clock;
 import java.time.LocalDateTime;
-import java.time.temporal.ChronoUnit;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -118,8 +117,8 @@ public class PreparedTemplateWriter {
                         .content(reference(contentById, preparedOption.contentId()))
                         .personTmdbId(preparedOption.personTmdbId())
                         .contextContent(reference(contentById, preparedOption.contextContentId()))
-                        // The paginated read uses creation time before the UUID tie-breaker.
-                        .createdAt(now.plus(optionIndex, ChronoUnit.MICROS))
+                        .displayOrder(optionIndex + 1)
+                        .createdAt(now)
                         .build();
                 FixedOptionPersistence.saveAndFlush(options, option);
             }
