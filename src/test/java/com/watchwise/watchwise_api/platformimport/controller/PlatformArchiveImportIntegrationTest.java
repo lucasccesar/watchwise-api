@@ -1,6 +1,7 @@
 package com.watchwise.watchwise_api.platformimport.controller;
 
 import com.watchwise.watchwise_api.common.tmdb.TmdbClient;
+import com.watchwise.watchwise_api.common.exception.TmdbUnavailableException;
 import com.watchwise.watchwise_api.common.tmdb.TmdbEpisodeSummary;
 import com.watchwise.watchwise_api.common.tmdb.TmdbLookupResult;
 import com.watchwise.watchwise_api.common.tmdb.TmdbMovieRuntimeDetails;
@@ -55,9 +56,10 @@ import com.watchwise.watchwise_api.userlist.service.UserListItemService;
 import com.watchwise.watchwise_api.userlist.service.UserListService;
 import com.watchwise.watchwise_api.watchlist.repository.WatchlistEntryRepository;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.ValueSource;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.mock.web.MockMultipartFile;
@@ -95,6 +97,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -107,7 +110,8 @@ import static org.mockito.ArgumentMatchers.eq;
 @SpringBootTest(classes = com.watchwise.watchwise_api.platformimport.PlatformImportTestApplication.class, properties = {
         "spring.docker.compose.enabled=false",
         "app.import.worker.enabled=false",
-        "app.import.cleanup.enabled=false"
+        "app.import.cleanup.enabled=false",
+        "app.daily-games.generation.cron=-"
 })
 @Testcontainers
 class PlatformArchiveImportIntegrationTest {
@@ -131,7 +135,7 @@ class PlatformArchiveImportIntegrationTest {
     @Autowired private ImportModeRegistry modeRegistry;
     @Autowired private ImportWorker worker;
     @Autowired private ImportContentRuntimeWorker runtimeWorker;
-    @Autowired private ImportJobRepository jobs;
+    @MockitoSpyBean private ImportJobRepository jobs;
     @Autowired private ImportItemRepository items;
     @Autowired private ImportFileStore fileStore;
     @Autowired private UserRepository users;
@@ -234,11 +238,16 @@ class PlatformArchiveImportIntegrationTest {
                 Long.class)).isZero();
     }
 
-    @ParameterizedTest(name = "[publish] Should Preserve Existing Diary - When Publication Is Interrupted With Cancellation {0}")
-    @ValueSource(booleans = {true, false})
-    void preservesDiaryWhenPublicationIsCancelledOrFails(boolean cancel) throws Exception {
+    @ParameterizedTest(name = "[publish] Should Preserve Existing Diary - When Publication Ends In {0}")
+    @EnumSource(value = ImportJobState.class, names = {"CANCELLED", "FAILED", "IMPORTING"})
+    void preservesDiaryWhenPublicationIsCancelledOrFails(ImportJobState publicationOutcome) throws Exception {
+        boolean cancel = publicationOutcome == ImportJobState.CANCELLED;
         User owner = createUser();
-        String movieId = cancel ? "67041" : "67042";
+        String movieId = switch (publicationOutcome) {
+            case CANCELLED -> "67041";
+            case FAILED -> "67042";
+            default -> "67044";
+        };
         seedMovie(movieId);
         var movie = contents.findByTmdbIdAndType(movieId, ContentType.MOVIE).orElseThrow();
         LocalDateTime now = LocalDateTime.now();
@@ -246,9 +255,19 @@ class PlatformArchiveImportIntegrationTest {
                 .watchedDate(LocalDate.of(2025, 1, 2)).createdAt(now).updatedAt(now).build());
         aliasService.remember(owner.getId(), new AliasQuery("Primer", 2004, ContentType.MOVIE),
                 new ImportTarget.ContentTarget(MediaReference.movie(movieId)), AliasTrust.USER_CONFIRMED);
-        byte[] archive = zip(Map.of("data/diary.csv",
-                "Date,Name,Year,Letterboxd URI,Rating,Rewatch,Tags,Watched Date\n"
-                        + "2025-06-01,Primer,2004,https://letterboxd.com/film/primer/,3.5,true,cinema,2025-05-30\n"));
+        int stagedCount = publicationOutcome == ImportJobState.IMPORTING ? 25 : 1;
+        StringBuilder csv = new StringBuilder("Date,Name,Year,Letterboxd URI,Rating,Rewatch,Tags,Watched Date\n")
+                .append("2025-06-01,Primer,2004,https://letterboxd.com/film/primer/,3.5,true,cinema,2025-05-30\n");
+        for (int index = 1; index < stagedCount; index++) {
+            String tmdbId = Integer.toString(67100 + index);
+            String title = "Publication Movie " + index;
+            seedMovie(tmdbId);
+            aliasService.remember(owner.getId(), new AliasQuery(title, 2020, ContentType.MOVIE),
+                    new ImportTarget.ContentTarget(MediaReference.movie(tmdbId)), AliasTrust.USER_CONFIRMED);
+            csv.append("2025-06-01,%s,2020,https://letterboxd.com/film/publication-movie-%d/,3.5,false,,2025-05-30\n"
+                    .formatted(title, index));
+        }
+        byte[] archive = zip(Map.of("data/diary.csv", csv.toString()));
         ImportJobDTO job = createAndInspect(owner, archive,
                 ImportSourceFormat.LETTERBOXD_ZIP, ImportPlatform.LETTERBOXD, null);
         UUID jobId = job.id();
@@ -262,29 +281,83 @@ class PlatformArchiveImportIntegrationTest {
         outsidePublication.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
         String count = "SELECT count(*) FROM diary_entries WHERE user_id = ?";
         doAnswer(invocation -> {
-            assertThat(jdbc.queryForObject(count, Long.class, owner.getId())).isEqualTo(2L);
+            verify(jobs, org.mockito.Mockito.atLeastOnce()).findByIdForUpdate(jobId);
+            clearInvocations(jobs);
+            return invocation.callRealMethod();
+        }).when(publicationControl).beginPublication(jobId, owner.getId());
+        doAnswer(invocation -> {
+            assertThat(jdbc.queryForObject(count, Long.class, owner.getId())).isEqualTo(1L + stagedCount);
             outsidePublication.executeWithoutResult(status -> {
                 assertThat(jdbc.queryForObject(count, Long.class, owner.getId())).isEqualTo(1L);
                 var filter = new DiaryViewFilter(null, null, null, null, null, null);
                 assertThat(diaryViewService.getTimelineKeys(owner.getId(), owner.getId(), filter, 0, 20).getTotalElements())
                         .isEqualTo(1L);
                 var progress = jobService.get(owner.getId(), jobId).progress();
-                assertThat(progress.stagedItems()).isEqualTo(1L);
+                assertThat(progress.stagedItems()).isEqualTo((long) stagedCount);
                 assertThat(progress.appliedItems()).isZero();
+                assertThat(jdbc.queryForObject("SELECT staged_items FROM import_publication_control WHERE job_id = ?",
+                        Long.class, jobId)).isZero();
                 if (cancel) {
                     publicationControl.requestCancellation(jobId, owner.getId());
                 }
             });
+            verify(jobs, never()).findByIdForUpdate(jobId);
+            if (publicationOutcome == ImportJobState.IMPORTING) {
+                throw new TmdbUnavailableException("Publication must retry");
+            }
             if (!cancel) throw new IllegalStateException("Publication failed before commit");
             return invocation.callRealMethod();
         }).when(publicationControl).fencePublication(jobId);
 
-        driveUntil(jobId, cancel ? ImportJobState.CANCELLED : ImportJobState.FAILED);
+        clearInvocations(jobs);
+        worker.runAvailable(1);
+        ImportJobDTO afterAttempt = jobService.get(owner.getId(), jobId);
+        assertThat(afterAttempt.state()).isEqualTo(publicationOutcome);
+        if (publicationOutcome == ImportJobState.IMPORTING) {
+            assertThat(afterAttempt.progress().stagedItems()).isZero();
+        }
         assertThat(jdbc.queryForObject(count, Long.class, owner.getId())).isEqualTo(1L);
         assertThat(jdbc.queryForObject("SELECT count(*) FROM external_import_links WHERE user_id = ?",
                 Long.class, owner.getId())).isZero();
         assertThat(jdbc.queryForObject("SELECT count(*) FROM import_content_runtime_tasks", Long.class)).isZero();
         verify(publicationControl).fencePublication(jobId);
+    }
+
+    @Test
+    @DisplayName("[publish] Should Report Every Late Issue In One Pause - When Multiple Selected Lists Have Different Counts")
+    void shouldReportEveryLateIssueInOnePauseWhenMultipleSelectedListsHaveDifferentCounts() throws Exception {
+        User owner = createUser();
+        byte[] archive = zip(Map.of(
+                "export/lists-lists.json", """
+                        [{"name":"First","item_count":0,"ids":{"trakt":42}},
+                         {"name":"Second","item_count":0,"ids":{"trakt":43}}]
+                        """));
+        ImportJobDTO job = createAndInspect(owner, archive, ImportSourceFormat.TRAKT_ZIP, ImportPlatform.TRAKT, null);
+        UUID jobId = job.id();
+        jobService.select(owner.getId(), jobId, new ImportSelectionDTO(job.previewVersion(),
+                false, false, List.of("42", "43"), objectMapper.createObjectNode().put("sourceAccount", "late-list-issues")));
+        driveUntil(jobId, ImportJobState.READY);
+        ImportJobDTO ready = jobService.get(owner.getId(), jobId);
+        jobService.commit(owner.getId(), jobId, new ImportCommitDTO(ready.previewVersion(), ready.previewDigest()));
+
+        List<ImportItem> listMetadata = List.of("42", "43").stream().map(sourceId -> items
+                .findFirstByJobIdAndPlanGenerationAndNormalizedKindAndSourceId(
+                        jobId, 1, ImportRecordKind.LIST_METADATA, sourceId).orElseThrow()).toList();
+        for (ImportItem item : listMetadata) {
+            var payload = (tools.jackson.databind.node.ObjectNode) objectMapper.readTree(item.getPayloadJson());
+            payload.put("sourceItemCount", 1);
+            item.setPayloadJson(objectMapper.writeValueAsString(payload));
+        }
+        items.saveAllAndFlush(listMetadata);
+
+        worker.runAvailable(1);
+
+        assertThat(jobService.get(owner.getId(), jobId).state()).isEqualTo(ImportJobState.READY);
+        assertThat(previewService.reviewItems(owner.getId(), jobId, null, 20).changes())
+                .extracting(change -> change.itemId())
+                .containsExactlyInAnyOrderElementsOf(listMetadata.stream().map(ImportItem::getId).toList());
+        assertThat(lists.findByUserId(owner.getId())).isEmpty();
+        verify(publicationControl, never()).beginPublication(jobId, owner.getId());
     }
 
     @Test

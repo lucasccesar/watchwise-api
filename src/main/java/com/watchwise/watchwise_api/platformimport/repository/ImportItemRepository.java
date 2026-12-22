@@ -452,6 +452,25 @@ public interface ImportItemRepository extends JpaRepository<ImportItem, UUID> {
     List<ImportItem> findByJobIdAndPlanGenerationAndOutcomeInOrderByOrdinalAscIdAsc(
             UUID jobId, long planGeneration, Collection<String> outcomes, Pageable pageable);
 
+    @Query("""
+            SELECT item FROM ImportItem item
+            WHERE item.jobId = :jobId AND item.planGeneration = :generation
+              AND (item.ordinal > :afterOrdinal OR (item.ordinal = :afterOrdinal AND item.id > :afterId))
+              AND (item.outcome IS NULL OR item.outcome IN ('MATCHED', 'RESOLVED', 'EXPANSION_PREPARED', 'EXPANDING')
+                   OR item.reviewPending = true)
+              AND (item.reviewPending = true OR item.normalizedKind IN ('DIARY_EVENT', 'LIST_METADATA', 'SERIES_EXPANSION')
+                   OR item.decision = 'CONFIRM_WATCH_SCOPE' OR item.objectKind = 'deferred_opinion_replay')
+              AND (item.normalizedKind = 'LIST_METADATA' OR NOT EXISTS (
+                   SELECT 1 FROM ExternalImportLink link
+                   WHERE link.userId = :ownerId AND link.sourceNamespace = item.sourceNamespace
+                     AND link.objectKind = item.objectKind AND link.sourceId = item.sourceId
+                     AND link.state <> 'IN_PROGRESS'))
+            ORDER BY item.ordinal, item.id
+            """)
+    List<ImportItem> findPublicationCandidatesAfter(@Param("jobId") UUID jobId, @Param("ownerId") UUID ownerId,
+            @Param("generation") long generation, @Param("afterOrdinal") long afterOrdinal,
+            @Param("afterId") UUID afterId, Pageable pageable);
+
     // Trakt history pages arrive newest first. Reverse the global ordinal when applying diary events.
     @Query(value = """
             SELECT item.* FROM import_items item

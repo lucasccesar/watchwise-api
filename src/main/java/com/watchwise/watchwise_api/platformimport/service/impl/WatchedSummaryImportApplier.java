@@ -19,6 +19,7 @@ import com.watchwise.watchwise_api.diarycompletion.model.EpisodeCoordinate;
 import com.watchwise.watchwise_api.contentreview.service.HistoricalViewingEvidence;
 import com.watchwise.watchwise_api.platformimport.entity.ImportItem;
 import com.watchwise.watchwise_api.platformimport.model.ImportRecordKind;
+import com.watchwise.watchwise_api.platformimport.model.ImportDecision;
 import com.watchwise.watchwise_api.platformimport.model.ImportResolutionOperation;
 import com.watchwise.watchwise_api.platformimport.model.ConfirmedWatchScopeSnapshot;
 import com.watchwise.watchwise_api.platformimport.model.ImportLinkState;
@@ -160,23 +161,7 @@ public class WatchedSummaryImportApplier implements ImportUnitApplier {
             ImportResolutionOperation.ConfirmWatchScope confirmation,
             ConfirmedWatchScopeSnapshot snapshot) {
         User owner = userRepository.findById(context.ownerId()).orElseThrow();
-        Instant now = clock.instant();
-        if (snapshot == null || !media.equals(snapshot.target())
-                || !confirmation.scheduleVersion().equals(snapshot.scheduleVersion())
-                || !snapshot.validUntil().isAfter(now)) {
-            throw new WatchScopeConfirmationException(
-                    "WATCH_SCOPE_SCHEDULE_CHANGED: Refresh the preview and confirm a current scope.");
-        }
-        verifyLocalScheduleRevision(media, owner, snapshot);
-        CompletionScope scope = new CompletionScope(snapshot.target(), Set.copyOf(snapshot.episodes()),
-                snapshot.releaseComplete());
-
-        Set<EpisodeCoordinate> selected = selectedCoordinates(media, confirmation, scope);
-        if (selected.isEmpty() || selected.size() > importLimits.maxRecords()
-                || !scope.episodes().containsAll(selected)) {
-            throw new WatchScopeConfirmationException("WATCH_SCOPE_EPISODES_UNKNOWN: Choose only episodes in the released schedule.");
-        }
-
+        Set<EpisodeCoordinate> selected = validateConfirmedCoordinates(media, owner, confirmation, snapshot);
         String seriesId = media.type() == ContentType.SERIES ? media.tmdbId() : media.seriesTmdbId();
         Map<EpisodeCoordinate, Content> episodeContent = new LinkedHashMap<>();
         for (EpisodeCoordinate coordinate : selected.stream()
@@ -268,6 +253,50 @@ public class WatchedSummaryImportApplier implements ImportUnitApplier {
         }
         return applyConfirmedScope(context, item, contentTarget.content(), confirmation,
                 confirmedScopeSnapshot(item));
+    }
+
+    void validatePublicationScope(UUID ownerId, ImportItem item) {
+        ImportTarget target = readTarget(item.getResolvedTargetJson());
+        if (!(target instanceof ImportTarget.ContentTarget contentTarget)
+                || (contentTarget.content().type() != ContentType.SERIES
+                    && contentTarget.content().type() != ContentType.SEASON)) {
+            throw new WatchScopeConfirmationException("WATCH_SCOPE_TARGET_INVALID: Resolve the series or season first.");
+        }
+        MediaReference media = contentTarget.content();
+        ImportResolutionOperation.ConfirmWatchScope confirmation = confirmedScope(item);
+        if (confirmation != null) {
+            User owner = userRepository.findById(ownerId).orElseThrow();
+            validateConfirmedCoordinates(media, owner, confirmation, confirmedScopeSnapshot(item));
+        } else if (item.getDecision() == ImportDecision.CONFIRM_WATCH_SCOPE) {
+            throw new WatchScopeConfirmationException("WATCH_SCOPE_INVALID: Confirmed scope is missing.");
+        } else {
+            ConfirmedWatchScopeSnapshot snapshot = preparedScopeSnapshot(item);
+            if (!isPreparedScopeCurrent(ownerId, media, snapshot)) {
+                throw new WatchScopeConfirmationException(
+                        "WATCH_SCOPE_SCHEDULE_CHANGED: Refresh the preview and confirm a current scope.");
+            }
+        }
+    }
+
+    private Set<EpisodeCoordinate> validateConfirmedCoordinates(MediaReference media, User owner,
+            ImportResolutionOperation.ConfirmWatchScope confirmation, ConfirmedWatchScopeSnapshot snapshot) {
+        Instant now = clock.instant();
+        if (snapshot == null || !media.equals(snapshot.target())
+                || !confirmation.scheduleVersion().equals(snapshot.scheduleVersion())
+                || !snapshot.validUntil().isAfter(now)) {
+            throw new WatchScopeConfirmationException(
+                    "WATCH_SCOPE_SCHEDULE_CHANGED: Refresh the preview and confirm a current scope.");
+        }
+        verifyLocalScheduleRevision(media, owner, snapshot);
+        CompletionScope scope = new CompletionScope(snapshot.target(), Set.copyOf(snapshot.episodes()),
+                snapshot.releaseComplete());
+
+        Set<EpisodeCoordinate> selected = selectedCoordinates(media, confirmation, scope);
+        if (selected.isEmpty() || selected.size() > importLimits.maxRecords()
+                || !scope.episodes().containsAll(selected)) {
+            throw new WatchScopeConfirmationException("WATCH_SCOPE_EPISODES_UNKNOWN: Choose only episodes in the released schedule.");
+        }
+        return selected;
     }
 
     private void verifyLocalScheduleRevision(MediaReference media, User owner,

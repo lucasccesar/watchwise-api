@@ -36,6 +36,7 @@ import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Clock;
 import java.time.Duration;
+import java.time.Instant;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
@@ -90,6 +91,7 @@ public class ImportWorker {
     private final ImportListContentGroupReviewer listContentGroupReviewer;
     private final ImportReviewPolicy reviewPolicy;
     private final ImportPublicationControl publicationControl;
+    private final ImportPrePublicationValidator publicationValidator;
     private final boolean enabled;
 
     public ImportWorker(JdbcTemplate jdbc, PlatformTransactionManager transactionManager,
@@ -103,6 +105,7 @@ public class ImportWorker {
                         ImportLimits importLimits, StandaloneListIdentityResolver standaloneListIdentityResolver,
                         ImportListContentGroupReviewer listContentGroupReviewer,
                         ImportReviewPolicy reviewPolicy, ImportPublicationControl publicationControl,
+                        ImportPrePublicationValidator publicationValidator,
                         @Value("${app.import.worker.enabled:true}") boolean enabled) {
         this.jdbc = jdbc;
         this.transactionTemplate = new TransactionTemplate(transactionManager);
@@ -121,6 +124,7 @@ public class ImportWorker {
         this.listContentGroupReviewer = listContentGroupReviewer;
         this.reviewPolicy = reviewPolicy;
         this.publicationControl = publicationControl;
+        this.publicationValidator = publicationValidator;
         this.enabled = enabled;
     }
 
@@ -609,11 +613,18 @@ public class ImportWorker {
     }
 
     private void apply(ClaimedJob job, ImportExecutionContext context) {
-        modeRegistry.prepareForApply(modeKey(job), context);
-        if (job.progressMissing() && !unitTransaction.initializeApplyProgress(context)) return;
         if (publicationControl.exists(job.id())) {
             try {
-                unitTransaction.publish(context);
+                Instant preparationStarted = clock.instant();
+                modeRegistry.prepareForApply(modeKey(job), context);
+                if (Duration.between(preparationStarted, clock.instant()).compareTo(Duration.ofSeconds(30)) >= 0
+                        && !unitTransaction.refreshPublicationLease(context)) return;
+                if (job.progressMissing() && !unitTransaction.initializeApplyProgress(context)) return;
+                var issues = publicationValidator.validate(context);
+                if (issues.isEmpty()) unitTransaction.publish(context);
+                else unitTransaction.settlePublicationPause(context, issues);
+            } catch (ImportPrePublicationValidator.StalePublicationException stale) {
+                return;
             } catch (ImportUnitTransaction.PublicationPaused pause) {
                 unitTransaction.settlePublicationPause(context, pause);
             } catch (ImportUnitTransaction.PublicationCancelled cancelled) {
@@ -626,6 +637,8 @@ public class ImportWorker {
             }
             return;
         }
+        modeRegistry.prepareForApply(modeKey(job), context);
+        if (job.progressMissing() && !unitTransaction.initializeApplyProgress(context)) return;
         List<ImportItem> units = itemRepository.findApplyPending(
                 job.id(), context.planGeneration(), PageRequest.of(0, MAX_BATCH_SIZE));
         for (ImportItem item : units) {

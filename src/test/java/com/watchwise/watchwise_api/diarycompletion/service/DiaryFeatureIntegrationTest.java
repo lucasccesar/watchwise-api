@@ -497,26 +497,31 @@ class DiaryFeatureIntegrationTest {
         org.mockito.ArgumentCaptor<String> countSql = org.mockito.ArgumentCaptor.forClass(String.class);
         org.mockito.ArgumentCaptor<SqlParameterSource> countParameters =
                 org.mockito.ArgumentCaptor.forClass(SqlParameterSource.class);
-        verify(namedParameterJdbcTemplate, times(1)).query(
+        verify(namedParameterJdbcTemplate, times(2)).query(
                 pageSql.capture(), pageParameters.capture(), any(RowMapper.class));
+        List<String> executedQueries = pageSql.getAllValues();
+        assertThat(executedQueries).filteredOn(sql -> sql.contains("JOIN import_publication_control")).hasSize(1);
+        String timelineSql = executedQueries.stream().filter(sql -> sql.contains(" LIMIT :limit OFFSET :offset"))
+                .findFirst().orElseThrow();
+        SqlParameterSource timelineParameters = pageParameters.getAllValues().get(executedQueries.indexOf(timelineSql));
         verify(namedParameterJdbcTemplate, times(1)).queryForObject(
                 countSql.capture(), countParameters.capture(), org.mockito.ArgumentMatchers.eq(Long.class));
         verify(completionScopeLoader, org.mockito.Mockito.never()).load(
                 any(MediaReference.class), anyString(), anyString(), any());
         verifyNoTmdbCalls();
 
-        List<String> pagePlan = explainExact(pageSql.getValue(), pageParameters.getValue());
+        List<String> pagePlan = explainExact(timelineSql, timelineParameters);
         List<String> countPlan = explainExact(countSql.getValue(), countParameters.getValue());
-        System.out.println("B10_DIARY_PAGE_SQL_BEGIN\n" + pageSql.getValue()
+        System.out.println("B10_DIARY_PAGE_SQL_BEGIN\n" + timelineSql
                 + "\nB10_DIARY_PAGE_SQL_END\nB10_DIARY_PAGE_EXPLAIN_BEGIN\n"
                 + String.join("\n", pagePlan) + "\nB10_DIARY_PAGE_EXPLAIN_END");
         System.out.println("B10_DIARY_COUNT_SQL_BEGIN\n" + countSql.getValue()
                 + "\nB10_DIARY_COUNT_SQL_END\nB10_DIARY_COUNT_EXPLAIN_BEGIN\n"
                 + String.join("\n", countPlan) + "\nB10_DIARY_COUNT_EXPLAIN_END");
         System.out.printf("B10_DIARY_PAGE_METRICS events=100000 series=100 pageSize=20 pageItems=20 "
-                        + "totalElements=100000 hibernateStatements=%d namedJdbcStatements=2 totalSqlStatements=%d "
+                        + "totalElements=100000 hibernateStatements=%d namedJdbcStatements=3 totalSqlStatements=%d "
                         + "elapsedMillis=%d%n",
-                hibernateStatements, hibernateStatements + 2, hotReadMillis);
+                hibernateStatements, hibernateStatements + 3, hotReadMillis);
 
         String changedSeriesId = seriesIds.get(50);
         transactionTemplate.executeWithoutResult(status ->

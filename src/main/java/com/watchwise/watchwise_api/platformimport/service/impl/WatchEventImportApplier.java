@@ -27,7 +27,13 @@ import tools.jackson.databind.ObjectMapper;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.format.DateTimeParseException;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 
 @Service
@@ -64,6 +70,75 @@ public class WatchEventImportApplier implements ImportUnitApplier {
     @Override
     public boolean supports(ImportRecordKind kind) {
         return kind == ImportRecordKind.DIARY_EVENT;
+    }
+
+    Map<UUID, String> validatePublicationPasses(UUID ownerId, List<ImportItem> items) {
+        if (ownerId == null || items == null || items.size() > 200) {
+            throw new IllegalArgumentException("Pass validation requires an owner and at most 200 diary events");
+        }
+        if (items.isEmpty()) return Map.of();
+
+        List<ParsedPublicationEvent> parsedEvents = new ArrayList<>(items.size());
+        Set<UUID> itemIds = new HashSet<>();
+        for (ImportItem item : items) {
+            if (item == null || item.getId() == null || !itemIds.add(item.getId())
+                    || item.getNormalizedKind() != ImportRecordKind.DIARY_EVENT
+                    || item.getSourceNamespace() == null || item.getSourceNamespace().isBlank()) {
+                throw new IllegalArgumentException("Pass validation requires distinct staged diary events");
+            }
+            parsedEvents.add(new ParsedPublicationEvent(item, parse(item)));
+        }
+
+        Map<MediaReference, Content> preparedContents = findPreparedContents(parsedEvents);
+        List<ImportPassPlanner.WatchEvent> watchEvents = new ArrayList<>(parsedEvents.size());
+        Map<UUID, String> issues = new LinkedHashMap<>();
+        for (ParsedPublicationEvent parsed : parsedEvents) {
+            ImportItem item = parsed.item();
+            ParsedEvent event = parsed.event();
+            Content content = preparedContents.get(event.media());
+            if (content == null) {
+                if (event.linkExistingOnly()) {
+                    issues.put(item.getId(), "MATCH_REQUIRED: PASS_ASSIGNMENT_CONFLICT: This source event "
+                            + "matches existing history, but its resolved content reference is missing.");
+                }
+                continue;
+            }
+            watchEvents.add(new ImportPassPlanner.WatchEvent(item.getId(), content.getId(),
+                    item.getSourceNamespace(), event.watchedDate(), event.assignedPass(), event.linkExistingOnly()));
+        }
+
+        if (!watchEvents.isEmpty()) issues.putAll(passPlanner.plan(ownerId, watchEvents).issues());
+        return Map.copyOf(issues);
+    }
+
+    private Map<MediaReference, Content> findPreparedContents(List<ParsedPublicationEvent> events) {
+        Map<MediaReference, Content> contentsByMedia = new HashMap<>();
+        Set<String> movieIds = new HashSet<>();
+        Map<SeriesSeason, Set<Integer>> episodeNumbers = new LinkedHashMap<>();
+        for (ParsedPublicationEvent parsed : events) {
+            MediaReference media = parsed.event().media();
+            if (media.type() == ContentType.MOVIE) {
+                movieIds.add(media.tmdbId());
+            } else {
+                episodeNumbers.computeIfAbsent(new SeriesSeason(media.seriesTmdbId(), media.seasonNumber()),
+                        ignored -> new HashSet<>()).add(media.episodeNumber());
+            }
+        }
+
+        if (!movieIds.isEmpty()) {
+            for (Content content : contentRepository.findByTypeAndTmdbIdIn(ContentType.MOVIE, movieIds)) {
+                contentsByMedia.put(MediaReference.movie(content.getTmdbId()), content);
+            }
+        }
+        for (Map.Entry<SeriesSeason, Set<Integer>> entry : episodeNumbers.entrySet()) {
+            SeriesSeason scope = entry.getKey();
+            for (Content content : contentRepository.findByTypeAndSeriesTmdbIdAndSeasonNumberAndEpisodeNumberIn(
+                    ContentType.EPISODE, scope.seriesTmdbId(), scope.seasonNumber(), entry.getValue())) {
+                contentsByMedia.put(MediaReference.episode(content.getSeriesTmdbId(), content.getSeasonNumber(),
+                        content.getEpisodeNumber()), content);
+            }
+        }
+        return contentsByMedia;
     }
 
     @Override
@@ -242,6 +317,10 @@ public class WatchEventImportApplier implements ImportUnitApplier {
     private record ParsedEvent(MediaReference media, LocalDate watchedDate, Instant watchedAt,
                                Integer score, String review, Boolean watchedInTheater,
                                Integer assignedPass, boolean linkExistingOnly) { }
+
+    private record ParsedPublicationEvent(ImportItem item, ParsedEvent event) { }
+
+    private record SeriesSeason(String seriesTmdbId, Integer seasonNumber) { }
 
     public static final class PassAssignmentRequiredException extends RuntimeException {
         public PassAssignmentRequiredException(String message) {

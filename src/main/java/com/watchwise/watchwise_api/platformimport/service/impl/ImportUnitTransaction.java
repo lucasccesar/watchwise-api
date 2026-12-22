@@ -43,6 +43,7 @@ import java.util.UUID;
 @Service
 public class ImportUnitTransaction {
     private static final Duration LEASE_DURATION = Duration.ofMinutes(2);
+    private static final int CANCELLATION_CHECK_INTERVAL = 20;
     private static final int NORMALIZE_BATCH_SIZE = 200;
     private static final int COMPACTION_BATCH_SIZE = 200;
 
@@ -93,12 +94,15 @@ public class ImportUnitTransaction {
     public boolean initializeApplyProgress(ImportExecutionContext context) {
         ImportJob job = lockRunnableJob(context, ImportJobState.IMPORTING);
         if (job == null || !"APPLY".equals(job.getWorkPhase())) return false;
-        if (job.getProgressTotalItems() != null) return true;
+        if (initializeApplyProgressIfMissing(job, context)) renew(job);
+        return true;
+    }
 
+    private boolean initializeApplyProgressIfMissing(ImportJob job, ImportExecutionContext context) {
+        if (job.getProgressTotalItems() != null) return false;
         ImportItemRepository.ApplyProgressCounts counts = itemRepository.countApplyProgress(
                 context.jobId(), context.planGeneration());
         job.replaceApplyProgress(counts.getTotalItems(), counts.getAppliedItems(), counts.getSkippedItems());
-        renew(job);
         return true;
     }
 
@@ -143,30 +147,29 @@ public class ImportUnitTransaction {
     public boolean apply(ImportExecutionContext context, UUID unitId) {
         ImportJob job = lockRunnableJob(context, ImportJobState.IMPORTING);
         if (job == null) return false;
-        if (job.getProgressTotalItems() == null) {
-            ImportItemRepository.ApplyProgressCounts counts = itemRepository.countApplyProgress(
-                    context.jobId(), context.planGeneration());
-            job.replaceApplyProgress(counts.getTotalItems(), counts.getAppliedItems(), counts.getSkippedItems());
-        }
+        initializeApplyProgressIfMissing(job, context);
         ImportItem item = itemRepository.findById(unitId).orElse(null);
         if (item == null || !item.getJobId().equals(context.jobId())
                 || item.getPlanGeneration() != context.planGeneration()) return false;
-        if ("APPLIED".equals(item.getOutcome()) || "SKIPPED".equals(item.getOutcome())) return true;
-
         ImportApplyProgress progress = new ImportApplyProgress();
-        ImportExecutionContext applying = context.withApplyProgress(progress);
+        boolean checkpoint = applyUnit(job, context.withApplyProgress(progress), item);
+        progress.applyTo(job);
+        if (checkpoint) checkpointAfterUnit(job, item);
+        return true;
+    }
+
+    private boolean applyUnit(ImportJob job, ImportExecutionContext applying, ImportItem item) {
+        if ("APPLIED".equals(item.getOutcome()) || "SKIPPED".equals(item.getOutcome())) return false;
 
         ImportUnitApplier applier = applierFor(item);
         ImportSourceKey sourceKey = applier.sourceKey(applying, item);
         SourceApplicationDecision sourceDecision = eventDeduplicator.decide(applying.ownerId(), applying.jobId(),
-                sourceKey, applier.payloadHash(context, item));
+                sourceKey, applier.payloadHash(applying, item));
         if (sourceDecision == SourceApplicationDecision.SKIP_CONSUMED) {
             applying.transitionOutcome(item, "SKIPPED");
             item.setIssue("SOURCE_ALREADY_CONSUMED");
             itemRepository.save(item);
             notifyTerminal(applying, item);
-            progress.applyTo(job);
-            checkpointAfterUnit(job, item);
             return true;
         }
         if (sourceDecision == SourceApplicationDecision.WAIT_OTHER_JOB) throw new WaitForOtherJobException();
@@ -182,15 +185,14 @@ public class ImportUnitTransaction {
                 watchedSummaryImportApplier.applyConfirmedScope(applying, item.getId());
             } catch (WatchedSummaryImportApplier.WatchScopeConfirmationException exception) {
                 pauseForNormalizationIssue(job, item, exception.getMessage());
-                progress.applyTo(job);
-                return true;
+                return false;
             }
         }
 
         boolean deferredOpinionSkip = item.getDecision() == ImportDecision.SKIP_ITEM
                 && "deferred_opinion_replay".equals(item.getObjectKind());
         if (item.getDecision() == ImportDecision.SKIP_ITEM && !deferredOpinionSkip) {
-            ledger.markSkipped(context.ownerId(), sourceKey, null, null, "USER_SKIPPED");
+            ledger.markSkipped(applying.ownerId(), sourceKey, null, null, "USER_SKIPPED");
             applying.transitionOutcome(item, "SKIPPED");
             item.setIssue(null);
         } else {
@@ -198,24 +200,19 @@ public class ImportUnitTransaction {
                 applier.apply(applying, item.getId());
             } catch (WatchEventImportApplier.PassAssignmentRequiredException exception) {
                 pauseForPassAssignment(job, item, exception.getMessage(), exception.decision());
-                progress.applyTo(job);
-                return true;
+                return false;
             } catch (LetterboxdSeriesExpansionPlanner.SeriesExpansionIssueException exception) {
                 pauseForExpansionIssue(job, item, exception.getMessage());
-                progress.applyTo(job);
-                return true;
+                return false;
             } catch (ListItemCountMismatchException exception) {
                 pauseForListIssue(job, item, exception.getMessage());
-                progress.applyTo(job);
-                return true;
+                return false;
             } catch (WatchedSummaryImportApplier.WatchScopeConfirmationException exception) {
                 pauseForNormalizationIssue(job, item, exception.getMessage());
-                progress.applyTo(job);
-                return true;
+                return false;
             } catch (OpinionImportApplier.DeferredOpinionPendingException exception) {
                 pauseForNormalizationIssue(job, item, exception.getMessage());
-                progress.applyTo(job);
-                return true;
+                return false;
             }
             if (deferredOpinionSkip) {
                 applying.transitionOutcome(item, "SKIPPED");
@@ -224,12 +221,9 @@ public class ImportUnitTransaction {
             if (!applier.isComplete(applying, item.getId())) {
                 if (!"EXPANDING".equals(item.getOutcome())) applying.transitionOutcome(item, "MATCHED");
                 itemRepository.save(item);
-                job.setCheckpoint(Long.toString(item.getOrdinal()));
-                progress.applyTo(job);
-                renew(job);
                 return true;
             }
-            if (!ledger.isConsumed(context.ownerId(), sourceKey)) {
+            if (!ledger.isConsumed(applying.ownerId(), sourceKey)) {
                 throw new IllegalStateException("Import unit did not commit its source ledger transition");
             }
             if (!"SKIPPED".equals(item.getOutcome())) {
@@ -240,67 +234,121 @@ public class ImportUnitTransaction {
 
         itemRepository.save(item);
         notifyTerminal(applying, item);
-        progress.applyTo(job);
-        checkpointAfterUnit(job, item);
+        return true;
+    }
+
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
+    public boolean refreshPublicationLease(ImportExecutionContext context) {
+        ImportJob job = lockRunnableJob(context, ImportJobState.IMPORTING, true);
+        if (job == null || !"APPLY".equals(job.getWorkPhase())) return false;
+        renew(job);
         return true;
     }
 
     @Transactional(propagation = Propagation.REQUIRES_NEW)
     public void publish(ImportExecutionContext context) {
-        if (lockRunnableJob(context, ImportJobState.IMPORTING) == null) return;
-        publicationControl.reportStagedItems(context.jobId(), 0);
-        long reported = 0;
+        ImportJob job = lockRunnableJob(context, ImportJobState.IMPORTING);
+        if (job == null || !"APPLY".equals(job.getWorkPhase())) return;
+        initializeApplyProgressIfMissing(job, context);
+        UUID jobId = context.jobId();
+        publicationControl.beginPublication(jobId, context.ownerId());
+        try {
+            job = publishUnits(job, context);
+            checkPublicationCancellation(jobId, true);
+            while (itemRepository.compactAppliedPayloads(jobId, context.planGeneration(), COMPACTION_BATCH_SIZE) > 0) {
+                checkPublicationCancellation(jobId, true);
+            }
+            completeApply(job, context);
+            entityManager.flush();
+            if (!publicationControl.fencePublication(jobId)) throw new PublicationCancelled();
+        } finally {
+            publicationControl.endPublication(jobId, context.ownerId());
+        }
+    }
+
+    private ImportJob publishUnits(ImportJob job, ImportExecutionContext context) {
+        UUID jobId = context.jobId();
         while (true) {
+            checkPublicationCancellation(jobId, true);
             var pending = itemRepository.findApplyPending(
-                    context.jobId(), context.planGeneration(), PageRequest.of(0, NORMALIZE_BATCH_SIZE));
-            if (pending.isEmpty()) break;
+                    jobId, context.planGeneration(), PageRequest.of(0, NORMALIZE_BATCH_SIZE));
+            if (pending.isEmpty()) return job;
+
+            ImportApplyProgress progress = new ImportApplyProgress();
+            ImportExecutionContext applying = context.withApplyProgress(progress);
+            int processed = 0;
+            ImportItem checkpoint = null;
             for (ImportItem item : pending) {
-                if (publicationControl.isCancellationRequested(context.jobId())) {
-                    throw new PublicationCancelled();
-                }
-                ImportJob job = lockRunnableJob(context, ImportJobState.IMPORTING);
-                if (job == null || !apply(context, item.getId())) {
-                    throw new ConflictException("Import lost its publication lease");
-                }
-                if (job.getState() == ImportJobState.READY) {
-                    itemRepository.flush();
-                    var waiting = itemRepository.findByJobIdAndPlanGenerationAndReviewPendingTrueOrderByOrdinalAscIdAsc(
-                            context.jobId(), context.planGeneration());
-                    var issues = waiting.stream()
-                            .map(candidate -> new PublicationIssue(candidate.getId(), candidate.getOutcome(),
-                                    candidate.getIssue(), candidate.getDecision())).toList();
-                    if (issues.isEmpty()) throw new ConflictException("Import publication paused without a review item");
-                    throw new PublicationPaused(issues);
-                }
-                long staged = job.getProgressAppliedItems() + job.getProgressSkippedItems();
-                if (staged - reported >= 20) {
-                    publicationControl.reportStagedItems(context.jobId(), staged);
-                    reported = staged;
+                checkPublicationCancellation(jobId, (processed + 1) % CANCELLATION_CHECK_INTERVAL == 0);
+                if (applyUnit(job, applying, item)) checkpoint = item;
+                if (job.getState() == ImportJobState.READY) throw publicationPause(context);
+                if (++processed % CANCELLATION_CHECK_INTERVAL == 0) {
+                    publicationControl.reportStagedItems(jobId, stagedItems(job, progress));
                 }
             }
+            progress.applyTo(job);
+            if (checkpoint != null) job.setCheckpoint(Long.toString(checkpoint.getOrdinal()));
+            renew(job);
+            publicationControl.reportStagedItems(jobId, job.getProgressAppliedItems() + job.getProgressSkippedItems());
             entityManager.flush();
             entityManager.clear();
+            job = jobRepository.findById(jobId).orElseThrow(() -> new ConflictException("Import job disappeared during publication"));
         }
-        ImportJob job = lockRunnableJob(context, ImportJobState.IMPORTING);
-        if (job == null) throw new ConflictException("Import lost its publication lease");
-        publicationControl.reportStagedItems(context.jobId(),
-                job.getProgressAppliedItems() + job.getProgressSkippedItems());
-        while (itemRepository.compactAppliedPayloads(context.jobId(), context.planGeneration(), COMPACTION_BATCH_SIZE) > 0) {
-            if (publicationControl.isCancellationRequested(context.jobId())) throw new PublicationCancelled();
+    }
+
+    private long stagedItems(ImportJob job, ImportApplyProgress progress) {
+        return job.getProgressAppliedItems() + job.getProgressSkippedItems()
+                + progress.appliedDelta() + progress.skippedDelta();
+    }
+
+    private void checkPublicationCancellation(UUID jobId, boolean readDurableSignal) {
+        if (publicationControl.isCancellationRequestedFast(jobId)
+                || (readDurableSignal && publicationControl.isCancellationRequested(jobId))) {
+            throw new PublicationCancelled();
         }
-        if (!publicationControl.fencePublication(context.jobId())) throw new PublicationCancelled();
-        if (!finishApplyChunk(context, false)) throw new ConflictException("Import lost its publication lease");
+    }
+
+    private PublicationPaused publicationPause(ImportExecutionContext context) {
+        itemRepository.flush();
+        var issues = itemRepository.findByJobIdAndPlanGenerationAndReviewPendingTrueOrderByOrdinalAscIdAsc(
+                        context.jobId(), context.planGeneration()).stream()
+                .map(item -> new PublicationIssue(item.getId(), item.getOutcome(), item.getIssue(), item.getDecision()))
+                .toList();
+        if (issues.isEmpty()) throw new ConflictException("Import publication paused without a review item");
+        return new PublicationPaused(issues);
     }
 
     @Transactional(propagation = Propagation.REQUIRES_NEW)
     public void settlePublicationPause(ImportExecutionContext context, PublicationPaused pause) {
+        settlePublicationPause(context, pause.issues());
+    }
+
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
+    public void settlePublicationPause(ImportExecutionContext context, List<PublicationIssue> issues) {
         ImportJob job = lockPublicationOutcome(context);
         if (job == null) return;
-        List<UUID> ids = pause.issues().stream().map(PublicationIssue::itemId).toList();
+        if (publicationControl.lockCancellationRequested(job.getId())) {
+            cancelPublication(job);
+            return;
+        }
+        publicationControl.clearCancellation(job.getId());
+        ensureLateReviewProgress(job, context.planGeneration());
+        for (int start = 0; start < issues.size(); start += NORMALIZE_BATCH_SIZE) {
+            int end = Math.min(start + NORMALIZE_BATCH_SIZE, issues.size());
+            applyPublicationIssues(job, context, issues.subList(start, end));
+        }
+        job.setState(ImportJobState.READY);
+        job.setWorkPending(false);
+        job.setNextRunAt(null);
+        releaseLease(job);
+    }
+
+    private void applyPublicationIssues(ImportJob job, ImportExecutionContext context, List<PublicationIssue> issues) {
+        List<UUID> ids = issues.stream().map(PublicationIssue::itemId).toList();
         var items = itemRepository.findAllByJobIdAndPlanGenerationAndIdIn(
                 context.jobId(), context.planGeneration(), ids);
-        if (items.size() != ids.size()) throw new IllegalStateException("Import review items changed after rollback");
-        var issuesById = pause.issues().stream().collect(java.util.stream.Collectors.toMap(
+        if (items.size() != ids.size()) throw new IllegalStateException("Import review items changed before the pause was settled");
+        var issuesById = issues.stream().collect(java.util.stream.Collectors.toMap(
                 PublicationIssue::itemId, issue -> issue));
         for (ImportItem item : items) {
             var issue = issuesById.get(item.getId());
@@ -308,19 +356,20 @@ public class ImportUnitTransaction {
             item.setIssue(issue.issue());
             item.setDecision(issue.decision());
         }
-        ensureLateReviewProgress(job, context.planGeneration());
         reviewQueue.synchronize(job, items, true);
         itemRepository.saveAll(items);
-        job.setState(ImportJobState.READY);
-        job.setWorkPending(false);
-        job.setNextRunAt(null);
-        releaseLease(job);
+        itemRepository.flush();
+        items.forEach(entityManager::detach);
     }
 
     @Transactional(propagation = Propagation.REQUIRES_NEW)
     public void settlePublicationCancellation(ImportExecutionContext context) {
         ImportJob job = lockPublicationOutcome(context);
-        if (job == null) return;
+        if (job != null) cancelPublication(job);
+    }
+
+    private void cancelPublication(ImportJob job) {
+        publicationControl.clearCancellation(job.getId());
         job.setState(ImportJobState.CANCELLED);
         job.setWorkPhase(null);
         job.setWorkPending(false);
@@ -332,6 +381,11 @@ public class ImportUnitTransaction {
     public void settlePublicationFailure(ImportExecutionContext context, Duration retryDelay) {
         ImportJob job = lockPublicationOutcome(context);
         if (job == null) return;
+        if (publicationControl.lockCancellationRequested(job.getId())) {
+            cancelPublication(job);
+            return;
+        }
+        if (retryDelay == null) publicationControl.clearCancellation(job.getId());
         job.setState(retryDelay == null ? ImportJobState.FAILED : ImportJobState.IMPORTING);
         job.setWorkPending(retryDelay != null);
         job.setNextRunAt(retryDelay == null ? null : now().plus(retryDelay));
@@ -361,7 +415,7 @@ public class ImportUnitTransaction {
         }
     }
 
-    private record PublicationIssue(UUID itemId, String outcome, String issue, ImportDecision decision) { }
+    public record PublicationIssue(UUID itemId, String outcome, String issue, ImportDecision decision) { }
 
     @Transactional(propagation = Propagation.REQUIRES_NEW)
     public boolean saveNormalized(ImportExecutionContext context, List<NormalizedImportRecord> records,
@@ -777,13 +831,17 @@ public class ImportUnitTransaction {
             releaseLease(job);
             return true;
         }
+        completeApply(job, context);
+        return true;
+    }
+
+    private void completeApply(ImportJob job, ImportExecutionContext context) {
         contentRuntimes.enqueueMissingRuntimes(context.jobId(), context.ownerId(), now());
         job.setState(ImportJobState.COMPLETED);
         job.setWorkPending(false);
         job.setNextRunAt(null);
         job.setCheckpoint(job.getCheckpoint() == null ? "COMPLETED" : job.getCheckpoint());
         releaseLease(job);
-        return true;
     }
 
     @Transactional(propagation = Propagation.REQUIRES_NEW)
@@ -817,6 +875,11 @@ public class ImportUnitTransaction {
     }
 
     private ImportJob lockRunnableJob(ImportExecutionContext context, ImportJobState expectedState) {
+        return lockRunnableJob(context, expectedState, false);
+    }
+
+    private ImportJob lockRunnableJob(ImportExecutionContext context, ImportJobState expectedState,
+                                      boolean mayRenewExpiredLease) {
         ImportJob job = jobRepository.findByIdForUpdate(context.jobId()).orElse(null);
         LocalDateTime now = now();
         if (job == null || !job.getUserId().equals(context.ownerId())
@@ -824,7 +887,7 @@ public class ImportUnitTransaction {
                 || (expectedState != null && job.getState() != expectedState)
                 || !job.isWorkPending()
                 || !context.leaseToken().equals(job.getLeaseToken())
-                || job.getLeaseUntil() == null || !job.getLeaseUntil().isAfter(now)
+                || job.getLeaseUntil() == null || (!mayRenewExpiredLease && !job.getLeaseUntil().isAfter(now))
                 || (job.getState() != ImportJobState.IMPORTING
                 && job.getExpiresAt() != null && !job.getExpiresAt().isAfter(now))
                 || job.getPreviewVersion() != context.previewVersion()

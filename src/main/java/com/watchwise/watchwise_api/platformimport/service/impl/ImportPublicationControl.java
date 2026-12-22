@@ -7,12 +7,18 @@ import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentMap;
 
 @Component
 @RequiredArgsConstructor
 public class ImportPublicationControl implements UserImportPublicationStatus {
     private final JdbcClient jdbc;
+    private final ConcurrentMap<UUID, Long> liveStagedItems = new ConcurrentHashMap<>();
+    private final ConcurrentMap<UUID, Set<UUID>> activeOwnerPublications = new ConcurrentHashMap<>();
+    private final Set<UUID> cancelledJobs = ConcurrentHashMap.newKeySet();
 
     public void register(UUID jobId) {
         jdbc.sql("""
@@ -22,11 +28,13 @@ public class ImportPublicationControl implements UserImportPublicationStatus {
     }
 
     public boolean exists(UUID jobId) {
-        return stagedItems(jobId) != null;
+        return jdbc.sql("SELECT EXISTS (SELECT 1 FROM import_publication_control WHERE job_id = :jobId)")
+                .param("jobId", jobId).query(Boolean.class).single();
     }
 
     @Override
     public boolean isPublishingFor(UUID ownerId) {
+        if (activeOwnerPublications.containsKey(ownerId)) return true;
         return jdbc.sql("""
                 SELECT EXISTS (
                     SELECT 1 FROM import_jobs job
@@ -36,26 +44,63 @@ public class ImportPublicationControl implements UserImportPublicationStatus {
                 """).param("ownerId", ownerId).query(Boolean.class).single();
     }
 
-    public Long stagedItems(UUID jobId) {
-        return jdbc.sql("SELECT staged_items FROM import_publication_control WHERE job_id = :jobId")
-                .param("jobId", jobId).query(Long.class).optional().orElse(null);
+    public void beginPublication(UUID jobId, UUID ownerId) {
+        liveStagedItems.put(jobId, 0L);
+        activeOwnerPublications.compute(ownerId, (id, active) -> {
+            Set<UUID> jobs = active == null ? ConcurrentHashMap.newKeySet() : active;
+            jobs.add(jobId);
+            return jobs;
+        });
     }
 
-    @Transactional(propagation = Propagation.REQUIRES_NEW)
+    public Long stagedItems(UUID jobId) {
+        Long staged = liveStagedItems.get(jobId);
+        if (staged != null) return staged;
+        return exists(jobId) ? 0L : null;
+    }
+
     public void reportStagedItems(UUID jobId, long count) {
-        jdbc.sql("UPDATE import_publication_control SET staged_items = :count WHERE job_id = :jobId")
-                .param("count", count).param("jobId", jobId).update();
+        liveStagedItems.replace(jobId, count);
+    }
+
+    public void endPublication(UUID jobId, UUID ownerId) {
+        liveStagedItems.computeIfPresent(jobId, (id, staged) -> {
+            cancelledJobs.remove(id);
+            return null;
+        });
+        activeOwnerPublications.computeIfPresent(ownerId, (id, active) -> {
+            active.remove(jobId);
+            return active.isEmpty() ? null : active;
+        });
+    }
+
+    public void clearCancellation(UUID jobId) {
+        jdbc.sql("UPDATE import_publication_control SET cancellation_requested = FALSE WHERE job_id = :jobId")
+                .param("jobId", jobId).update();
+        cancelledJobs.remove(jobId);
+    }
+
+    public boolean isCancellationRequestedFast(UUID jobId) {
+        return cancelledJobs.contains(jobId);
     }
 
     @Transactional(propagation = Propagation.REQUIRES_NEW)
     public void requestCancellation(UUID jobId, UUID ownerId) {
-        jdbc.sql("""
+        int updated = jdbc.sql("""
                 UPDATE import_publication_control control
                 SET cancellation_requested = TRUE
                 FROM import_jobs job
                 WHERE control.job_id = :jobId AND job.id = control.job_id
                   AND job.user_id = :ownerId AND job.state = 'IMPORTING'
                 """).param("jobId", jobId).param("ownerId", ownerId).update();
+        if (updated == 1) markActiveCancellation(jobId);
+    }
+
+    private void markActiveCancellation(UUID jobId) {
+        liveStagedItems.computeIfPresent(jobId, (id, staged) -> {
+            cancelledJobs.add(id);
+            return staged;
+        });
     }
 
     public boolean isCancellationRequested(UUID jobId) {
@@ -64,7 +109,11 @@ public class ImportPublicationControl implements UserImportPublicationStatus {
     }
 
     public boolean fencePublication(UUID jobId) {
-        return !jdbc.sql("""
+        return !lockCancellationRequested(jobId);
+    }
+
+    public boolean lockCancellationRequested(UUID jobId) {
+        return jdbc.sql("""
                 SELECT cancellation_requested FROM import_publication_control WHERE job_id = :jobId FOR UPDATE
                 """).param("jobId", jobId).query(Boolean.class).single();
     }

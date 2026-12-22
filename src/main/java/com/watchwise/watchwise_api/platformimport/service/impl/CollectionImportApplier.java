@@ -78,21 +78,11 @@ public class CollectionImportApplier implements ImportUnitApplier {
         ImportSourceKey identityKey = listIdentity(item);
         ImportSourceKey operationKey = standalone.isStandaloneList(context)
                 ? standalone.operationKey(context, item) : listWriter.operationKey(context, item);
-        long itemCount = itemRepository.countByJobIdAndPlanGenerationAndParentSourceIdAndNormalizedKind(
-                context.jobId(), context.planGeneration(), item.getSourceId(), ImportRecordKind.LIST_ITEM);
-        JsonNode declaredCount = payload.get("sourceItemCount");
-        Long declaredItemCount = null;
-        if (declaredCount != null && !declaredCount.isNull()) {
-            if (!declaredCount.isIntegralNumber() || !declaredCount.canConvertToLong() || declaredCount.longValue() < 0) {
-                throw new IllegalStateException("Declared source list item count is invalid");
-            }
-            declaredItemCount = declaredCount.longValue();
-        }
+        long itemCount = countListItems(context, item);
+        Long declaredItemCount = declaredItemCount(payload);
+        requireMatchingListCount(declaredItemCount, itemCount);
         PreparedListImport plan = new PreparedListImport(identityKey, operationKey, name, description,
                 item.getId(), itemCount, declaredItemCount, linkedListId);
-        if (plan.declaredItemCount() != null && plan.declaredItemCount() != plan.itemCount()) {
-            throw new ListItemCountMismatchException(plan.declaredItemCount(), plan.itemCount());
-        }
         if (standalone.isStandaloneList(context)) {
             if (standalone.apply(context, plan) == null) {
                 context.transitionOutcome(item, "SKIPPED");
@@ -181,6 +171,29 @@ public class CollectionImportApplier implements ImportUnitApplier {
         return itemRepository.findFirstByJobIdAndPlanGenerationAndNormalizedKindAndSourceId(
                 context.jobId(), context.planGeneration(), ImportRecordKind.LIST_METADATA, item.getParentSourceId())
                 .orElse(null);
+    }
+
+    void validateDeclaredListCount(ImportExecutionContext context, ImportItem item) {
+        Long declared = declaredItemCount(effectivePayload(item));
+        if (declared != null) requireMatchingListCount(declared, countListItems(context, item));
+    }
+
+    private long countListItems(ImportExecutionContext context, ImportItem item) {
+        return itemRepository.countByJobIdAndPlanGenerationAndParentSourceIdAndNormalizedKind(
+                context.jobId(), context.planGeneration(), item.getSourceId(), ImportRecordKind.LIST_ITEM);
+    }
+
+    private Long declaredItemCount(JsonNode payload) {
+        JsonNode count = payload.get("sourceItemCount");
+        if (count == null || count.isNull()) return null;
+        if (!count.isIntegralNumber() || !count.canConvertToLong() || count.longValue() < 0) {
+            throw new IllegalStateException("Declared source list item count is invalid");
+        }
+        return count.longValue();
+    }
+
+    private void requireMatchingListCount(Long declared, long actual) {
+        if (declared != null && declared != actual) throw new ListItemCountMismatchException(declared, actual);
     }
 
     private JsonNode effectivePayload(ImportItem item) {
