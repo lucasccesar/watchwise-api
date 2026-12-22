@@ -653,23 +653,15 @@ public class UserListItemServiceImpl implements UserListItemService {
     @Transactional
     public void removeItem(UUID userId, UUID listId, UUID itemId) {
         findOwnedList(userId, listId);
-        UserListItem preflightItem = userListItemRepository.findById(itemId).orElse(null);
-        boolean removesChildEdge = preflightItem != null
-                && preflightItem.getUserList().getId().equals(listId)
-                && preflightItem.getChildList() != null;
-        if (removesChildEdge) {
-            lockParentAndChildForStructure(userId, listId, preflightItem.getChildList().getId());
-        } else {
+        UUID childListId = userListItemRepository.findChildListIdForRemoval(listId, itemId).orElse(null);
+        if (childListId == null) {
             findOwnedListForUpdate(userId, listId);
+        } else {
+            lockParentAndChildForStructure(userId, listId, childListId);
         }
         lockListItemRows(listId);
 
-        UserListItem item = findOwnedItem(listId, itemId);
-        if (preflightItem != null) {
-            entityManager.refresh(item);
-        }
-
-        deleteAndCloseGap(item);
+        deleteAndCloseGap(findOwnedItem(listId, itemId));
     }
 
     @Override

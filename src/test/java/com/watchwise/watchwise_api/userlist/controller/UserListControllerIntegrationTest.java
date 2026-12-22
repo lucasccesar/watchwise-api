@@ -36,6 +36,8 @@ import jakarta.servlet.http.Cookie;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
@@ -65,6 +67,7 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.locks.LockSupport;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.tuple;
@@ -2192,6 +2195,75 @@ class UserListControllerIntegrationTest {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(patchBody("New name", null, null)))
                 .andExpect(status().isForbidden());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    @DisplayName("[removeItem] Should Return One 204 And One 404 - When The Same Item Is Deleted Concurrently")
+    void shouldCloseTheGapOnceWhenTwoRequestsDeleteTheSameItem(boolean nested) throws Exception {
+        RegisteredUser actor = registerUser(nested ? "delete-nested-race" : "delete-content-race");
+        User owner = userRepository.findById(actor.id()).orElseThrow();
+        UserList parent = persistList(owner, "Parent", true);
+        UserList child = nested ? persistList(owner, "Child", true) : null;
+        UserListItem removed = nested
+                ? persistNestedListItem(parent, child, 1)
+                : persistContentItem(parent, "550", 1);
+        UserListItem retained = nested
+                ? persistNestedListItem(parent, persistList(owner, "Retained child", true), 2)
+                : persistContentItem(parent, "680", 2);
+
+        try (ExecutorService executor = Executors.newFixedThreadPool(2)) {
+            List<Future<MvcResult>> requests = new TransactionTemplate(transactionManager).execute(status -> {
+                jdbcTemplate.queryForObject("SELECT id FROM users WHERE id = ? FOR UPDATE", UUID.class, actor.id());
+                int blockerPid = jdbcTemplate.queryForObject("SELECT pg_backend_pid()", Integer.class);
+                List<Future<MvcResult>> pending = List.of(
+                        executor.submit(() -> deleteListItem(actor, parent.getId(), removed.getId())),
+                        executor.submit(() -> deleteListItem(actor, parent.getId(), removed.getId())));
+                awaitTwoListItemDeletes(blockerPid);
+                return pending;
+            });
+            MvcResult first = requests.get(0).get(20, TimeUnit.SECONDS);
+            MvcResult second = requests.get(1).get(20, TimeUnit.SECONDS);
+            assertThat(List.of(first.getResponse().getStatus(), second.getResponse().getStatus()))
+                    .containsExactlyInAnyOrder(204, 404);
+            MvcResult missing = first.getResponse().getStatus() == 404 ? first : second;
+            assertThat(missing.getResponse().getContentAsString()).contains("List item not found");
+        }
+
+        assertThat(userListItemRepository.findById(removed.getId())).isEmpty();
+        assertThat(userListItemRepository.findByUserListIdOrderByPositionAsc(parent.getId()))
+                .extracting(UserListItem::getId, UserListItem::getPosition)
+                .containsExactly(tuple(retained.getId(), 1));
+        if (nested) {
+            assertThat(userListRepository.findById(child.getId())).isPresent();
+        }
+    }
+
+    private MvcResult deleteListItem(RegisteredUser actor, UUID listId, UUID itemId) throws Exception {
+        return mockMvc.perform(delete("/lists/{listId}/items/{itemId}", listId, itemId)
+                .cookie(actor.accessToken(), actor.csrfToken())
+                .header("X-XSRF-TOKEN", actor.csrfToken().getValue())).andReturn();
+    }
+
+    private void awaitTwoListItemDeletes(int blockerPid) {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        while (System.nanoTime() < deadline) {
+            jdbcTemplate.execute("SELECT pg_stat_clear_snapshot()");
+            Integer waiting = jdbcTemplate.queryForObject("""
+                    WITH RECURSIVE waiting(pid) AS (
+                        SELECT pid FROM pg_stat_activity WHERE ? = ANY(pg_blocking_pids(pid))
+                        UNION
+                        SELECT activity.pid FROM pg_stat_activity activity JOIN waiting blocker
+                            ON blocker.pid = ANY(pg_blocking_pids(activity.pid))
+                    )
+                    SELECT count(*) FROM waiting
+                    """, Integer.class, blockerPid);
+            if (waiting != null && waiting == 2) {
+                return;
+            }
+            LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(20));
+        }
+        throw new AssertionError("Both DELETE requests must be waiting before releasing the owner lock");
     }
 
     // ---------- DELETE /lists/{listId} ----------

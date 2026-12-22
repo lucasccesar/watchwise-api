@@ -13,10 +13,17 @@ import org.springframework.data.repository.query.Param;
 
 import java.util.Collection;
 import java.util.List;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 
 public interface UserListItemRepository extends JpaRepository<UserListItem, UUID> {
+
+    @Query("""
+            SELECT child.id FROM UserListItem item JOIN item.childList child
+            WHERE item.id = :itemId AND item.userList.id = :listId
+            """)
+    Optional<UUID> findChildListIdForRemoval(@Param("listId") UUID listId, @Param("itemId") UUID itemId);
 
     @Query("""
             SELECT DISTINCT child FROM UserList child JOIN FETCH child.user

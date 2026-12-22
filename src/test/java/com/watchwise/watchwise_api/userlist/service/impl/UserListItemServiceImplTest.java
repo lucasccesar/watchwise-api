@@ -1717,6 +1717,8 @@ class UserListItemServiceImplTest {
         var lockOrder = inOrder(userRepository, userListRepository, userListItemRepository);
         lockOrder.verify(userRepository).findByIdForListCreation(lucasId);
         lockOrder.verify(userListRepository).findByIdForUpdate(listId);
+        lockOrder.verify(userListItemRepository).findByUserListIdForUpdateOrderByPositionAsc(listId);
+        lockOrder.verify(userListItemRepository).findById(removed.getId());
     }
 
     @Test
