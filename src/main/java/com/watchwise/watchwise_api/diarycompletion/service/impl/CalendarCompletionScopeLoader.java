@@ -196,14 +196,19 @@ public class CalendarCompletionScopeLoader implements CompletionScopeLoader {
         Instant validUntil = Instant.MAX;
         for (CalendarScheduleCompleteness marker : seasonMarkers) {
             int seasonNumber = marker.getSeasonNumber();
+            List<CalendarScheduleSnapshot> present = bySeason.getOrDefault(seasonNumber, List.of()).stream()
+                    .filter(snapshot -> Boolean.TRUE.equals(snapshot.getPresentInLastTmdbSnapshot())).toList();
+            if (marker.getExpectedEpisodeCount() == 0) {
+                if (!present.isEmpty()) {
+                    return Optional.empty();
+                }
+                continue;
+            }
             Optional<VersionedCompletionScope> season = persistedSeasonScope(
-                    MediaReference.season(seriesTmdbId, seasonNumber), marker,
-                    bySeason.getOrDefault(seasonNumber, List.of()), region, language, now);
+                    MediaReference.season(seriesTmdbId, seasonNumber), marker, present, region, language, now);
             if (season.isEmpty()) {
                 return Optional.empty();
             }
-            List<CalendarScheduleSnapshot> present = bySeason.getOrDefault(seasonNumber, List.of()).stream()
-                    .filter(snapshot -> Boolean.TRUE.equals(snapshot.getPresentInLastTmdbSnapshot())).toList();
             boolean futureOnly = present.stream().allMatch(snapshot -> snapshot.getReleaseDate().isAfter(today));
             validUntil = validUntil.isBefore(season.get().validUntil()) ? validUntil : season.get().validUntil();
             if (futureOnly) {

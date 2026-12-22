@@ -678,7 +678,8 @@ class CalendarCompletionScopeLoaderTest {
     }
 
     @Test
-    void shouldLoadSeriesCompletionLocallyWhenSeriesAndSeasonMarkersCoverAllEpisodes() {
+    @DisplayName("[loadPersistedSeries] Should Load Completion - When An Announced Season Has No Episodes")
+    void shouldLoadSeriesCompletionWithAnAnnouncedSeasonWithoutEpisodes() {
         loader = new CalendarCompletionScopeLoader(scheduleProvider, completenessRepository, snapshotRepository);
         CalendarScheduleCompleteness seriesMarker = CalendarScheduleCompleteness.builder()
                 .id(UUID.randomUUID()).groupType(CalendarScheduleCompleteness.GroupType.SERIES)
@@ -694,10 +695,13 @@ class CalendarCompletionScopeLoaderTest {
                 .thenReturn(Optional.of(seriesMarker));
         when(completenessRepository.findByGroupTypeAndSeriesTmdbIdInAndRegionAndLanguage(
                 CalendarScheduleCompleteness.GroupType.SEASON, List.of(SERIES_ID), REGION, LANGUAGE))
-                .thenReturn(List.of(seasonMarker));
+                .thenReturn(List.of(seasonMarker, seasonMarker.toBuilder()
+                        .id(UUID.randomUUID()).seasonNumber(2).expectedEpisodeCount(0).build()));
+        var released = List.of(snapshot(1), snapshot(3));
         when(snapshotRepository.findByEventTypeAndSeriesTmdbIdAndRegionAndLanguage(
                 CalendarScheduleSnapshot.EventType.EPISODE, SERIES_ID, REGION, LANGUAGE))
-                .thenReturn(List.of(snapshot(1), snapshot(3)));
+                .thenReturn(released, released,
+                        List.of(snapshot(1), snapshot(3), snapshot(1).toBuilder().seasonNumber(2).build()));
 
         var result = loader.loadPersistedSeries(SERIES_ID, REGION, LANGUAGE, NOW).orElseThrow();
 
@@ -709,6 +713,7 @@ class CalendarCompletionScopeLoaderTest {
                 seasonSchedule(1, episode(1, TODAY), episode(3, TODAY)), 2, TmdbLookupOrigin.CACHE));
         assertThat(loader.loadPreparedSeries(MediaReference.series(SERIES_ID), REGION, LANGUAGE, NOW, cached))
                 .isEqualTo(result);
+        assertThat(loader.loadPersistedSeries(SERIES_ID, REGION, LANGUAGE, NOW)).isEmpty();
         verifyNoInteractions(scheduleProvider);
     }
 
