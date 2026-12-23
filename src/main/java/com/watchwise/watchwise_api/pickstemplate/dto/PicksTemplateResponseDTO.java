@@ -15,6 +15,12 @@ public record PicksTemplateResponseDTO(UUID id, UserPreviewDTO creator, PickOrig
                                         long picksCount, long categoriesCount, List<String> categoryNames,
                                         Integer likesCount, long commentsCount, Boolean isLikedByViewer,
                                         long myPicksCount, UUID latestMyPickId) {
+    public PicksTemplateResponseDTO withCategories(List<PicksTemplateCategoryDTO> values) {
+        return new PicksTemplateResponseDTO(id, creator, origin, name, description, coverImage, instructions,
+                eligibilityStartDate, eligibilityEndDate, createdAt, updatedAt, values, picksCount, categoriesCount,
+                categoryNames, likesCount, commentsCount, isLikedByViewer, myPicksCount, latestMyPickId);
+    }
+
     public PicksTemplateResponseDTO(UUID id, UserPreviewDTO creator, PickOrigin origin, String name,
             String description, String coverImage, String instructions, LocalDate eligibilityStartDate,
             LocalDate eligibilityEndDate, LocalDateTime createdAt, LocalDateTime updatedAt,

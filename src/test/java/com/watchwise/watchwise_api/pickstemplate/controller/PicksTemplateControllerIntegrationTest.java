@@ -22,6 +22,67 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 class PicksTemplateControllerIntegrationTest extends PicksDomainIntegrationSupport {
 
     @Test
+    void shouldReturnExploreSectionsAndOwnTotals() throws Exception {
+        var template = template();
+        personPick(template, PickVisibility.PUBLIC);
+
+        mvc.perform(authenticated(owner, HttpMethod.GET, "/picks/explore/view?origin=COMMUNITY&name=Awards", ""))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.popularWeek.content[0].id").value(template.id().toString()))
+                .andExpect(jsonPath("$.mostPicked.content[0].id").value(template.id().toString()))
+                .andExpect(jsonPath("$.recent.size").value(5))
+                .andExpect(jsonPath("$.myTotals.picksCount").value(1))
+                .andExpect(jsonPath("$.myTotals.templatesCount").value(1));
+    }
+
+    @Test
+    void shouldHydrateFixedOptionsAndOnlyIncludeRequestedTemplateSections() throws Exception {
+        String categories = java.util.stream.IntStream.rangeClosed(1, 5).mapToObj(index -> """
+                {"name":"Movie %d","group":"PRIMARY","displayOrder":%d,"allowedType":"MOVIE","optionMode":"FIXED",
+                  "options":[{"target":{"content":{"type":"MOVIE","tmdbId":"550"}}}]}
+                """.formatted(index, index)).collect(java.util.stream.Collectors.joining(","));
+        var created = mvc.perform(authenticated(owner, HttpMethod.POST, "/picks-templates",
+                        "{\"name\":\"Five categories\",\"categories\":[" + categories + "]}"))
+                .andExpect(status().isCreated()).andReturn();
+        String path = "/picks-templates/" + id(created, "$.id") + "/view";
+        mvc.perform(authenticated(owner, HttpMethod.GET, path + "?include=options", ""))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.categories.length()").value(5))
+                .andExpect(jsonPath("$.categories[0].optionsPage.content[0].target.content.tmdbId").value("550"))
+                .andExpect(jsonPath("$.categories[4].optionsPage.content[0].target.content.tmdbId").value("550"))
+                .andExpect(jsonPath("$.myPicks").doesNotExist())
+                .andExpect(jsonPath("$.communityPicks").doesNotExist())
+                .andExpect(jsonPath("$.comments").doesNotExist());
+        mvc.perform(authenticated(owner, HttpMethod.GET, path + "?communitySort=POPULAR", ""))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.myPicks.content").isArray())
+                .andExpect(jsonPath("$.communityPicks.content").isArray())
+                .andExpect(jsonPath("$.comments.content").isArray());
+    }
+
+    @Test
+    void shouldApplyPickVisibilityAndBlocksToTheProfileView() throws Exception {
+        var template = template();
+        var publicPick = personPick(template, PickVisibility.PUBLIC);
+        personPick(template, PickVisibility.FOLLOWERS);
+        personPick(template, PickVisibility.PRIVATE);
+        String path = "/users/" + owner.getId() + "/picks/view";
+
+        mvc.perform(authenticated(other, HttpMethod.GET, path, ""))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.size").value(12))
+                .andExpect(jsonPath("$.totalElements").value(1))
+                .andExpect(jsonPath("$.content[0].id").value(publicPick.id().toString()));
+        mvc.perform(authenticated(other, HttpMethod.POST, "/users/" + owner.getId() + "/follow", ""))
+                .andExpect(status().is2xxSuccessful());
+        mvc.perform(authenticated(other, HttpMethod.GET, path, ""))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.totalElements").value(2));
+        mvc.perform(authenticated(owner, HttpMethod.POST, "/users/me/blocked/" + other.getId(), ""))
+                .andExpect(status().is2xxSuccessful());
+        mvc.perform(authenticated(other, HttpMethod.GET, path, "")).andExpect(status().isNotFound());
+    }
+
+    @Test
     void shouldRecoverTheSamePublicationAndKeepIntentionalDuplicates() throws Exception {
         String body = """
                 {"name":"Idempotent awards","categories":[

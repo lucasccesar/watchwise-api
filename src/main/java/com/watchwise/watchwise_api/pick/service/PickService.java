@@ -21,6 +21,8 @@ public interface PickService {
 
     Page<PickViewCardDTO> getMyPicksView(UUID viewerId, Integer page, Integer size);
 
+    Page<PickViewCardDTO> getUserPicksView(UUID viewerId, UUID userId, Integer page, Integer size);
+
     PicksTotalsDTO getMyTotals(UUID viewerId);
 
     Page<PickTemplatePickViewDTO> getTemplatePicksView(

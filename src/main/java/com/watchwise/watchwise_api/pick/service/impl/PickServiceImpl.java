@@ -42,6 +42,7 @@ import org.springframework.dao.DataAccessException;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Sort;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.annotation.Propagation;
@@ -127,6 +128,19 @@ public class PickServiceImpl implements PickService {
         PageRequest pageRequest = pageRequestFactory.build(page, size, MAX_VISUAL_PICK_PAGE_SIZE);
         Page<Pick> picks = pickRepository.findVisibleByUserId(viewerId, viewerId, pageRequest);
         return pickPreviewAssembler.assembleViewPage(picks, viewerId);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public Page<PickViewCardDTO> getUserPicksView(UUID viewerId, UUID userId, Integer page, Integer size) {
+        if (!userRepository.existsById(userId)) {
+            throw new NotFoundException("User not found");
+        }
+        userBlockAccessService.assertContentVisible(viewerId, userId);
+        PageRequest request = pageRequestFactory.build(page, size, 12)
+                .withSort(Sort.by(Sort.Direction.DESC, "createdAt", "id"));
+        return pickPreviewAssembler.assembleViewPage(
+                pickRepository.findVisibleByOwner(viewerId, userId, null, request), viewerId);
     }
 
     @Override

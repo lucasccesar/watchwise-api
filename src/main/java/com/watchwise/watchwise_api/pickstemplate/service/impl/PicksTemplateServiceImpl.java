@@ -1,5 +1,8 @@
 package com.watchwise.watchwise_api.pickstemplate.service.impl;
 
+import com.watchwise.watchwise_api.common.dto.PageResponseDTO;
+import com.watchwise.watchwise_api.pick.dto.PicksExploreViewDTO;
+import com.watchwise.watchwise_api.pick.dto.PicksTotalsDTO;
 import com.watchwise.watchwise_api.common.exception.BadRequestException;
 import com.watchwise.watchwise_api.common.exception.ConflictException;
 import com.watchwise.watchwise_api.common.exception.ForbiddenException;
@@ -70,6 +73,21 @@ public class PicksTemplateServiceImpl implements PicksTemplateService {
             };
         }
         return previewAssembler.assemblePage(templates, viewerId);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public PicksExploreViewDTO getExploreView(UUID viewerId, PickOrigin origin, String name, PicksTotalsDTO totals) {
+        PageRequest page = pageRequestFactory.build(1, 5);
+        String search = escapeLike(name);
+        var popular = templateRepository.searchPopularWeek(viewerId, LocalDateTime.now().minusDays(7), origin, search, page);
+        var picked = templateRepository.searchMostPicked(viewerId, origin, search, page);
+        var recent = templateRepository.searchRecent(viewerId, origin, search, page);
+        var previews = previewAssembler.assemble(java.util.stream.Stream.of(popular, picked, recent)
+                .flatMap(Page::stream).distinct().toList(), viewerId);
+        return new PicksExploreViewDTO(PageResponseDTO.of(popular.map(template -> previews.get(template.getId()))),
+                PageResponseDTO.of(picked.map(template -> previews.get(template.getId()))),
+                PageResponseDTO.of(recent.map(template -> previews.get(template.getId()))), totals);
     }
 
     @Override

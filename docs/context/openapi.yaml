@@ -2265,6 +2265,45 @@ paths:
         "400": { description: Paginação inválida ou falha de binding do enum sort; retorna ApiError }
         "401": { description: Não autenticado }
 
+  /picks/explore/view:
+    get:
+      tags: [Picks]
+      summary: Consultar as seções de exploração e os totais próprios
+      parameters:
+        - { name: origin, in: query, schema: { type: string, enum: [OFFICIAL, COMMUNITY] } }
+        - { name: name, in: query, schema: { type: string } }
+      responses:
+        "200":
+          description: Três primeiras páginas com cinco templates cada e os totais do usuário autenticado.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PicksExploreView" }
+        "400": { description: Filtro inválido }
+        "401": { description: Não autenticado }
+        "503": { description: Totais indisponíveis }
+
+  /picks-templates/{templateId}/view:
+    get:
+      tags: [Picks Templates]
+      summary: Consultar a tela de um template de Picks
+      description: >
+        Inclui a primeira página de opções de cada categoria FIXED. include=all acrescenta os
+        picks do usuário, os picks visíveis da comunidade e os comentários visíveis. include=options
+        retorna somente o template e suas opções.
+      parameters:
+        - { name: templateId, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: include, in: query, schema: { type: string, enum: [all, options], default: all } }
+        - { name: communitySort, in: query, schema: { type: string, enum: [POPULAR, RECENT], default: RECENT } }
+      responses:
+        "200":
+          description: Visão do template
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PicksTemplateScreenView" }
+        "400": { description: Parâmetro inválido }
+        "401": { description: Não autenticado }
+        "404": { description: Template não encontrado ou ocultado por bloqueio }
+
   /picks-templates/{templateId}:
     parameters:
       - { name: templateId, in: path, required: true, schema: { type: string, format: uuid } }
@@ -2759,6 +2798,25 @@ paths:
         "401": { description: Não autenticado }
         "404": { description: Usuário não encontrado }
         "502": { description: TMDB indisponível ao validar as selections atuais }
+
+  /users/{userId}/picks/view:
+    get:
+      tags: [Picks]
+      summary: Listar cards dos Picks visíveis de um usuário
+      description: A visibilidade por Pick e os bloqueios são aplicados antes da paginação.
+      parameters:
+        - $ref: "#/components/parameters/userId"
+        - $ref: "#/components/parameters/page"
+        - { name: size, in: query, schema: { type: integer, minimum: 1, maximum: 12, default: 12 } }
+      responses:
+        "200":
+          description: Página de cards visíveis
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PickViewCardPage" }
+        "400": { description: Paginação inválida }
+        "401": { description: Não autenticado }
+        "404": { description: Usuário não encontrado ou ocultado por bloqueio }
 
   /picks/{pickId}/categories/{categoryId}/selection:
     parameters:
@@ -11445,6 +11503,24 @@ components:
         myPicksCount: { type: integer, format: int64 }
         latestMyPickId: { type: string, format: uuid, nullable: true }
 
+    PicksExploreView:
+      type: object
+      required: [popularWeek, mostPicked, recent, myTotals]
+      properties:
+        popularWeek: { $ref: "#/components/schemas/PicksTemplatePreviewPage" }
+        mostPicked: { $ref: "#/components/schemas/PicksTemplatePreviewPage" }
+        recent: { $ref: "#/components/schemas/PicksTemplatePreviewPage" }
+        myTotals: { $ref: "#/components/schemas/PicksTotals" }
+
+    PicksTemplateScreenView:
+      allOf:
+        - $ref: "#/components/schemas/PicksTemplate"
+        - type: object
+          properties:
+            myPicks: { $ref: "#/components/schemas/PickTemplatePickViewPage" }
+            communityPicks: { $ref: "#/components/schemas/PickTemplatePickViewPage" }
+            comments: { $ref: "#/components/schemas/CommentPage" }
+
     PicksTemplate:
       allOf:
         - $ref: "#/components/schemas/PicksTemplatePreview"
@@ -11491,6 +11567,7 @@ components:
     PicksTemplateCategory:
       type: object
       properties:
+        optionsPage: { $ref: "#/components/schemas/PickOptionViewPage" }
         id: { type: string, format: uuid }
         name: { type: string }
         description: { type: string, nullable: true }
