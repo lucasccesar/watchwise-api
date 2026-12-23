@@ -3,6 +3,7 @@ package com.watchwise.watchwise_api.notification.service.impl;
 import com.watchwise.watchwise_api.common.exception.ForbiddenException;
 import com.watchwise.watchwise_api.common.exception.NotFoundException;
 import com.watchwise.watchwise_api.common.pagination.PageRequestFactory;
+import com.watchwise.watchwise_api.notification.dto.MarkAllNotificationsReadDTO;
 import com.watchwise.watchwise_api.notification.dto.NotificationPageViewDTO;
 import com.watchwise.watchwise_api.notification.dto.NotificationResponseDTO;
 import com.watchwise.watchwise_api.notification.dto.NotificationViewDTO;
@@ -78,5 +79,12 @@ public class NotificationServiceImpl implements NotificationService {
         notification.setIsRead(true);
         notification.setUpdatedAt(LocalDateTime.now());
         notificationRepository.save(notification);
+    }
+
+    @Override
+    @Transactional
+    public MarkAllNotificationsReadDTO markAllAsRead(UUID userId) {
+        int updated = notificationRepository.markAllAsRead(userId, LocalDateTime.now());
+        return new MarkAllNotificationsReadDTO(updated, 0L);
     }
 }

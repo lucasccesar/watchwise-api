@@ -36,6 +36,7 @@ import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 
 import java.time.LocalDateTime;
+import java.util.List;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -149,6 +150,44 @@ class NotificationControllerIntegrationTest {
                 .status(FollowStatus.PENDING)
                 .createdAt(LocalDateTime.now())
                 .build());
+    }
+
+    @Test
+    void shouldMarkOnlyRecipientsUnreadNotificationsAndBeIdempotent() throws Exception {
+        RegisteredUser owner = registerUser("readallowner");
+        RegisteredUser other = registerUser("readallother");
+        Notification first = notificationRepository.saveAndFlush(buildNotification(owner.id()));
+        Notification second = notificationRepository.saveAndFlush(buildNotification(owner.id()));
+        Notification foreign = notificationRepository.saveAndFlush(buildNotification(other.id()));
+        Notification alreadyRead = buildNotification(owner.id());
+        alreadyRead.setIsRead(true);
+        alreadyRead.setUpdatedAt(LocalDateTime.of(2025, 1, 1, 0, 0));
+        notificationRepository.saveAndFlush(alreadyRead);
+
+        mockMvc.perform(patch("/notifications/read-all")
+                        .cookie(owner.csrfToken()).header("X-XSRF-TOKEN", owner.csrfToken().getValue()))
+                .andExpect(status().isUnauthorized());
+        mockMvc.perform(patch("/notifications/read-all").cookie(owner.accessToken()))
+                .andExpect(status().isForbidden());
+        assertThat(notificationRepository.findById(first.getId()).orElseThrow().getIsRead()).isFalse();
+
+        mockMvc.perform(patch("/notifications/read-all").cookie(owner.accessToken(), owner.csrfToken())
+                        .header("X-XSRF-TOKEN", owner.csrfToken().getValue()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.updatedCount").value(2))
+                .andExpect(jsonPath("$.unreadNotifications").value(0));
+
+        mockMvc.perform(patch("/notifications/read-all").cookie(owner.accessToken(), owner.csrfToken())
+                        .header("X-XSRF-TOKEN", owner.csrfToken().getValue()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.updatedCount").value(0))
+                .andExpect(jsonPath("$.unreadNotifications").value(0));
+
+        assertThat(notificationRepository.findAllById(List.of(first.getId(), second.getId())))
+                .extracting(Notification::getIsRead).containsExactly(true, true);
+        assertThat(notificationRepository.findById(foreign.getId()).orElseThrow().getIsRead()).isFalse();
+        assertThat(notificationRepository.findById(alreadyRead.getId()).orElseThrow().getUpdatedAt())
+                .isEqualTo(LocalDateTime.of(2025, 1, 1, 0, 0));
     }
 
     @Test
@@ -279,7 +318,7 @@ class NotificationControllerIntegrationTest {
         RegisteredUser target = registerUser("viewaccepttarget");
         RegisteredUser requester = registerUser("viewacceptrequester");
         persistPendingFollow(requester.id(), target.id());
-        notificationRepository.saveAndFlush(buildFollowNotification(target.id(), requester.id()));
+        Notification request = notificationRepository.saveAndFlush(buildFollowNotification(target.id(), requester.id()));
 
         MvcResult view = mockMvc.perform(get("/notifications/view").cookie(target.accessToken()))
                 .andExpect(status().isOk())
@@ -295,6 +334,7 @@ class NotificationControllerIntegrationTest {
 
         assertThat(followerRepository.findByFollowerIdAndFollowedId(requester.id(), target.id()).orElseThrow()
                 .getStatus()).isEqualTo(FollowStatus.ACCEPTED);
+        assertThat(notificationRepository.findById(request.getId()).orElseThrow().getIsRead()).isTrue();
     }
 
     @Test
@@ -303,7 +343,7 @@ class NotificationControllerIntegrationTest {
         RegisteredUser target = registerUser("viewrejecttarget");
         RegisteredUser requester = registerUser("viewrejectrequester");
         persistPendingFollow(requester.id(), target.id());
-        notificationRepository.saveAndFlush(buildFollowNotification(target.id(), requester.id()));
+        Notification request = notificationRepository.saveAndFlush(buildFollowNotification(target.id(), requester.id()));
 
         MvcResult view = mockMvc.perform(get("/notifications/view").cookie(target.accessToken()))
                 .andExpect(status().isOk())
@@ -318,6 +358,7 @@ class NotificationControllerIntegrationTest {
                 .andExpect(status().isNoContent());
 
         assertThat(followerRepository.findByFollowerIdAndFollowedId(requester.id(), target.id())).isEmpty();
+        assertThat(notificationRepository.findById(request.getId()).orElseThrow().getIsRead()).isTrue();
     }
 
     @Test

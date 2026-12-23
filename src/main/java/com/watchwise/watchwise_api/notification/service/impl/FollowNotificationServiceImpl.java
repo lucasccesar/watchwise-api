@@ -13,6 +13,7 @@ import java.time.Clock;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.util.Collection;
+import java.util.UUID;
 
 @Service
 @RequiredArgsConstructor
@@ -39,7 +40,14 @@ public class FollowNotificationServiceImpl implements FollowNotificationService 
         if (requesters.isEmpty()) {
             return;
         }
+        markRequestsRead(profileOwner.getId(), requesters.stream().map(User::getId).toList());
         createAll(profileOwner, requesters);
+    }
+
+    @Override
+    public void markRequestsRead(UUID profileOwnerId, Collection<UUID> requesterIds) {
+        notificationRepository.markFollowRequestsRead(
+                profileOwnerId, NotificationType.FOLLOW_REQUEST, requesterIds, now());
     }
 
     private void create(User recipient, User actor, NotificationType type, String message) {

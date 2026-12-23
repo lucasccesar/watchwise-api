@@ -1,5 +1,6 @@
 package com.watchwise.watchwise_api.notification.service;
 
+import com.watchwise.watchwise_api.notification.dto.MarkAllNotificationsReadDTO;
 import com.watchwise.watchwise_api.notification.dto.NotificationPageViewDTO;
 import com.watchwise.watchwise_api.notification.dto.NotificationResponseDTO;
 import org.springframework.data.domain.Page;
@@ -14,4 +15,5 @@ public interface NotificationService {
 
     void markAsRead(UUID userId, UUID notificationId);
 
+    MarkAllNotificationsReadDTO markAllAsRead(UUID userId);
 }

@@ -3,6 +3,7 @@ package com.watchwise.watchwise_api.notification.service;
 import com.watchwise.watchwise_api.user.entity.User;
 
 import java.util.Collection;
+import java.util.UUID;
 
 public interface FollowNotificationService {
 
@@ -11,4 +12,6 @@ public interface FollowNotificationService {
     void notifyNewFollower(User follower, User profileOwner);
 
     void notifyFollowRequestsAccepted(User profileOwner, Collection<User> requesters);
+
+    void markRequestsRead(UUID profileOwnerId, Collection<UUID> requesterIds);
 }

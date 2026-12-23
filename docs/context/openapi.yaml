@@ -1218,6 +1218,7 @@ paths:
     post:
       tags: [Followers]
       summary: Aceitar uma solicitação de seguir pendente
+      description: Marca as notificações pendentes dessa solicitação como lidas na mesma transação.
       parameters:
         - $ref: "#/components/parameters/requesterId"
       responses:
@@ -1230,6 +1231,7 @@ paths:
     delete:
       tags: [Followers]
       summary: Recusar uma solicitação de seguir pendente
+      description: Marca as notificações pendentes dessa solicitação como lidas na mesma transação.
       parameters:
         - $ref: "#/components/parameters/requesterId"
       responses:
@@ -5306,6 +5308,20 @@ paths:
               schema: { $ref: "#/components/schemas/NotificationPageView" }
         "400": { description: Número/tamanho de página ou filtro inválido }
         "401": { description: Não autenticado }
+
+  /notifications/read-all:
+    patch:
+      tags: [Notifications]
+      summary: Marcar todas as notificações do destinatário como lidas
+      description: Atualiza apenas as notificações ainda não lidas do usuário autenticado. Exige CSRF.
+      responses:
+        "200":
+          description: Resultado da atualização em lote. Repetir a operação sem novas notificações retorna zero.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MarkAllNotificationsRead" }
+        "401": { description: Não autenticado }
+        "403": { description: Cookie ou header CSRF ausente ou inválido }
 
   /notifications/{notificationId}/read:
     patch:
@@ -10454,6 +10470,13 @@ components:
               allOf:
                 - $ref: "#/components/schemas/NotificationTargetPreview"
               nullable: true
+
+    MarkAllNotificationsRead:
+      type: object
+      required: [updatedCount, unreadNotifications]
+      properties:
+        updatedCount: { type: integer, format: int32, minimum: 0 }
+        unreadNotifications: { type: integer, format: int64, enum: [0] }
 
     NotificationPageView:
       type: object

@@ -15,6 +15,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import jakarta.persistence.LockModeType;
 import java.time.LocalDateTime;
+import java.util.Collection;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -41,6 +42,22 @@ public interface NotificationRepository extends JpaRepository<Notification, UUID
     int deleteBetweenUsers(@Param("firstUserId") UUID firstUserId, @Param("secondUserId") UUID secondUserId);
 
     boolean existsByUserIdAndIsReadFalse(UUID userId);
+
+    @Modifying
+    @Query("""
+            UPDATE Notification n SET n.isRead = true, n.updatedAt = :now
+            WHERE n.user.id = :userId AND n.isRead = false
+            """)
+    int markAllAsRead(@Param("userId") UUID userId, @Param("now") LocalDateTime now);
+
+    @Modifying(flushAutomatically = true)
+    @Query("""
+            UPDATE Notification n SET n.isRead = true, n.updatedAt = :now
+            WHERE n.user.id = :userId AND n.type = :type
+                AND n.latestActor.id IN :requesterIds AND n.isRead = false
+            """)
+    int markFollowRequestsRead(@Param("userId") UUID userId, @Param("type") NotificationType type,
+            @Param("requesterIds") Collection<UUID> requesterIds, @Param("now") LocalDateTime now);
 
     @Query(value = """
             SELECT n FROM Notification n LEFT JOIN FETCH n.content LEFT JOIN FETCH n.latestActor

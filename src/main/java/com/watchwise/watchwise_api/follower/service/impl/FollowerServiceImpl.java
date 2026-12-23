@@ -114,6 +114,7 @@ public class FollowerServiceImpl implements FollowerService {
                 .orElseThrow(() -> new NotFoundException("Follow request not found"));
 
         followerRepository.delete(follow);
+        followNotificationService.markRequestsRead(targetUserId, List.of(requesterId));
     }
 
     @Override

@@ -1,6 +1,7 @@
 package com.watchwise.watchwise_api.notification.controller;
 
 import com.watchwise.watchwise_api.common.dto.PageResponseDTO;
+import com.watchwise.watchwise_api.notification.dto.MarkAllNotificationsReadDTO;
 import com.watchwise.watchwise_api.notification.dto.NotificationPageViewDTO;
 import com.watchwise.watchwise_api.notification.dto.NotificationResponseDTO;
 import com.watchwise.watchwise_api.notification.service.NotificationService;
@@ -43,6 +44,11 @@ public class NotificationController {
     public ResponseEntity<Void> markAsRead(@PathVariable UUID notificationId) {
         notificationService.markAsRead(getCurrentUserId(), notificationId);
         return ResponseEntity.noContent().build();
+    }
+
+    @PatchMapping("/read-all")
+    public ResponseEntity<MarkAllNotificationsReadDTO> markAllAsRead() {
+        return ResponseEntity.ok(notificationService.markAllAsRead(getCurrentUserId()));
     }
 
     private UUID getCurrentUserId() {
