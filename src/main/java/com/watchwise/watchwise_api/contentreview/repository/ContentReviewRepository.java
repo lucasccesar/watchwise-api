@@ -8,11 +8,25 @@ import org.springframework.data.repository.query.Param;
 import org.springframework.data.domain.Pageable;
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.Collection;
 
 public interface ContentReviewRepository extends JpaRepository<ContentReview, UUID> {
     List<ContentReview> findByUserIdAndContentIdOrderByCreatedAtDesc(UUID userId, UUID contentId);
+
+    @Query(value = """
+            SELECT r.* FROM content_reviews r
+            WHERE r.user_id = :ownerId AND r.content_id = :contentId
+              AND r.publication_kind = 'WRITTEN_REVIEW' AND btrim(r.comment) <> ''
+              AND (CAST(:watchNumber AS integer) IS NULL OR r.watch_number = :watchNumber)
+            ORDER BY r.watch_number DESC NULLS LAST,
+                     COALESCE(r.source_published_at, r.source_published_on::timestamp AT TIME ZONE 'UTC', r.created_at) DESC,
+                     r.id DESC
+            LIMIT 1
+            """, nativeQuery = true)
+    Optional<ContentReview> findOwnedWrittenReview(@Param("ownerId") UUID ownerId, @Param("contentId") UUID contentId,
+            @Param("watchNumber") Integer watchNumber);
 
     boolean existsByUserIdAndContentIdAndWatchNumberAndPublicationKind(
             UUID userId, UUID contentId, Integer watchNumber, ReviewPublicationKind publicationKind);

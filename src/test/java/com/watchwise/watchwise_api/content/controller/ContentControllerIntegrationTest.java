@@ -29,6 +29,10 @@ import com.watchwise.watchwise_api.content.entity.ContentType;
 import com.watchwise.watchwise_api.content.repository.ContentRepository;
 import com.watchwise.watchwise_api.contentposter.entity.UserContentPoster;
 import com.watchwise.watchwise_api.contentposter.repository.UserContentPosterRepository;
+import com.watchwise.watchwise_api.contentreview.entity.ContentReview;
+import com.watchwise.watchwise_api.contentreview.entity.ReviewContextKind;
+import com.watchwise.watchwise_api.contentreview.entity.ReviewPublicationKind;
+import com.watchwise.watchwise_api.contentreview.repository.ContentReviewRepository;
 import com.watchwise.watchwise_api.diaryentry.entity.DiaryEntry;
 import com.watchwise.watchwise_api.diaryentry.repository.DiaryEntryRepository;
 import com.watchwise.watchwise_api.dropped.entity.DroppedEntry;
@@ -58,6 +62,7 @@ import org.testcontainers.junit.jupiter.Testcontainers;
 
 import java.time.LocalDateTime;
 import java.time.LocalDate;
+import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -97,6 +102,9 @@ class ContentControllerIntegrationTest {
 
     @Autowired
     private ContentRepository contentRepository;
+
+    @Autowired
+    private ContentReviewRepository contentReviewRepository;
 
     @Autowired
     private UserRepository userRepository;
@@ -139,6 +147,7 @@ class ContentControllerIntegrationTest {
         userBlockRepository.deleteAll();
         userContentPosterRepository.deleteAll();
         diaryEntryRepository.deleteAll();
+        contentReviewRepository.deleteAllInBatch();
         droppedEntryRepository.deleteAll();
         contentRepository.deleteAll();
         refreshTokenRepository.deleteAll();
@@ -673,6 +682,44 @@ class ContentControllerIntegrationTest {
     }
 
     @Test
+    void shouldRenderAnUnreferencedMovieWithoutWritingContent() throws Exception {
+        String id = "999999";
+        mockMovie(id, "en-US", "Unreferenced movie", "Action", 110, "2020-03-12", "US");
+        long count = contentRepository.count();
+        String path = "/contents/by-tmdb/movie/" + id + "/page";
+
+        mockMvc.perform(get(path)).andExpect(status().isUnauthorized());
+        mockMvc.perform(get(path).cookie(accessTokenCookie))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.details.contentId").value(org.hamcrest.Matchers.nullValue()))
+                .andExpect(jsonPath("$.details.tmdbId").value(id))
+                .andExpect(jsonPath("$.details.title").value("Unreferenced movie"))
+                .andExpect(jsonPath("$.stats.ratingsCount").value(0))
+                .andExpect(jsonPath("$.visibleReviewsCount").value(0))
+                .andExpect(jsonPath("$.viewerState.watchStatus").value("UNWATCHED"))
+                .andExpect(jsonPath("$.viewerState.inWatchlist").value(false))
+                .andExpect(jsonPath("$.viewerState.lists").isEmpty());
+
+        assertThat(contentRepository.count()).isEqualTo(count);
+        assertThat(contentRepository.findByTmdbIdAndType(id, ContentType.MOVIE)).isEmpty();
+    }
+
+    @Test
+    void shouldReturnTheExistingIdWithoutBackfillingMetadataOnTheNaturalKeyPage() throws Exception {
+        Content movie = movieReference("603");
+        mockMovie("603", "en-US", "The Matrix", "Action", 136, "1999-03-31", "US");
+
+        mockMvc.perform(get("/contents/by-tmdb/movie/603/page").cookie(accessTokenCookie))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.details.contentId").value(movie.getId().toString()))
+                .andExpect(jsonPath("$.details.runtimeMinutes").value(136));
+
+        Content current = contentRepository.findById(movie.getId()).orElseThrow();
+        assertThat(current.getRuntimeMinutes()).isNull();
+        assertThat(current.getUpdatedAt()).isEqualTo(movie.getUpdatedAt());
+    }
+
+    @Test
     void moviePageCompletesExistingReferenceAndPreservesItOnReload() throws Exception {
         Content movie = movieReference("603");
         mockMovie("603", "en-US", "The Matrix", "Action", 136, "1999-03-31", "us");
@@ -990,6 +1037,18 @@ class ContentControllerIntegrationTest {
         Content season = contentRepository.save(Content.builder()
                 .seriesTmdbId("1399").seasonNumber(1).type(ContentType.SEASON)
                 .createdAt(LocalDateTime.now()).updatedAt(LocalDateTime.now()).build());
+        User viewer = userRepository.findByUsernameIgnoreCase("contentuser").orElseThrow();
+        Content episode = contentRepository.save(Content.builder().type(ContentType.EPISODE)
+                .seriesTmdbId("1399").seasonNumber(1).episodeNumber(1)
+                .createdAt(LocalDateTime.now()).updatedAt(LocalDateTime.now()).build());
+        diaryEntryRepository.save(DiaryEntry.builder().user(viewer).content(episode).watchNumber(1)
+                .watchedDate(LocalDate.now().minusDays(1))
+                .createdAt(LocalDateTime.now()).updatedAt(LocalDateTime.now()).build());
+        Instant now = Instant.now();
+        ContentReview review = contentReviewRepository.saveAndFlush(ContentReview.builder()
+                .userId(viewer.getId()).contentId(series.getId()).contentType(ContentType.SERIES)
+                .publicationKind(ReviewPublicationKind.WRITTEN_REVIEW).contextKind(ReviewContextKind.MANUAL)
+                .watchNumber(1).comment("The first pass").createdAt(now).updatedAt(now).build());
         when(tmdbClient.getTvFullDetails("1399", "en-US")).thenReturn(new TmdbLookupResult.Found<>(
                 new TmdbTvFullDetails(
                         "1399", "Breaking Bad", "Breaking Bad", null, null, null, "2008-01-20", null,
@@ -1005,6 +1064,13 @@ class ContentControllerIntegrationTest {
                 .thenReturn(new TmdbLookupResult.Found<>(new TmdbTvContentRatings("1399", null)));
 
         long contentCountBefore = contentRepository.count();
+
+        mockMvc.perform(get("/contents/by-tmdb/series/1399/page").cookie(accessTokenCookie))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.details.contentId").value(series.getId().toString()))
+                .andExpect(jsonPath("$.viewerState.seriesProgress.watchedEpisodeCount").value(1))
+                .andExpect(jsonPath("$.viewerState.myReviewId").value(review.getId().toString()))
+                .andExpect(jsonPath("$.viewerState.myReviewComment").value("The first pass"));
 
         mockMvc.perform(get("/contents/" + series.getId() + "/page").cookie(accessTokenCookie))
                 .andExpect(status().isOk())

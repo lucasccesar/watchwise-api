@@ -72,8 +72,15 @@ public class ContentChildCardAssembler {
             UUID viewerId,
             String preferredRegion,
             String preferredLanguage) {
+        return assembleSectionsWithSeasonSummaries(
+                details, siblingSeasons, rootCoordinate, viewerId, preferredRegion, preferredLanguage, true);
+    }
+
+    public ContentPageSectionsDTO assembleSectionsWithSeasonSummaries(ContentDetailsDTO details,
+            List<SeasonSummaryDTO> siblingSeasons, ContentCoordinate rootCoordinate, UUID viewerId,
+            String preferredRegion, String preferredLanguage, boolean allowScheduleRepair) {
         return assembleSections(
-                details, null, siblingSeasons, rootCoordinate, viewerId, preferredRegion, preferredLanguage);
+                details, null, siblingSeasons, rootCoordinate, viewerId, preferredRegion, preferredLanguage, allowScheduleRepair);
     }
 
     private ContentPageSectionsDTO assembleSections(
@@ -82,7 +89,7 @@ public class ContentChildCardAssembler {
             List<SeasonSummaryDTO> siblingSeasons,
             ContentCoordinate rootCoordinate,
             UUID viewerId) {
-        return assembleSections(details, parentSeriesDetails, siblingSeasons, rootCoordinate, viewerId, null, null);
+        return assembleSections(details, parentSeriesDetails, siblingSeasons, rootCoordinate, viewerId, null, null, true);
     }
 
     private ContentPageSectionsDTO assembleSections(
@@ -92,7 +99,8 @@ public class ContentChildCardAssembler {
             ContentCoordinate rootCoordinate,
             UUID viewerId,
             String preferredRegion,
-            String preferredLanguage) {
+            String preferredLanguage,
+            boolean allowScheduleRepair) {
         Objects.requireNonNull(details, "details is required");
         Objects.requireNonNull(rootCoordinate, "rootCoordinate is required");
         Objects.requireNonNull(viewerId, "viewerId is required");
@@ -108,7 +116,7 @@ public class ContentChildCardAssembler {
                 && seasonStateService != null) {
             cards = resolveSeasonViewerStates(
                     sections.seasons(), cards, siblingSeasons, rootCoordinate,
-                    viewerId, preferredRegion, preferredLanguage);
+                    viewerId, preferredRegion, preferredLanguage, allowScheduleRepair);
         }
         return new ContentPageSectionsDTO(
                 toCards(sections.seasons(), cards),
@@ -385,7 +393,8 @@ public class ContentChildCardAssembler {
             ContentCoordinate rootCoordinate,
             UUID viewerId,
             String preferredRegion,
-            String preferredLanguage) {
+            String preferredLanguage,
+            boolean allowScheduleRepair) {
         Map<ContentCoordinate, ContentViewerStateDTO> currentStates = new LinkedHashMap<>();
         for (CardSpec spec : seasonSpecs) {
             ContentChildCardDTO card = cards.get(spec.coordinate());
@@ -393,16 +402,14 @@ public class ContentChildCardAssembler {
                 currentStates.put(spec.coordinate(), card.viewerState());
             }
         }
-        ContentPageSeasonStateService.Resolution resolution = seasonStateService.resolve(
-                viewerId,
-                rootCoordinate.type() == ContentType.SERIES
-                        ? rootCoordinate.tmdbId()
-                        : rootCoordinate.seriesTmdbId(),
-                preferredRegion,
-                preferredLanguage,
-                seasonSpecs.stream().map(CardSpec::coordinate).toList(),
-                siblingSeasons,
-                currentStates);
+        String seriesTmdbId = rootCoordinate.type() == ContentType.SERIES
+                ? rootCoordinate.tmdbId() : rootCoordinate.seriesTmdbId();
+        List<ContentCoordinate> coordinates = seasonSpecs.stream().map(CardSpec::coordinate).toList();
+        ContentPageSeasonStateService.Resolution resolution = allowScheduleRepair
+                ? seasonStateService.resolve(viewerId, seriesTmdbId, preferredRegion, preferredLanguage,
+                        coordinates, siblingSeasons, currentStates)
+                : seasonStateService.resolve(viewerId, seriesTmdbId, preferredRegion, preferredLanguage,
+                        coordinates, siblingSeasons, currentStates, false);
         Map<ContentCoordinate, ContentChildCardDTO> result = new LinkedHashMap<>(cards);
         resolution.viewerStates().forEach((coordinate, viewerState) -> {
             ContentChildCardDTO card = result.get(coordinate);

@@ -1,6 +1,7 @@
 package com.watchwise.watchwise_api.content.service.impl;
 
 import com.watchwise.watchwise_api.common.exception.NotFoundException;
+import com.watchwise.watchwise_api.common.exception.BadRequestException;
 import com.watchwise.watchwise_api.content.dto.ContentDetailsDTO;
 import com.watchwise.watchwise_api.content.dto.ContentNavigationDTO;
 import com.watchwise.watchwise_api.content.dto.ContentPageDTO;
@@ -22,15 +23,20 @@ import com.watchwise.watchwise_api.content.service.ContentPageMetadataService;
 import com.watchwise.watchwise_api.content.service.ContentPageService;
 import com.watchwise.watchwise_api.content.service.ContentPageStatsService;
 import com.watchwise.watchwise_api.content.service.ContentViewerStateService;
+import com.watchwise.watchwise_api.contentreview.entity.ContentReview;
+import com.watchwise.watchwise_api.contentreview.repository.ContentReviewRepository;
 import com.watchwise.watchwise_api.diaryentry.repository.DiaryEntryRepository;
+import com.watchwise.watchwise_api.seriesprogress.service.SeriesProgressReader;
 import com.watchwise.watchwise_api.user.entity.User;
 import com.watchwise.watchwise_api.user.repository.UserRepository;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 
 @Service
@@ -45,16 +51,46 @@ public class ContentPageServiceImpl implements ContentPageService {
     private final ContentPageStatsService contentPageStatsService;
     private final ContentViewerStateService contentViewerStateService;
     private final ContentChildCardAssembler contentChildCardAssembler;
+    private final ContentReviewRepository contentReviewRepository;
+    private final SeriesProgressReader seriesProgressReader;
 
     @Override
     public ContentPageDTO getPage(UUID contentId, UUID viewerId) {
         Content content = contentRepository.findById(contentId)
                 .orElseThrow(() -> new NotFoundException("Content not found"));
+        return assemblePage(content, viewerId, false);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public ContentPageDTO getPageByTmdb(ContentCoordinate coordinate, UUID viewerId) {
+        String id = coordinate.tmdbId() == null ? coordinate.seriesTmdbId() : coordinate.tmdbId();
+        if (id == null || !id.matches("[0-9]{1,20}")
+                || coordinate.seasonNumber() != null && coordinate.seasonNumber() < 0
+                || coordinate.episodeNumber() != null && coordinate.episodeNumber() < 1) {
+            throw new BadRequestException("Invalid TMDB coordinates");
+        }
+        Optional<Content> existing = switch (coordinate.type()) {
+            case MOVIE, SERIES -> contentRepository.findByTmdbIdAndType(id, coordinate.type());
+            case SEASON, EPISODE -> contentRepository.findBySeriesTmdbIdAndSeasonNumberAndEpisodeNumberAndType(
+                    id, coordinate.seasonNumber(), coordinate.episodeNumber(), coordinate.type());
+        };
+        Content content = existing.orElseGet(() -> Content.builder()
+                .type(coordinate.type()).tmdbId(coordinate.tmdbId()).seriesTmdbId(coordinate.seriesTmdbId())
+                .seasonNumber(coordinate.seasonNumber()).episodeNumber(coordinate.episodeNumber()).build());
+        return assemblePage(content, viewerId, true);
+    }
+
+    private ContentPageDTO assemblePage(Content content, UUID viewerId, boolean readOnly) {
+        UUID contentId = content.getId();
         User viewer = userRepository.findById(viewerId)
                 .orElseThrow(() -> new NotFoundException("User not found"));
 
-        ContentPageDetails pageDetails = contentDetailsService.getPageDetails(
-                content, viewerId, viewer.getPreferredLanguage(), viewer.getPreferredRegion());
+        ContentPageDetails pageDetails = readOnly
+                ? contentDetailsService.getPageDetailsWithoutWriting(
+                        content, viewerId, viewer.getPreferredLanguage(), viewer.getPreferredRegion())
+                : contentDetailsService.getPageDetails(
+                        content, viewerId, viewer.getPreferredLanguage(), viewer.getPreferredRegion());
         boolean pageDetailsAvailable = pageDetails != null;
         if (pageDetails == null) {
             pageDetails = new ContentPageDetails(contentDetailsService.getDetails(contentId, viewerId), List.of());
@@ -91,23 +127,8 @@ public class ContentPageServiceImpl implements ContentPageService {
                     : details.backdropPath();
             metadata = metadata.withPresentation(presentationPosterPath, details.crew(), true);
         }
-        ContentPageSectionsDTO sections = content.getType() == ContentType.SEASON
-                ? contentChildCardAssembler.assembleSectionsWithSeasonSummaries(
-                        details,
-                        pageDetails.siblingSeasons(),
-                        rootCoordinate,
-                        viewerId,
-                        viewer.getPreferredRegion(),
-                        viewer.getPreferredLanguage())
-                : content.getType() == ContentType.SERIES
-                        ? contentChildCardAssembler.assembleSectionsWithSeasonSummaries(
-                                details,
-                                details.seasons(),
-                                rootCoordinate,
-                                viewerId,
-                                viewer.getPreferredRegion(),
-                                viewer.getPreferredLanguage())
-                : contentChildCardAssembler.assembleSections(details, rootCoordinate, viewerId);
+        ContentPageSectionsDTO sections = assembleSections(
+                pageDetails, rootCoordinate, viewer, viewerId, readOnly);
         if (resolveSeasonRootFromSection) {
             viewerState = sections.seasons().stream()
                     .filter(card -> card.type() == ContentType.SEASON)
@@ -129,18 +150,47 @@ public class ContentPageServiceImpl implements ContentPageService {
         ContentPageStatsDTO stats = episodePageStats == null
                 ? contentPageStatsService.getStats(contentId, content.getType())
                 : episodePageStats.pageStats();
-        if (content.getType() == ContentType.SERIES) {
+        if (contentId == null) {
+            viewerState = new ContentViewerStateDTO(WatchStatus.UNWATCHED, null, null, null, null,
+                    null, 0, null, false, null, false, null, List.of(), null, null);
+        } else if (content.getType() == ContentType.SERIES) {
             viewerState = aggregateSeriesWatchState(viewerState, details.seasons(), sections.seasons());
+        }
+        if (contentId != null && viewerState != null
+                && (content.getType() == ContentType.SERIES || content.getType() == ContentType.SEASON)) {
+            ContentReview review = contentReviewRepository.findOwnedWrittenReview(
+                    viewerId, contentId, viewerState.lastWatchNumber()).orElse(null);
+            var progress = content.getType() == ContentType.SERIES
+                    ? seriesProgressReader.readStartedSeriesForPage(viewerId, content.getTmdbId(), details.seasons()).orElse(null)
+                    : null;
+            viewerState = viewerState.withPageState(progress, review == null ? null : review.getId(),
+                    review == null ? null : review.getComment());
         }
 
         return new ContentPageDTO(
-                details,
+                details.withTmdbCoordinates(content.getTmdbId(), content.getSeriesTmdbId(),
+                        content.getSeasonNumber(), content.getEpisodeNumber()),
                 metadata,
                 stats.withTmdbVoteAverage(details.tmdbVoteAverage()),
-                visibleReviewsCount(contentId, viewerId),
+                contentId == null ? 0 : visibleReviewsCount(contentId, viewerId),
                 viewerState,
                 navigation,
                 sections);
+    }
+
+    private ContentPageSectionsDTO assembleSections(ContentPageDetails pageDetails, ContentCoordinate coordinate,
+            User viewer, UUID viewerId, boolean readOnly) {
+        ContentDetailsDTO details = pageDetails.details();
+        if (coordinate.type() != ContentType.SERIES && coordinate.type() != ContentType.SEASON) {
+            return contentChildCardAssembler.assembleSections(details, coordinate, viewerId);
+        }
+        List<SeasonSummaryDTO> seasons = coordinate.type() == ContentType.SERIES
+                ? details.seasons() : pageDetails.siblingSeasons();
+        return readOnly
+                ? contentChildCardAssembler.assembleSectionsWithSeasonSummaries(
+                        details, seasons, coordinate, viewerId, viewer.getPreferredRegion(), viewer.getPreferredLanguage(), false)
+                : contentChildCardAssembler.assembleSectionsWithSeasonSummaries(
+                        details, seasons, coordinate, viewerId, viewer.getPreferredRegion(), viewer.getPreferredLanguage());
     }
 
     private ContentViewerStateDTO aggregateSeriesWatchState(

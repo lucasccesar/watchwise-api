@@ -40,7 +40,65 @@ public record ContentDetailsDTO(
         String customPosterUrl,
         String parentTitle,
         Integer parentReleaseYear,
-        Double tmdbVoteAverage) {
+        Double tmdbVoteAverage,
+        String tmdbId,
+        String seriesTmdbId,
+        Integer seasonNumber,
+        Integer episodeNumber) {
+
+    public ContentDetailsDTO(
+            UUID contentId,
+            ContentType type,
+            String title,
+            String overview,
+            String posterPath,
+            String backdropPath,
+            LocalDate releaseDate,
+            Integer runtimeMinutes,
+            Integer totalRuntimeMinutes,
+            Integer numberOfSeasons,
+            Integer numberOfEpisodes,
+            List<String> genres,
+            List<String> countries,
+            List<CastMemberDTO> cast,
+            List<CastMemberDTO> guestStars,
+            List<CreatorDTO> creators,
+            List<WatchProviderDTO> watchProviders,
+            List<SeasonSummaryDTO> seasons,
+            List<EpisodeSummaryDTO> episodes,
+            List<EpisodeSummaryDTO> recentEpisodes,
+            Long budget,
+            Long revenue,
+            List<ProductionCompanyDTO> productionCompanies,
+            List<CrewMemberDTO> crew,
+            List<VideoDTO> videos,
+            String imdbId,
+            String facebookId,
+            String instagramId,
+            String twitterId,
+            String customPosterUrl,
+            String parentTitle,
+            Integer parentReleaseYear,
+            Double tmdbVoteAverage) {
+        this(contentId, type, title, overview, posterPath, backdropPath,
+                releaseDate, runtimeMinutes, totalRuntimeMinutes, numberOfSeasons, numberOfEpisodes, genres,
+                countries, cast, guestStars, creators, watchProviders, seasons,
+                episodes, recentEpisodes, budget, revenue, productionCompanies, crew,
+                videos, imdbId, facebookId, instagramId, twitterId, customPosterUrl,
+                parentTitle, parentReleaseYear, tmdbVoteAverage,
+                null, null, null, null);
+    }
+
+    public ContentDetailsDTO withTmdbCoordinates(
+            String tmdbId, String seriesTmdbId, Integer seasonNumber, Integer episodeNumber) {
+        return new ContentDetailsDTO(contentId, type, title, overview, posterPath, backdropPath,
+                releaseDate, runtimeMinutes, totalRuntimeMinutes, numberOfSeasons, numberOfEpisodes, genres,
+                countries, cast, guestStars, creators, watchProviders, seasons,
+                episodes, recentEpisodes, budget, revenue, productionCompanies, crew,
+                videos, imdbId, facebookId, instagramId, twitterId, customPosterUrl,
+                parentTitle, parentReleaseYear, tmdbVoteAverage,
+                tmdbId, seriesTmdbId, seasonNumber, episodeNumber);
+    }
 
     public ContentDetailsDTO(
             UUID contentId,

@@ -12,6 +12,8 @@ public interface SeriesProgressMetadataRefreshService {
 
     Snapshot refreshIfMissingOrExpired(String seriesTmdbId, LocalDate today);
 
+    Snapshot getSnapshotWithoutRefresh(String seriesTmdbId);
+
     Map<String, Snapshot> getSnapshotsForRead(Collection<String> seriesTmdbIds, LocalDate today);
 
     Map<String, Snapshot> getCachedSnapshotsAndWarmAsync(Collection<String> seriesTmdbIds, LocalDate today);

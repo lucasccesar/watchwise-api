@@ -235,6 +235,28 @@ class ContentReviewControllerIntegrationTest {
     }
 
     @Test
+    void shouldFindOnlyTheAuthenticatedUsersReviewForTheRequestedPass() throws Exception {
+        RegisteredUser owner = registerUser();
+        RegisteredUser other = registerUser();
+        ReadyContent ready = persistReadyContent(owner, ContentType.SERIES);
+        var published = mockMvc.perform(reviewRequest(owner, ready.target().getId(), "my-review-pass",
+                        "{\"comment\":\"Owned review\"}"))
+                .andExpect(status().isCreated()).andReturn();
+
+        String path = "/contents/" + ready.target().getId() + "/my-review";
+        mockMvc.perform(get(path)).andExpect(status().isUnauthorized());
+        mockMvc.perform(get(path).param("watchNumber", "1").cookie(owner.accessToken()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.id").value(com.jayway.jsonpath.JsonPath.read(
+                        published.getResponse().getContentAsString(), "$.id").toString()))
+                .andExpect(jsonPath("$.comment").value("Owned review"));
+        mockMvc.perform(get(path).param("watchNumber", "2").cookie(owner.accessToken()))
+                .andExpect(status().isNoContent());
+        mockMvc.perform(get(path).param("watchNumber", "1").cookie(other.accessToken()))
+                .andExpect(status().isNoContent());
+    }
+
+    @Test
     void completedSeriesReviewPublishesItsScoreAsTheCurrentRating() throws Exception {
         RegisteredUser owner = registerUser();
         ReadyContent ready = persistReadyContent(owner, ContentType.SERIES);

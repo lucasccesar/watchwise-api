@@ -61,6 +61,14 @@ public class SeriesRuntimeAggregateServiceImpl implements SeriesRuntimeAggregate
     }
 
     @Override
+    public SeriesRuntimeResolution resolveWithoutWriting(Content content, TmdbTvFullDetails freshDetails, String language) {
+        SeriesRuntimeAggregate baseline = reusableBaseline(content, freshDetails.seasons());
+        return baseline == null
+                ? reconcile(content, freshDetails.seasons(), language, null)
+                : new SeriesRuntimeResolution(baseline, List.of());
+    }
+
+    @Override
     public void initializeIfMissing(Content content, TmdbTvDetails freshDetails) {
         initializeIfMissing(content, freshDetails, refreshGenerationSequence.next());
     }
@@ -143,7 +151,7 @@ public class SeriesRuntimeAggregateServiceImpl implements SeriesRuntimeAggregate
     }
 
     private SeriesRuntimeResolution reconcile(Content content, List<TmdbSeasonSummary> summaries, String language,
-            long refreshGeneration) {
+            Long refreshGeneration) {
         List<TmdbSeasonSummary> regular = regularSeasons(summaries);
         List<SeriesRuntimeResolution.LoadedSeason> fetched = regular.stream()
                 .map(summary -> CompletableFuture.supplyAsync(
@@ -170,7 +178,8 @@ public class SeriesRuntimeAggregateServiceImpl implements SeriesRuntimeAggregate
                     true,
                     fetched);
         }
-        SeriesRuntimeAggregate published = publishReconciledAggregate(content, aggregate, refreshGeneration);
+        SeriesRuntimeAggregate published = refreshGeneration == null
+                ? aggregate : publishReconciledAggregate(content, aggregate, refreshGeneration);
         return new SeriesRuntimeResolution(published, fetchedDetails, true, fetched);
     }
 

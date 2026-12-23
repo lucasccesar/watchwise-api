@@ -3147,6 +3147,102 @@ paths:
         "404": { description: Content, posterUserId ou usuário autenticado não encontrado }
         "502": { description: TMDB indisponível após uma tentativa extra de retry }
 
+  /contents/by-tmdb/movie/{tmdbId}/page:
+    get:
+      tags: [Content]
+      summary: Consultar página de filme pelo ID do TMDB
+      description: Consulta sem gravação. Sem referência local, contentId é null e o estado local começa vazio.
+      parameters:
+        - name: tmdbId
+          in: path
+          required: true
+          schema: { type: string, pattern: '^[0-9]{1,20}$' }
+      responses:
+        "200":
+          description: Página do conteúdo
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ContentPageDTO" }
+        "400": { description: Coordenadas TMDB inválidas }
+        "401": { description: Não autenticado }
+        "404": { description: Conteúdo não encontrado no TMDB }
+        "502": { description: TMDB indisponível }
+
+  /contents/by-tmdb/series/{tmdbId}/page:
+    get:
+      tags: [Content]
+      summary: Consultar página de série pelo ID do TMDB
+      description: Consulta sem gravação. Sem referência local, contentId é null e o estado local começa vazio.
+      parameters:
+        - name: tmdbId
+          in: path
+          required: true
+          schema: { type: string, pattern: '^[0-9]{1,20}$' }
+      responses:
+        "200":
+          description: Página do conteúdo
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ContentPageDTO" }
+        "400": { description: Coordenadas TMDB inválidas }
+        "401": { description: Não autenticado }
+        "404": { description: Conteúdo não encontrado no TMDB }
+        "502": { description: TMDB indisponível }
+
+  /contents/by-tmdb/series/{tmdbId}/seasons/{seasonNumber}/page:
+    get:
+      tags: [Content]
+      summary: Consultar página de temporada pelo ID do TMDB
+      description: Consulta sem gravação. Sem referência local, contentId é null e o estado local começa vazio.
+      parameters:
+        - name: tmdbId
+          in: path
+          required: true
+          schema: { type: string, pattern: '^[0-9]{1,20}$' }
+        - name: seasonNumber
+          in: path
+          required: true
+          schema: { type: integer, format: int32, minimum: 0 }
+      responses:
+        "200":
+          description: Página do conteúdo
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ContentPageDTO" }
+        "400": { description: Coordenadas TMDB inválidas }
+        "401": { description: Não autenticado }
+        "404": { description: Conteúdo não encontrado no TMDB }
+        "502": { description: TMDB indisponível }
+
+  /contents/by-tmdb/series/{tmdbId}/seasons/{seasonNumber}/episodes/{episodeNumber}/page:
+    get:
+      tags: [Content]
+      summary: Consultar página de episódio pelo ID do TMDB
+      description: Consulta sem gravação. Sem referência local, contentId é null e o estado local começa vazio.
+      parameters:
+        - name: tmdbId
+          in: path
+          required: true
+          schema: { type: string, pattern: '^[0-9]{1,20}$' }
+        - name: seasonNumber
+          in: path
+          required: true
+          schema: { type: integer, format: int32, minimum: 0 }
+        - name: episodeNumber
+          in: path
+          required: true
+          schema: { type: integer, format: int32, minimum: 1 }
+      responses:
+        "200":
+          description: Página do conteúdo
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ContentPageDTO" }
+        "400": { description: Coordenadas TMDB inválidas }
+        "401": { description: Não autenticado }
+        "404": { description: Conteúdo não encontrado no TMDB }
+        "502": { description: TMDB indisponível }
+
   /contents/{contentId}/page:
     get:
       tags: [Content]
@@ -3306,6 +3402,27 @@ paths:
         "403": { description: Cookie CSRF ausente ou inválido }
         "404": { description: Conteúdo não encontrado }
         "409": { description: Versão de rating obsoleta, passada de SEASON já revisada ou chave idempotente reutilizada com outro payload }
+
+  /contents/{contentId}/my-review:
+    get:
+      tags: [Content]
+      summary: Consultar a própria resenha escrita de uma série ou temporada
+      parameters:
+        - $ref: "#/components/parameters/contentId"
+        - name: watchNumber
+          in: query
+          description: Passada solicitada. Quando omitida, retorna a resenha da passada mais alta disponível.
+          schema: { type: integer, format: int32, minimum: 1 }
+      responses:
+        "200":
+          description: Resenha do usuário autenticado
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ContentReviewView" }
+        "204": { description: Usuário sem resenha para o conteúdo ou passada }
+        "400": { description: Tipo do conteúdo ou número da passada inválido }
+        "401": { description: Não autenticado }
+        "404": { description: Conteúdo não encontrado }
 
   /contents/{contentId}/my-rating:
     get:
@@ -8510,7 +8627,7 @@ components:
     ContentPageDTO:
       type: object
       description: >
-        Resposta agregada de GET /contents/{contentId}/page. `sections` depende do tipo raiz:
+        Resposta agregada da página por ID local ou coordenadas TMDB. `sections` depende do tipo raiz:
         SERIES expõe temporadas com estado do viewer e episódios recentes; SEASON expõe episódios e
         temporadas regulares da série com estado do viewer, mesmo quando a série pai não está
         referenciada localmente; MOVIE e EPISODE não expõem listas de filhos.
@@ -8518,7 +8635,7 @@ components:
         existe. Em cards de temporada, assistência e última visualização são derivadas dos eventos
         de episódio do viewer; sem histórico, watchStatus é UNWATCHED e lastWatchedDate é null. Se
         existir histórico mas o calendário confiável estiver ausente, vencido ou incompleto,
-        watchStatus pode ser UNKNOWN enquanto os dados são atualizados em segundo plano. `myRating`
+        watchStatus pode ser UNKNOWN. A rota por ID local pode agendar uma atualização em segundo plano. `myRating`
         é null sem referência Content local para aquela temporada. Os cartões de temporada também
         incluem `airedEpisodeCount`, a quantidade de episódios com data de lançamento conhecida e
         não futura. O valor pode ser null quando TMDB e um calendário local completo e atual não
@@ -8588,7 +8705,7 @@ components:
         ratingsDistribution contém os buckets de score de 1 a 10, inclusive buckets com zero ocorrências.
         tmdbVoteAverage vem do mesmo detalhe TMDB usado para montar a página e fica null quando ausente.
       properties:
-        contentId: { type: string, format: uuid }
+        contentId: { type: string, format: uuid, nullable: true }
         averageScore: { type: number, format: double, nullable: true }
         tmdbVoteAverage: { type: number, format: double, nullable: true }
         ratingsCount: { type: integer, format: int64, description: Quantidade de scores públicos deduplicados para SERIES/SEASON; eventos pontuados para MOVIE/EPISODE. }
@@ -8617,6 +8734,9 @@ components:
           description: Progresso atual do viewer; conclusões SERIES/SEASON não exigem avaliação.
         myRating: { type: integer, nullable: true, description: Current SERIES/SEASON rating; MOVIE/EPISODE keeps the latest diary-entry score. }
         myReview: { type: string, nullable: true, description: Latest non-empty review text for this content. }
+        myReviewId: { type: string, format: uuid, nullable: true, description: ID da própria resenha escrita na passada atual da série ou temporada. }
+        myReviewComment: { type: string, nullable: true, description: Texto da resenha indicada em myReviewId. }
+        seriesProgress: { $ref: "#/components/schemas/IndividualSeriesProgress" }
         lastWatchedDate: { type: string, format: date, nullable: true }
         lastWatchNumber: { type: integer, nullable: true }
         watchedInTheater: { type: boolean, nullable: true }
@@ -8637,6 +8757,27 @@ components:
           type: array
           description: All non-empty review IDs owned by the viewer; not limited to the optional text preview.
           items: { type: string, format: uuid }
+
+    IndividualSeriesProgress:
+      type: object
+      nullable: true
+      description: Progresso da série para o usuário autenticado. Null quando não há progresso registrado.
+      properties:
+        watchedEpisodeCount: { type: integer, format: int64, minimum: 0 }
+        totalEpisodeCount: { type: integer, nullable: true }
+        totalReleasedEpisodeCount: { type: integer, nullable: true }
+        watchedPercentage: { type: number, format: double, nullable: true }
+        remainingEpisodeCount: { type: integer, format: int64, nullable: true }
+        lastWatchedDate: { type: string, format: date, nullable: true }
+        lastWatchedSeasonNumber: { type: integer, nullable: true }
+        seasonProgress:
+          type: array
+          items:
+            type: object
+            properties:
+              seasonNumber: { type: integer }
+              watchedEpisodeCount: { type: integer, format: int64 }
+              totalEpisodeCount: { type: integer, nullable: true }
 
     ContentCardStats:
       type: object
@@ -8834,7 +8975,11 @@ components:
         existem em MOVIE/SERIES e são herdados por SEASON/EPISODE da SERIES do mesmo seriesTmdbId;
         crew é filtrado por uma lista fixa de jobs (ver seção Content de business-rules.md).
       properties:
-        contentId: { type: string, format: uuid }
+        contentId: { type: string, format: uuid, nullable: true }
+        tmdbId: { type: string, nullable: true, description: ID TMDB de filme ou série nas respostas de página. }
+        seriesTmdbId: { type: string, nullable: true, description: ID TMDB da série de uma temporada ou episódio nas respostas de página. }
+        seasonNumber: { type: integer, nullable: true }
+        episodeNumber: { type: integer, nullable: true }
         type: { type: string, enum: [MOVIE, SERIES, SEASON, EPISODE] }
         title:
           type: string

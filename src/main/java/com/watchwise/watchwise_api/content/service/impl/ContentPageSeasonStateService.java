@@ -47,6 +47,12 @@ public class ContentPageSeasonStateService {
             Collection<ContentCoordinate> seasonCoordinates,
             Collection<SeasonSummaryDTO> seasonSummaries,
             Map<ContentCoordinate, ContentViewerStateDTO> existingStates) {
+        return resolve(viewerId, seriesTmdbId, region, language, seasonCoordinates, seasonSummaries, existingStates, true);
+    }
+
+    Resolution resolve(UUID viewerId, String seriesTmdbId, String region, String language,
+            Collection<ContentCoordinate> seasonCoordinates, Collection<SeasonSummaryDTO> seasonSummaries,
+            Map<ContentCoordinate, ContentViewerStateDTO> existingStates, boolean allowScheduleRepair) {
         List<ContentCoordinate> coordinates = seasonCoordinates == null
                 ? List.of()
                 : seasonCoordinates.stream()
@@ -178,7 +184,7 @@ public class ContentPageSeasonStateService {
                 continue;
             }
 
-            if (admittedRepairs < MAX_SEASON_REPAIRS_PER_PAGE
+            if (allowScheduleRepair && admittedRepairs < MAX_SEASON_REPAIRS_PER_PAGE
                     && scheduleRefreshService.refreshSeasonInBackground(
                             seriesTmdbId, seasonNumber, region, language)) {
                 admittedRepairs++;

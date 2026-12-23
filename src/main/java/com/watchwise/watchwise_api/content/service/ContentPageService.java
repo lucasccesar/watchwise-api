@@ -7,4 +7,6 @@ import java.util.UUID;
 public interface ContentPageService {
 
     ContentPageDTO getPage(UUID contentId, UUID viewerId);
+
+    ContentPageDTO getPageByTmdb(ContentCoordinate coordinate, UUID viewerId);
 }

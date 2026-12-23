@@ -146,23 +146,26 @@ public class ContentDetailsServiceImpl implements ContentDetailsService {
     @Override
     public ContentPageDetails getPageDetails(
             Content content, UUID requestingUserId, String preferredLanguage, String preferredRegion) {
-        UUID resolvedPosterUserId = resolvePosterUserId(requestingUserId, requestingUserId);
-        String customPosterUrl = userContentPosterService
-                .findByUserAndContentIds(resolvedPosterUserId, List.of(content.getId()))
-                .get(content.getId());
-        if (content.getType() == ContentType.MOVIE) {
-            return new ContentPageDetails(
-                    buildMovieDetails(content, preferredLanguage, preferredRegion, customPosterUrl, true), List.of());
-        }
-        if (content.getType() == ContentType.SEASON) {
-            return buildSeasonPageDetails(
-                    content, preferredLanguage, preferredRegion, customPosterUrl);
-        }
-        if (content.getType() == ContentType.EPISODE) {
-            return buildEpisodePageDetails(content, preferredLanguage, preferredRegion, customPosterUrl);
-        }
-        return new ContentPageDetails(
-                buildDetails(content, preferredLanguage, preferredRegion, customPosterUrl), List.of());
+        return getPageDetails(content, requestingUserId, preferredLanguage, preferredRegion, true);
+    }
+
+    @Override
+    public ContentPageDetails getPageDetailsWithoutWriting(
+            Content content, UUID requestingUserId, String preferredLanguage, String preferredRegion) {
+        return getPageDetails(content, requestingUserId, preferredLanguage, preferredRegion, false);
+    }
+
+    private ContentPageDetails getPageDetails(
+            Content content, UUID requester, String language, String region, boolean writeBack) {
+        UUID resolvedPosterUserId = resolvePosterUserId(requester, requester);
+        String customPosterUrl = content.getId() == null ? null : userContentPosterService
+                .findByUserAndContentIds(resolvedPosterUserId, List.of(content.getId())).get(content.getId());
+        return switch (content.getType()) {
+            case MOVIE -> buildMoviePageDetails(content, language, region, customPosterUrl, true, writeBack);
+            case SEASON -> buildSeasonPageDetails(content, language, region, customPosterUrl, writeBack);
+            case EPISODE -> buildEpisodePageDetails(content, language, region, customPosterUrl, writeBack);
+            case SERIES -> buildSeriesPageDetails(content, language, region, customPosterUrl, writeBack);
+        };
     }
 
     @Override
@@ -221,31 +224,33 @@ public class ContentDetailsServiceImpl implements ContentDetailsService {
 
     private ContentDetailsDTO buildDetails(Content content, String language, String region, String customPosterUrl) {
         return switch (content.getType()) {
-            case MOVIE -> buildMovieDetails(content, language, region, customPosterUrl, false);
-            case SERIES -> buildSeriesDetails(content, language, region, customPosterUrl);
-            case SEASON -> buildSeasonPageDetails(content, language, region, customPosterUrl).details();
+            case MOVIE -> buildMoviePageDetails(content, language, region, customPosterUrl, false, true).details();
+            case SERIES -> buildSeriesPageDetails(content, language, region, customPosterUrl, true).details();
+            case SEASON -> buildSeasonPageDetails(content, language, region, customPosterUrl, true).details();
             case EPISODE -> buildEpisodeDetails(content, language, region, customPosterUrl);
         };
     }
 
-    private ContentDetailsDTO buildMovieDetails(
-            Content content, String language, String region, String customPosterUrl, boolean reconcileReference) {
+    private ContentPageDetails buildMoviePageDetails(Content content, String language, String region,
+            String customPosterUrl, boolean reconcileReference, boolean writeBack) {
         Instant checkedAt = Instant.now();
         TmdbLookupResult<TmdbMovieFullDetails> lookup = tmdbClient.getMovieFullDetails(content.getTmdbId(), language);
-        TmdbMovieFullDetails details = lookup.toOptional().orElseThrow(this::tmdbUnavailable);
+        TmdbMovieFullDetails details = requireDetails(lookup, writeBack);
         TmdbExternalIds externalIds = details.externalIds();
-        if (reconcileReference) {
-            contentService.reconcileMoviePageReference(content, details, language);
-        } else {
-            persistUnitRuntime(content, details.runtime());
+        if (writeBack) {
+            if (reconcileReference) {
+                contentService.reconcileMoviePageReference(content, details, language);
+            } else {
+                persistUnitRuntime(content, details.runtime());
+            }
+            TmdbLookupResult<TmdbMovieReleaseDates> releaseDatesLookup = lookup instanceof TmdbLookupResult.Found<TmdbMovieFullDetails> found
+                    && found.origin() == TmdbLookupOrigin.REMOTE
+                    ? tmdbClient.getMovieReleaseDates(content.getTmdbId(), language)
+                    : null;
+            synchronizeMovieSchedule(content, language, region, lookup, releaseDatesLookup, details, checkedAt);
         }
-        TmdbLookupResult<TmdbMovieReleaseDates> releaseDatesLookup = lookup instanceof TmdbLookupResult.Found<TmdbMovieFullDetails> found
-                && found.origin() == TmdbLookupOrigin.REMOTE
-                ? tmdbClient.getMovieReleaseDates(content.getTmdbId(), language)
-                : null;
-        synchronizeMovieSchedule(content, language, region, lookup, releaseDatesLookup, details, checkedAt);
 
-        return new ContentDetailsDTO(
+        ContentDetailsDTO pageDetails = new ContentDetailsDTO(
                 content.getId(),
                 ContentType.MOVIE,
                 resolveMovieTitle(details, region),
@@ -279,18 +284,21 @@ public class ContentDetailsServiceImpl implements ContentDetailsService {
                 null,
                 null,
                 details.voteAverage());
+        return new ContentPageDetails(pageDetails, List.of(), null, writeBack ? null
+                : contentPageMetadataService.getMovieMetadata(content, language, region, details));
     }
 
-    private ContentDetailsDTO buildSeriesDetails(
-            Content content, String language, String region, String customPosterUrl) {
+    private ContentPageDetails buildSeriesPageDetails(
+            Content content, String language, String region, String customPosterUrl, boolean writeBack) {
         Instant checkedAt = Instant.now();
-        long refreshGeneration = refreshGenerationSequence.next();
+        long refreshGeneration = writeBack ? refreshGenerationSequence.next() : 0;
         TmdbLookupResult<TmdbTvFullDetails> lookup = tmdbClient.getTvFullDetails(content.getTmdbId(), language);
-        TmdbTvFullDetails details = lookup.toOptional().orElseThrow(this::tmdbUnavailable);
+        TmdbTvFullDetails details = requireDetails(lookup, writeBack);
         TmdbExternalIds externalIds = details.externalIds();
 
-        SeriesRuntimeResolution runtimeResolution = seriesRuntimeAggregateService.resolve(
-                content, details, language, refreshGeneration);
+        SeriesRuntimeResolution runtimeResolution = writeBack
+                ? seriesRuntimeAggregateService.resolve(content, details, language, refreshGeneration)
+                : seriesRuntimeAggregateService.resolveWithoutWriting(content, details, language);
         SeriesRuntimeAggregate runtime = runtimeResolution.aggregate();
         List<TmdbSeasonFullDetails> allSeasons = runtimeResolution.seasonsFetchedForAggregate();
         Map<Integer, TmdbLookupOrigin> seasonOrigins = originsBySeason(runtimeResolution.seasonsFetchedWithOrigin());
@@ -303,12 +311,14 @@ public class ContentDetailsServiceImpl implements ContentDetailsService {
             allSeasons = loadedSeasons.stream().map(SeriesRuntimeResolution.LoadedSeason::details).toList();
             seasonOrigins = originsBySeason(loadedSeasons);
         }
-        if (!isTerminalSeriesStatus(details.status())) {
-            contentTrackingService.reactivateAfterRevival(content, details.status(), refreshGeneration);
+        if (writeBack) {
+            if (!isTerminalSeriesStatus(details.status())) {
+                contentTrackingService.reactivateAfterRevival(content, details.status(), refreshGeneration);
+            }
+            synchronizeSeriesSchedule(content, language, region, lookup, details, allSeasons, seasonOrigins, checkedAt);
         }
-        synchronizeSeriesSchedule(content, language, region, lookup, details, allSeasons, seasonOrigins, checkedAt);
 
-        return new ContentDetailsDTO(
+        ContentDetailsDTO pageDetails = new ContentDetailsDTO(
                 content.getId(),
                 ContentType.SERIES,
                 resolveTvTitle(details, region),
@@ -342,18 +352,21 @@ public class ContentDetailsServiceImpl implements ContentDetailsService {
                 null,
                 null,
                 details.voteAverage());
+        return new ContentPageDetails(pageDetails, List.of(), null, writeBack ? null
+                : contentPageMetadataService.getSeriesMetadata(content, language, region, details));
     }
 
     private ContentPageDetails buildSeasonPageDetails(
-            Content content, String language, String region, String customPosterUrl) {
+            Content content, String language, String region, String customPosterUrl, boolean writeBack) {
         Instant checkedAt = Instant.now();
         TmdbLookupResult<TmdbSeasonFullDetails> seasonLookup = tmdbClient
                 .getSeasonFullDetails(content.getSeriesTmdbId(), content.getSeasonNumber(), language);
-        TmdbSeasonFullDetails season = seasonLookup.toOptional().orElseThrow(this::tmdbUnavailable);
-        TmdbTvFullDetails series = tmdbClient.getTvFullDetails(content.getSeriesTmdbId(), language)
-                .toOptional().orElseThrow(this::tmdbUnavailable);
+        TmdbSeasonFullDetails season = requireDetails(seasonLookup, writeBack);
+        TmdbTvFullDetails series = requireDetails(tmdbClient.getTvFullDetails(content.getSeriesTmdbId(), language), writeBack);
         List<Integer> episodeRuntimes = runtimesOf(season.episodes());
-        synchronizeSeasonSchedule(content, language, region, seasonLookup, season, series, checkedAt);
+        if (writeBack) {
+            synchronizeSeasonSchedule(content, language, region, seasonLookup, season, series, checkedAt);
+        }
 
         ContentDetailsDTO details = new ContentDetailsDTO(
                 content.getId(),
@@ -397,17 +410,18 @@ public class ContentDetailsServiceImpl implements ContentDetailsService {
                                 summary.tmdbVoteAverage())
                         : summary)
                 .toList();
-        return new ContentPageDetails(details, siblingSeasons);
+        return new ContentPageDetails(details, siblingSeasons, null, writeBack ? null
+                : contentPageMetadataService.getSeasonMetadata(content, language, region, season, series));
     }
 
     private ContentDetailsDTO buildEpisodeDetails(
             Content content, String language, String region, String customPosterUrl) {
-        return resolveEpisodeDetails(content, language, region, customPosterUrl).details();
+        return resolveEpisodeDetails(content, language, region, customPosterUrl, true).details();
     }
 
     private ContentPageDetails buildEpisodePageDetails(
-            Content content, String language, String region, String customPosterUrl) {
-        EpisodeDetailsData episodeDetails = resolveEpisodeDetails(content, language, region, customPosterUrl);
+            Content content, String language, String region, String customPosterUrl, boolean writeBack) {
+        EpisodeDetailsData episodeDetails = resolveEpisodeDetails(content, language, region, customPosterUrl, writeBack);
         return new ContentPageDetails(
                 episodeDetails.details(),
                 List.of(),
@@ -417,17 +431,17 @@ public class ContentDetailsServiceImpl implements ContentDetailsService {
     }
 
     private EpisodeDetailsData resolveEpisodeDetails(
-            Content content, String language, String region, String customPosterUrl) {
-        TmdbEpisodeFullDetails episode = tmdbClient.getEpisodeFullDetails(
-                        content.getSeriesTmdbId(), content.getSeasonNumber(), content.getEpisodeNumber(), language)
-                .toOptional().orElseThrow(this::tmdbUnavailable);
+            Content content, String language, String region, String customPosterUrl, boolean writeBack) {
+        TmdbEpisodeFullDetails episode = requireDetails(tmdbClient.getEpisodeFullDetails(
+                content.getSeriesTmdbId(), content.getSeasonNumber(), content.getEpisodeNumber(), language), writeBack);
         TmdbSeasonFullDetails season = tmdbClient
                 .getSeasonEpisodeDetails(content.getSeriesTmdbId(), content.getSeasonNumber(), language)
                 .toOptional()
                 .orElse(null);
-        TmdbTvFullDetails series = tmdbClient.getTvFullDetails(content.getSeriesTmdbId(), language)
-                .toOptional().orElseThrow(this::tmdbUnavailable);
-        persistUnitRuntime(content, episode.runtime());
+        TmdbTvFullDetails series = requireDetails(tmdbClient.getTvFullDetails(content.getSeriesTmdbId(), language), writeBack);
+        if (writeBack) {
+            persistUnitRuntime(content, episode.runtime());
+        }
 
         ContentDetailsDTO details = new ContentDetailsDTO(
                 content.getId(),
@@ -1040,6 +1054,13 @@ public class ContentDetailsServiceImpl implements ContentDetailsService {
         content.setRuntimeMinutes(runtime);
         content.setUpdatedAt(LocalDateTime.now());
         contentRepository.save(content);
+    }
+
+    private <T> T requireDetails(TmdbLookupResult<T> result, boolean legacyLookup) {
+        if (!legacyLookup && result instanceof TmdbLookupResult.NotFound<T>) {
+            throw new NotFoundException("Content not found on TMDB");
+        }
+        return result.toOptional().orElseThrow(this::tmdbUnavailable);
     }
 
     private List<EpisodeSummaryDTO> recentlyAiredEpisodes(List<TmdbSeasonFullDetails> seasons) {

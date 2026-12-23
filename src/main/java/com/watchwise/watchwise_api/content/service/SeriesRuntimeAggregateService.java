@@ -11,6 +11,8 @@ public interface SeriesRuntimeAggregateService {
     SeriesRuntimeResolution resolve(Content content, TmdbTvFullDetails freshDetails, String language,
             long refreshGeneration);
 
+    SeriesRuntimeResolution resolveWithoutWriting(Content content, TmdbTvFullDetails freshDetails, String language);
+
     void initializeIfMissing(Content content, TmdbTvDetails freshDetails);
 
     void initializeIfMissing(Content content, TmdbTvDetails freshDetails, long refreshGeneration);

@@ -84,6 +84,16 @@ public class ContentReviewServiceImpl implements ContentReviewService {
     }
 
     @Override
+    @Transactional(readOnly = true)
+    public java.util.Optional<ContentReviewViewDTO> getOwnReview(UUID ownerId, UUID contentId, Integer watchNumber) {
+        if (watchNumber != null && watchNumber < 1) {
+            throw new BadRequestException("watchNumber must be positive");
+        }
+        requireOpinionContent(contentId);
+        return reviewRepository.findOwnedWrittenReview(ownerId, contentId, watchNumber).map(contentReviewMapper::toView);
+    }
+
+    @Override
     @Transactional
     public ContentReviewViewDTO edit(UUID ownerId, UUID reviewId, ContentReviewPatchDTO patch) {
         validatePatch(patch);

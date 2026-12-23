@@ -48,6 +48,13 @@ public class ContentReviewController {
         return ResponseEntity.ok(contentReviewService.get(currentUserId(), reviewId));
     }
 
+    @GetMapping("/contents/{contentId}/my-review")
+    public ResponseEntity<ContentReviewViewDTO> getOwnReview(
+            @PathVariable UUID contentId, @RequestParam(required = false) Integer watchNumber) {
+        return contentReviewService.getOwnReview(currentUserId(), contentId, watchNumber)
+                .map(ResponseEntity::ok).orElseGet(() -> ResponseEntity.noContent().build());
+    }
+
     @PatchMapping("/reviews/{reviewId}")
     public ResponseEntity<ContentReviewViewDTO> edit(
             @PathVariable UUID reviewId,

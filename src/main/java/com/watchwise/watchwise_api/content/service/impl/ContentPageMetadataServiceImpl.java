@@ -48,6 +48,11 @@ public class ContentPageMetadataServiceImpl implements ContentPageMetadataServic
     private ContentPageMetadataDTO movieMetadata(Content content, String language, String region) {
         TmdbMovieFullDetails details = tmdbClient.getMovieFullDetails(content.getTmdbId(), language)
                 .toOptional().orElseThrow(this::tmdbUnavailable);
+        return getMovieMetadata(content, language, region, details);
+    }
+
+    @Override
+    public ContentPageMetadataDTO getMovieMetadata(Content content, String language, String region, TmdbMovieFullDetails details) {
         String certification = tmdbClient.getMovieReleaseDates(content.getTmdbId(), language)
                 .toOptional()
                 .flatMap(releaseDates -> movieCertification(releaseDates, region))
@@ -65,6 +70,11 @@ public class ContentPageMetadataServiceImpl implements ContentPageMetadataServic
     private ContentPageMetadataDTO seriesMetadata(Content content, String language, String region) {
         TmdbTvFullDetails details = tmdbClient.getTvFullDetails(content.getTmdbId(), language)
                 .toOptional().orElseThrow(this::tmdbUnavailable);
+        return getSeriesMetadata(content, language, region, details);
+    }
+
+    @Override
+    public ContentPageMetadataDTO getSeriesMetadata(Content content, String language, String region, TmdbTvFullDetails details) {
         return tvMetadata(
                 details,
                 tvCertification(content.getTmdbId(), language, region),
@@ -79,6 +89,12 @@ public class ContentPageMetadataServiceImpl implements ContentPageMetadataServic
                 .getSeasonFullDetails(content.getSeriesTmdbId(), content.getSeasonNumber(), language)
                 .toOptional().orElseThrow(this::tmdbUnavailable);
         TmdbTvFullDetails series = tvDetails(content.getSeriesTmdbId(), language);
+        return getSeasonMetadata(content, language, region, season, series);
+    }
+
+    @Override
+    public ContentPageMetadataDTO getSeasonMetadata(Content content, String language, String region,
+            TmdbSeasonFullDetails season, TmdbTvFullDetails series) {
         TmdbWatchProviders watchProviders = providersForSeasonOrSeries(season.watchProviders(), series.watchProviders(), region);
         return tvMetadata(
                 series,

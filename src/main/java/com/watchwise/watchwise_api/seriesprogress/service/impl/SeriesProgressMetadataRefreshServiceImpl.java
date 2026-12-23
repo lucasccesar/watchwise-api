@@ -253,6 +253,11 @@ public class SeriesProgressMetadataRefreshServiceImpl implements SeriesProgressM
         });
     }
 
+    @Override
+    public Snapshot getSnapshotWithoutRefresh(String seriesTmdbId) {
+        return readSnapshot(seriesTmdbId);
+    }
+
     private Snapshot readSnapshot(String seriesTmdbId) {
         Optional<SeriesProgressMetadata> metadata = metadataRepository.findById(seriesTmdbId);
         if (metadata.isEmpty()) {

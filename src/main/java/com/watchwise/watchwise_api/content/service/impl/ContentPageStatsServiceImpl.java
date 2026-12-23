@@ -41,19 +41,20 @@ public class ContentPageStatsServiceImpl implements ContentPageStatsService {
 
     @Override
     public ContentPageStatsDTO getStats(UUID contentId, ContentType contentType) {
-        return resolveStats(contentId, contentType, List.of(contentId)).pageStats();
+        return resolveStats(contentId, contentType, null).pageStats();
     }
 
     @Override
     public Resolution resolveStats(UUID contentId, ContentType contentType, Collection<UUID> contentIds) {
         List<UUID> requestedIds = contentIds == null
-                ? List.of(contentId)
+                ? List.of()
                 : contentIds.stream().filter(java.util.Objects::nonNull).distinct().toList();
-        if (!requestedIds.contains(contentId)) {
+        if (contentId != null && !requestedIds.contains(contentId)) {
             requestedIds = new ArrayList<>(requestedIds);
             requestedIds.add(contentId);
         }
-        List<ContentStatsResponseDTO> batch = contentStatsService.getCommunityStatsBatch(requestedIds);
+        List<ContentStatsResponseDTO> batch = requestedIds.isEmpty()
+                ? List.of() : contentStatsService.getCommunityStatsBatch(requestedIds);
         if (batch == null) {
             batch = contentStatsService.getStatsBatch(requestedIds);
         }
@@ -63,6 +64,12 @@ public class ContentPageStatsServiceImpl implements ContentPageStatsService {
                     .filter(java.util.Objects::nonNull)
                     .filter(stats -> stats.contentId() != null)
                     .forEach(stats -> statsByContentId.putIfAbsent(stats.contentId(), stats));
+        }
+        if (contentId == null) {
+            List<RatingDistributionDTO> zeros = java.util.stream.IntStream.rangeClosed(MIN_SCORE, MAX_SCORE)
+                    .mapToObj(score -> new RatingDistributionDTO(score, 0)).toList();
+            return new Resolution(new ContentPageStatsDTO(null, null, 0, zeros, 0, 0),
+                    Map.copyOf(statsByContentId));
         }
         ContentStatsResponseDTO existingStats = statsByContentId.get(contentId);
         if (existingStats == null) {

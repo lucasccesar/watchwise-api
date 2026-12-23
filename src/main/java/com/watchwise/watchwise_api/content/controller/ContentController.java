@@ -6,6 +6,8 @@ import com.watchwise.watchwise_api.content.dto.ContentPageDTO;
 import com.watchwise.watchwise_api.content.dto.ContentRefCreationDTO;
 import com.watchwise.watchwise_api.content.dto.ContentRefDTO;
 import com.watchwise.watchwise_api.content.dto.ContentStatsResponseDTO;
+import com.watchwise.watchwise_api.content.entity.ContentType;
+import com.watchwise.watchwise_api.content.service.ContentCoordinate;
 import com.watchwise.watchwise_api.content.service.ContentDetailsService;
 import com.watchwise.watchwise_api.content.service.ContentPageService;
 import com.watchwise.watchwise_api.content.service.ContentService;
@@ -71,6 +73,31 @@ public class ContentController {
     @GetMapping("/{contentId}/page")
     public ResponseEntity<ContentPageDTO> getPage(@PathVariable UUID contentId) {
         return ResponseEntity.ok(contentPageService.getPage(contentId, getCurrentUserId()));
+    }
+
+    @GetMapping("/by-tmdb/movie/{tmdbId}/page")
+    public ResponseEntity<ContentPageDTO> getMoviePage(@PathVariable String tmdbId) {
+        return ResponseEntity.ok(contentPageService.getPageByTmdb(
+                new ContentCoordinate(ContentType.MOVIE, tmdbId, null, null, null), getCurrentUserId()));
+    }
+
+    @GetMapping("/by-tmdb/series/{tmdbId}/page")
+    public ResponseEntity<ContentPageDTO> getSeriesPage(@PathVariable String tmdbId) {
+        return ResponseEntity.ok(contentPageService.getPageByTmdb(
+                new ContentCoordinate(ContentType.SERIES, tmdbId, null, null, null), getCurrentUserId()));
+    }
+
+    @GetMapping("/by-tmdb/series/{tmdbId}/seasons/{seasonNumber}/page")
+    public ResponseEntity<ContentPageDTO> getSeasonPage(@PathVariable String tmdbId, @PathVariable int seasonNumber) {
+        return ResponseEntity.ok(contentPageService.getPageByTmdb(
+                new ContentCoordinate(ContentType.SEASON, null, tmdbId, seasonNumber, null), getCurrentUserId()));
+    }
+
+    @GetMapping("/by-tmdb/series/{tmdbId}/seasons/{seasonNumber}/episodes/{episodeNumber}/page")
+    public ResponseEntity<ContentPageDTO> getEpisodePage(
+            @PathVariable String tmdbId, @PathVariable int seasonNumber, @PathVariable int episodeNumber) {
+        return ResponseEntity.ok(contentPageService.getPageByTmdb(
+                new ContentCoordinate(ContentType.EPISODE, null, tmdbId, seasonNumber, episodeNumber), getCurrentUserId()));
     }
 
     @GetMapping("/details")

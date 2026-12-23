@@ -18,6 +18,9 @@ public interface ContentDetailsService {
     ContentPageDetails getPageDetails(
             Content content, UUID requestingUserId, String preferredLanguage, String preferredRegion);
 
+    ContentPageDetails getPageDetailsWithoutWriting(
+            Content content, UUID requestingUserId, String preferredLanguage, String preferredRegion);
+
     List<ContentDetailsDTO> getDetailsBatch(List<UUID> contentIds, UUID requestingUserId);
 
     List<ContentDetailsDTO> getDetailsBatch(List<UUID> contentIds, UUID requestingUserId, UUID posterUserId);

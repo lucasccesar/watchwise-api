@@ -1,5 +1,6 @@
 package com.watchwise.watchwise_api.seriesprogress.service.impl;
 
+import com.watchwise.watchwise_api.content.dto.SeasonSummaryDTO;
 import com.watchwise.watchwise_api.common.exception.NotFoundException;
 import com.watchwise.watchwise_api.diaryentry.dto.SeasonProgressDTO;
 import com.watchwise.watchwise_api.diaryentry.dto.SeriesInProgressResponseDTO;
@@ -133,6 +134,35 @@ public class SeriesProgressReaderImpl implements SeriesProgressReader {
 
     @Override
     public Optional<IndividualSeriesProgressDTO> readStartedSeries(UUID viewerId, String seriesTmdbId) {
+        return readStartedSeries(viewerId, seriesTmdbId,
+                () -> metadataRefreshService.getSnapshotsForRead(List.of(seriesTmdbId), LocalDate.now(clock)).get(seriesTmdbId));
+    }
+
+    @Override
+    public Optional<IndividualSeriesProgressDTO> readStartedSeriesForPage(
+            UUID viewerId, String seriesTmdbId, List<SeasonSummaryDTO> seasons) {
+        return readStartedSeries(viewerId, seriesTmdbId, () -> {
+            var snapshot = metadataRefreshService.getSnapshotWithoutRefresh(seriesTmdbId);
+            if (snapshot != null || seasons == null) {
+                return snapshot;
+            }
+            var regular = seasons.stream().filter(season -> season.seasonNumber() != null
+                    && season.seasonNumber() > 0).toList();
+            if (regular.isEmpty() || regular.stream().anyMatch(season -> season.airedEpisodeCount() == null)) {
+                return null;
+            }
+            var seasonSnapshots = regular.stream().map(season ->
+                    new SeriesProgressMetadataRefreshService.SeasonSnapshot(seriesTmdbId, season.seasonNumber(),
+                            season.airedEpisodeCount(), null, null, null, null)).toList();
+            int released = regular.stream().mapToInt(SeasonSummaryDTO::airedEpisodeCount).sum();
+            return new SeriesProgressMetadataRefreshService.Snapshot(
+                    new SeriesProgressMetadataRefreshService.SeriesSnapshot(
+                            seriesTmdbId, released, null, null, null, null, null), seasonSnapshots);
+        });
+    }
+
+    private Optional<IndividualSeriesProgressDTO> readStartedSeries(UUID viewerId, String seriesTmdbId,
+            java.util.function.Supplier<SeriesProgressMetadataRefreshService.Snapshot> loadSnapshot) {
         List<String> ids = List.of(seriesTmdbId);
         var rows = seriesProgressReadRepository.findProgressByUserIdAndSeriesTmdbIds(viewerId, ids);
         if (rows.isEmpty() || rows.getFirst().getWatchedEpisodeCount() == null
@@ -140,7 +170,7 @@ public class SeriesProgressReaderImpl implements SeriesProgressReader {
             return Optional.empty();
         }
 
-        var snapshot = metadataRefreshService.getSnapshotsForRead(ids, LocalDate.now(clock)).get(seriesTmdbId);
+        var snapshot = loadSnapshot.get();
         var watched = loadWatchedProgress(viewerId, ids).getOrDefault(seriesTmdbId, Map.of());
         var progress = seriesProgressAssembler.toDetailedSeriesResponse(rows.getFirst(), snapshot, watched);
         return Optional.of(IndividualSeriesProgressDTO.from(

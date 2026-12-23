@@ -74,6 +74,12 @@ class ContentPageServiceImplTest {
     @Mock
     private ContentChildCardAssembler contentChildCardAssembler;
 
+    @Mock
+    private com.watchwise.watchwise_api.contentreview.repository.ContentReviewRepository contentReviewRepository;
+
+    @Mock
+    private com.watchwise.watchwise_api.seriesprogress.service.SeriesProgressReader seriesProgressReader;
+
     private ContentPageService contentPageService;
 
     @BeforeEach
@@ -86,7 +92,9 @@ class ContentPageServiceImplTest {
                 contentPageMetadataService,
                 contentPageStatsService,
                 contentViewerStateService,
-                contentChildCardAssembler);
+                contentChildCardAssembler,
+                contentReviewRepository,
+                seriesProgressReader);
     }
 
     @Test
@@ -117,7 +125,7 @@ class ContentPageServiceImplTest {
         ContentPageDTO result = contentPageService.getPage(contentId, VIEWER_ID);
 
         assertThat(result).isEqualTo(new ContentPageDTO(
-                details, metadata, stats, 4, viewerState, null, sections));
+                details.withTmdbCoordinates("550", null, null, null), metadata, stats, 4, viewerState, null, sections));
         verify(contentViewerStateService).resolve(VIEWER_ID, List.of(coordinate), Map.of());
         verify(contentChildCardAssembler).assembleSections(details, coordinate, VIEWER_ID);
         verify(contentChildCardAssembler).assembleNavigation(details, null, coordinate, VIEWER_ID);
