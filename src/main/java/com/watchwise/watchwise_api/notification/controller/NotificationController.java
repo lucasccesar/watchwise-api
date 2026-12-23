@@ -36,10 +36,11 @@ public class NotificationController {
     public ResponseEntity<NotificationPageViewDTO> getNotificationsView(
             @RequestParam(required = false) Boolean isRead,
             @RequestParam(required = false) Integer page,
-            @RequestParam(required = false) Integer size
+            @RequestParam(required = false) Integer size,
+            @RequestParam(required = false) String cursor
     ) {
         UUID viewerId = getCurrentUserId();
-        var view = notificationService.getNotificationsView(viewerId, isRead, page, size);
+        var view = notificationService.getNotificationsView(viewerId, isRead, page, size, cursor);
         return ResponseEntity.ok(view.withBackdropPath(
                 summaryService.getLatestWatchedBackdrop(viewerId).latestWatchedBackdropPath()));
     }

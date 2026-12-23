@@ -466,6 +466,22 @@ class ImportControllerIntegrationTest {
     }
 
     @Test
+    void shouldReturnOneBasedPagesForPreviewAndResultWhenPageIsOmittedOrProvided() throws Exception {
+        RegisteredUser owner = createUser();
+        UUID jobId = uploadAndReturnJobId(owner, new byte[]{'[', ']'});
+
+        for (String endpoint : List.of("preview", "result")) {
+            mockMvc.perform(get("/imports/{importId}/" + endpoint, jobId).cookie(owner.accessToken()))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.page").value(1));
+            for (int page : List.of(0, 1, 2)) {
+                mockMvc.perform(get("/imports/{importId}/" + endpoint, jobId).cookie(owner.accessToken())
+                                .param("page", Integer.toString(page)))
+                        .andExpect(status().isOk()).andExpect(jsonPath("$.page").value(Math.max(1, page)));
+            }
+        }
+    }
+
+    @Test
     @DisplayName("[getImportPreview] Should Return Owner-Scoped Preview Page - When Job Has No Normalized Items")
     void shouldReturnOwnerScopedPreviewPageWhenJobHasNoNormalizedItems() throws Exception {
         RegisteredUser owner = createUser();

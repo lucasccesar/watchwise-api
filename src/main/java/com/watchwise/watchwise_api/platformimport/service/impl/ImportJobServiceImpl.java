@@ -307,7 +307,7 @@ public class ImportJobServiceImpl implements ImportJobService {
         ImportJobDTO job = get(ownerId, jobId);
         Page<ImportPreviewItemDTO> items = importPreviewService.preview(ownerId, jobId, page, size);
         return new ImportPreviewDTO(job.id(), job.state(), job.previewVersion(), job.previewDigest(),
-                items.getContent(), items.getNumber(), items.getSize(), items.getTotalElements(), items.getTotalPages());
+                items.getContent(), items.getNumber() + 1, items.getSize(), items.getTotalElements(), items.getTotalPages());
     }
 
     private ImportJobDTO toDto(ImportJob job) {

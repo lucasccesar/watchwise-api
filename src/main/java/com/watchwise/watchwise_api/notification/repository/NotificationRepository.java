@@ -16,6 +16,7 @@ import org.springframework.transaction.annotation.Transactional;
 import jakarta.persistence.LockModeType;
 import java.time.LocalDateTime;
 import java.util.Collection;
+import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -104,6 +105,19 @@ public interface NotificationRepository extends JpaRepository<Notification, UUID
                     OR (b.blocker.id = n.latestActor.id AND b.blocked.id = :userId)))
             """)
     NotificationCountsProjection findCountsByUserId(@Param("userId") UUID userId);
+
+    @Query("""
+            SELECT n FROM Notification n LEFT JOIN FETCH n.content LEFT JOIN FETCH n.latestActor
+            WHERE n.user.id = :userId
+              AND (:isRead IS NULL OR n.isRead = :isRead)
+              AND (n.createdAt < :createdAt OR (n.createdAt = :createdAt AND n.id < :id))
+              AND (n.latestActor IS NULL OR NOT EXISTS (SELECT b.id FROM UserBlock b WHERE
+                    (b.blocker.id = :userId AND b.blocked.id = n.latestActor.id)
+                    OR (b.blocker.id = n.latestActor.id AND b.blocked.id = :userId)))
+            ORDER BY n.createdAt DESC, n.id DESC
+            """)
+    List<Notification> findVisibleAfter(@Param("userId") UUID userId, @Param("isRead") Boolean isRead,
+            @Param("createdAt") LocalDateTime createdAt, @Param("id") UUID id, Pageable pageable);
 
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("SELECT n FROM Notification n WHERE n.id = :id")

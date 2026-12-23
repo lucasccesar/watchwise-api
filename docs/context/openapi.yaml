@@ -276,9 +276,9 @@ paths:
       tags: [Imports]
       summary: Consultar uma página da prévia
       description: >
-        Retorna somente itens da geração atual do job owner-scoped. O request usa page 1-based, aceita
-        0 como alias da primeira página e assume 0; `size` assume 20 e valores acima de 1000 são
-        limitados a 1000. O campo `page` da resposta é zero-based. A resposta não expõe sourcePath,
+        Retorna somente itens da geração atual do job owner-scoped. A resposta numera as páginas
+        a partir de 1. Na entrada, 0 e 1 selecionam a primeira página. `size` assume 20 e valores
+        acima de 1000 são limitados a 1000. A resposta não expõe sourcePath,
         recordLocator, storageKey ou caminhos do servidor. Itens de templates Picks incluem `parentItemId`
         para relacionar indicados à categoria e `targetType` (`MOVIE`, `SERIES`, `EPISODE` ou `PERSON`);
         `itemTitle` é uma projeção segura do nome ou query do indicado, nunca o payload JSON original.
@@ -356,8 +356,8 @@ paths:
       summary: Consultar resultados parciais ou finais
       description: >
         Retorna itens/outcomes já registrados, paginados como a prévia; pode ser consultado enquanto o
-        job está em execução. O request usa page 1-based, aceita 0 como alias da primeira página e assume
-        0; o campo `page` da resposta é zero-based.
+        job está em execução. A resposta numera as páginas a partir de 1. Na entrada, 0 e 1
+        selecionam a primeira página.
       parameters:
         - name: page
           in: query
@@ -5842,15 +5842,23 @@ paths:
       summary: Listar notificações visuais do usuário autenticado
       description: >
         Read model da tela Notifications. A página é filtrada pelo destinatário autenticado e pelo
-        parâmetro isRead. O tamanho efetivo é limitado a 20. totalElements, totalPages e hasNext
-        descrevem a página filtrada; totalNotifications e unreadNotifications são contagens globais
-        do destinatário e não são alteradas pelo filtro isRead. Conteúdo, pessoas e alvos sociais
+        parâmetro isRead. O tamanho efetivo é limitado a 20. Sem cursor, page seleciona a página.
+        Envie nextCursor como cursor para continuar após a última notificação recebida, mesmo
+        quando chegam novas notificações no início da lista. Na continuação, o cursor prevalece
+        sobre page e exige o mesmo usuário e filtro isRead. totalElements e totalPages descrevem
+        o conjunto filtrado atual. Em uma continuação, hasNext indica se ainda há itens após o cursor.
+        totalNotifications e unreadNotifications são contagens globais do destinatário.
+        Conteúdo, pessoas e alvos sociais
         são resolvidos em lote. Falhas de metadata externa ou alvos removidos preservam a linha com
         previewStatus PARTIAL ou UNAVAILABLE.
       parameters:
         - name: isRead
           in: query
           schema: { type: boolean }
+        - name: cursor
+          in: query
+          description: Valor de nextCursor da resposta anterior para o mesmo filtro.
+          schema: { type: string, minLength: 1, maxLength: 192 }
         - $ref: "#/components/parameters/page"
         - name: size
           in: query
@@ -5862,7 +5870,7 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/NotificationPageView" }
-        "400": { description: Número/tamanho de página ou filtro inválido }
+        "400": { description: "Número/tamanho de página, filtro ou cursor inválido" }
         "401": { description: Não autenticado }
 
   /notifications/read-all:
@@ -11242,6 +11250,10 @@ components:
         totalElements: { type: integer, format: int64, minimum: 0 }
         totalPages: { type: integer, minimum: 0 }
         hasNext: { type: boolean }
+        nextCursor:
+          type: string
+          nullable: true
+          description: Cursor para continuar após o último item retornado, ou null quando a leitura terminou.
         totalNotifications: { type: integer, format: int64, minimum: 0 }
         unreadNotifications: { type: integer, format: int64, minimum: 0 }
 
@@ -13466,7 +13478,7 @@ components:
         items:
           type: array
           items: { $ref: "#/components/schemas/ImportPreviewItemDTO" }
-        page: { type: integer, minimum: 0, description: Página zero-based. }
+        page: { type: integer, minimum: 1, description: Número da página a partir de 1. }
         size: { type: integer, minimum: 1, maximum: 1000 }
         totalElements: { type: integer, format: int64, minimum: 0 }
         totalPages: { type: integer, minimum: 0 }

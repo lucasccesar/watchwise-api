@@ -11,7 +11,11 @@ public interface NotificationService {
 
     Page<NotificationResponseDTO> getNotifications(UUID userId, Boolean isRead, Integer pageNumber, Integer pageSize);
 
-    NotificationPageViewDTO getNotificationsView(UUID authenticatedUserId, Boolean isRead, Integer page, Integer size);
+    default NotificationPageViewDTO getNotificationsView(UUID userId, Boolean isRead, Integer page, Integer size) {
+        return getNotificationsView(userId, isRead, page, size, null);
+    }
+
+    NotificationPageViewDTO getNotificationsView(UUID userId, Boolean isRead, Integer page, Integer size, String cursor);
 
     void markAsRead(UUID userId, UUID notificationId);
 

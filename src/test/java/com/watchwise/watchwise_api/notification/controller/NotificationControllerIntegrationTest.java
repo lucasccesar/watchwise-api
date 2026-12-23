@@ -191,6 +191,55 @@ class NotificationControllerIntegrationTest {
     }
 
     @Test
+    void shouldContinueAfterTheLastSeenNotificationWhenNewItemsArrive() throws Exception {
+        RegisteredUser owner = registerUser("cursorowner");
+        RegisteredUser other = registerUser("cursorother");
+        LocalDateTime time = LocalDateTime.now().minusDays(1).withNano(0);
+        for (int index = 0; index < 4; index++) {
+            Notification notification = buildNotification(owner.id());
+            notification.setCreatedAt(time);
+            notificationRepository.save(notification);
+        }
+        Notification read = buildNotification(owner.id());
+        read.setCreatedAt(time);
+        read.setIsRead(true);
+        notificationRepository.saveAndFlush(read);
+        notificationRepository.saveAndFlush(buildNotification(other.id()));
+
+        var legacySecond = mockMvc.perform(get("/notifications/view").cookie(owner.accessToken())
+                        .param("isRead", "false").param("size", "2").param("page", "2"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.page").value(2)).andReturn();
+
+        var first = mockMvc.perform(get("/notifications/view").cookie(owner.accessToken())
+                        .param("isRead", "false").param("size", "2"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.nextCursor").isNotEmpty()).andReturn();
+        String cursor = JsonPath.read(first.getResponse().getContentAsString(), "$.nextCursor");
+        notificationRepository.saveAndFlush(buildNotification(owner.id()));
+
+        var next = mockMvc.perform(get("/notifications/view").cookie(owner.accessToken())
+                        .param("isRead", "false").param("size", "2").param("cursor", cursor))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.page").value(2))
+                .andExpect(jsonPath("$.totalElements").value(5))
+                .andExpect(jsonPath("$.totalNotifications").value(6))
+                .andExpect(jsonPath("$.unreadNotifications").value(5))
+                .andExpect(jsonPath("$.hasNext").value(false))
+                .andExpect(jsonPath("$.nextCursor").value(org.hamcrest.Matchers.nullValue()))
+                .andReturn();
+        List<String> expectedIds = JsonPath.read(legacySecond.getResponse().getContentAsString(), "$.content[*].id");
+        List<String> actualIds = JsonPath.read(next.getResponse().getContentAsString(), "$.content[*].id");
+        assertThat(actualIds).containsExactlyElementsOf(expectedIds).hasSize(2);
+
+        mockMvc.perform(get("/notifications/view").cookie(other.accessToken())
+                        .param("isRead", "false").param("cursor", cursor))
+                .andExpect(status().isBadRequest());
+        mockMvc.perform(get("/notifications/view").cookie(owner.accessToken())
+                        .param("isRead", "true").param("cursor", cursor))
+                .andExpect(status().isBadRequest());
+        mockMvc.perform(get("/notifications/view").cookie(owner.accessToken()).param("cursor", "%%%"))
+                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.status").value(400));
+    }
+
+    @Test
     @DisplayName("[getNotificationsView] Should Return Unauthorized - When No Access Token Cookie Is Present")
     void shouldReturnUnauthorizedWhenNoAccessTokenCookieIsPresentForView() throws Exception {
         mockMvc.perform(get("/notifications/view"))
