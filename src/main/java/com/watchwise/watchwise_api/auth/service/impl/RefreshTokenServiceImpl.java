@@ -1,6 +1,7 @@
 package com.watchwise.watchwise_api.auth.service.impl;
 
 import com.watchwise.watchwise_api.auth.dto.RefreshedTokens;
+import com.watchwise.watchwise_api.user.dto.SessionIdentityDTO;
 import com.watchwise.watchwise_api.auth.entity.RefreshToken;
 import com.watchwise.watchwise_api.auth.repository.RefreshTokenRepository;
 import com.watchwise.watchwise_api.auth.service.RefreshTokenService;
@@ -112,7 +113,7 @@ public class RefreshTokenServiceImpl implements RefreshTokenService {
         boolean rememberMe = jwtService.extractRememberMe(rawRefreshToken);
         String newRefreshToken = issueForSession(user.getId(), user.getAuthVersion(), rememberMe, sessionId);
 
-        return new RefreshedTokens(newAccessToken, newRefreshToken, rememberMe);
+        return new RefreshedTokens(newAccessToken, newRefreshToken, rememberMe, SessionIdentityDTO.from(user));
     }
 
     @Override

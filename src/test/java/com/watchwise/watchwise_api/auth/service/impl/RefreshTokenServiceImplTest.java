@@ -214,7 +214,10 @@ class RefreshTokenServiceImplTest {
 
         RefreshedTokens result = refreshTokenService.rotateRefreshToken(oldToken);
 
-        assertThat(result).isEqualTo(new RefreshedTokens(newAccessToken, newRefreshToken));
+        assertThat(result.accessToken()).isEqualTo(newAccessToken);
+        assertThat(result.refreshToken()).isEqualTo(newRefreshToken);
+        assertThat(result.session().id()).isEqualTo(userId);
+        assertThat(result.session().email()).isEqualTo(user.getEmail());
         assertThat(storedToken.getRevoked()).isTrue();
         verify(refreshTokenRepository).saveAndFlush(storedToken);
         verify(refreshTokenRepository).save(any(RefreshToken.class));

@@ -19,6 +19,7 @@ import com.watchwise.watchwise_api.user.dto.OAuthAccountNotFoundDTO;
 import com.watchwise.watchwise_api.user.dto.OAuthLoginDTO;
 import com.watchwise.watchwise_api.user.dto.PostUserDTO;
 import com.watchwise.watchwise_api.user.dto.ResendEmailConfirmationDTO;
+import com.watchwise.watchwise_api.user.dto.SessionIdentityDTO;
 import com.watchwise.watchwise_api.user.dto.UserResponseDTO;
 import com.watchwise.watchwise_api.user.service.AuthenticatedUser;
 import com.watchwise.watchwise_api.user.service.EmailConfirmationService;
@@ -241,7 +242,7 @@ public class AuthController {
     }
 
     @PostMapping("/refresh")
-    public ResponseEntity<Void> refresh(
+    public ResponseEntity<SessionIdentityDTO> refresh(
             @CookieValue(name = CookieUtil.REFRESH_TOKEN_COOKIE, required = false) String refreshToken,
             HttpServletRequest request,
             HttpServletResponse response
@@ -250,11 +251,12 @@ public class AuthController {
 
         RefreshedTokens tokens = refreshTokenService.rotateRefreshToken(refreshToken);
 
+        rotateCsrfToken(request, response);
         cookieUtil.addCookie(response, cookieUtil.buildAccessTokenCookie(tokens.accessToken(), tokens.rememberMe()));
         cookieUtil.addCookie(response, cookieUtil.buildRefreshTokenCookie(tokens.refreshToken(), tokens.rememberMe()));
         cookieUtil.expireLegacyRefreshCookie(response);
 
-        return ResponseEntity.noContent().build();
+        return ResponseEntity.ok(tokens.session());
     }
 
     @PostMapping({"/logout", "/refresh/logout"})

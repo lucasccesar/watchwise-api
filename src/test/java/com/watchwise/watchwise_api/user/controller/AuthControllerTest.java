@@ -571,18 +571,21 @@ class AuthControllerTest {
     }
 
     @Test
-    @DisplayName("[refresh] Should Return NoContent And Set New Cookies - When Refresh Token Is Valid")
-    void shouldReturnNoContentAndSetNewCookiesWhenRefreshTokenIsValid() {
-        RefreshedTokens tokens = new RefreshedTokens("new-access-token", "new-refresh-token");
+    @DisplayName("[refresh] Should Return The Session Identity And Set New Cookies - When Refresh Token Is Valid")
+    void shouldReturnSessionIdentityAndSetNewCookiesWhenRefreshTokenIsValid() {
+        var identity = new com.watchwise.watchwise_api.user.dto.SessionIdentityDTO(
+                UUID.randomUUID(), "alice", "alice@example.test", "Alice", null, null, null, true, "en-US", "US");
+        RefreshedTokens tokens = new RefreshedTokens("new-access-token", "new-refresh-token", false, identity);
         ResponseCookie accessCookie = ResponseCookie.from(CookieUtil.ACCESS_TOKEN_COOKIE, "new-access-token").build();
         ResponseCookie refreshCookie = ResponseCookie.from(CookieUtil.REFRESH_TOKEN_COOKIE, "new-refresh-token").build();
         when(refreshTokenService.rotateRefreshToken("old-refresh-token")).thenReturn(tokens);
         when(cookieUtil.buildAccessTokenCookie("new-access-token", false)).thenReturn(accessCookie);
         when(cookieUtil.buildRefreshTokenCookie("new-refresh-token", false)).thenReturn(refreshCookie);
 
-        ResponseEntity<Void> result = authController.refresh("old-refresh-token", request, response);
+        var result = authController.refresh("old-refresh-token", request, response);
 
-        assertThat(result.getStatusCode()).isEqualTo(HttpStatus.NO_CONTENT);
+        assertThat(result.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(result.getBody()).isEqualTo(identity);
         verify(cookieUtil).addCookie(response, accessCookie);
         verify(cookieUtil).addCookie(response, refreshCookie);
     }

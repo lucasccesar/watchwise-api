@@ -887,7 +887,7 @@ class AuthControllerIntegrationTest {
         assertThat(originalRefreshCookie).isNotNull();
 
         MvcResult refreshResult = mockMvc.perform(post("/auth/refresh").cookie(originalRefreshCookie))
-                .andExpect(status().isNoContent())
+                .andExpect(status().isOk())
                 .andReturn();
         Cookie rotatedRefreshCookie = refreshResult.getResponse().getCookie(CookieUtil.REFRESH_TOKEN_COOKIE);
         assertThat(rotatedRefreshCookie).isNotNull();
@@ -900,6 +900,31 @@ class AuthControllerIntegrationTest {
     }
 
     @Test
+    void shouldReturnTheSessionIdentityAndRotateXsrfWhenRefreshing() throws Exception {
+        MvcResult login = registerConfirmAndLogin("refreshidentity", "refreshidentity@example.test");
+        Cookie access = login.getResponse().getCookie(CookieUtil.ACCESS_TOKEN_COOKIE);
+        Cookie refresh = login.getResponse().getCookie(CookieUtil.REFRESH_TOKEN_COOKIE);
+        Cookie xsrf = login.getResponse().getCookie(CookieUtil.CSRF_TOKEN_COOKIE);
+        String session = mockMvc.perform(get("/users/me/session").cookie(access))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
+
+        MvcResult renewed = mockMvc.perform(post("/auth/refresh").secure(true).cookie(refresh, xsrf))
+                .andExpect(status().isOk())
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.content().json(session))
+                .andExpect(cookie().httpOnly(CookieUtil.ACCESS_TOKEN_COOKIE, true))
+                .andExpect(cookie().httpOnly(CookieUtil.REFRESH_TOKEN_COOKIE, true))
+                .andReturn();
+        assertThat(renewed.getResponse().getCookies())
+                .anySatisfy(value -> {
+                    assertThat(value.getName()).isEqualTo(CookieUtil.CSRF_TOKEN_COOKIE);
+                    assertThat(value.getValue()).isNotBlank().isNotEqualTo(xsrf.getValue());
+                    assertThat(value.getPath()).isEqualTo("/");
+                    assertThat(value.getAttribute("SameSite")).isEqualTo("Lax");
+                    assertThat(value.getSecure()).isTrue();
+                });
+    }
+
+    @Test
     @DisplayName("[refresh][logout] Should Rotate Refresh Token And Reject Reuse Of Old Token - When Full Auth Flow Is Executed")
     void shouldRotateRefreshTokenAndRejectReuseOfOldTokenWhenFullAuthFlowIsExecuted() throws Exception {
         MvcResult loginResult = registerConfirmAndLogin("flowuser", "flowuser@email.com");
@@ -909,7 +934,7 @@ class AuthControllerIntegrationTest {
         assertThat(originalRefreshCookie).isNotNull();
 
         MvcResult refreshResult = mockMvc.perform(post("/auth/refresh").cookie(originalRefreshCookie))
-                .andExpect(status().isNoContent())
+                .andExpect(status().isOk())
                 .andExpect(cookie().exists(CookieUtil.ACCESS_TOKEN_COOKIE))
                 .andExpect(cookie().exists(CookieUtil.REFRESH_TOKEN_COOKIE))
                 .andReturn();
@@ -948,7 +973,7 @@ class AuthControllerIntegrationTest {
         mockMvc.perform(post("/auth/refresh").cookie(refresh)).andExpect(status().isUnauthorized());
         mockMvc.perform(get("/users/me/session").cookie(access)).andExpect(status().isUnauthorized());
         mockMvc.perform(post("/auth/refresh").cookie(sibling.getResponse().getCookie(CookieUtil.REFRESH_TOKEN_COOKIE)))
-                .andExpect(status().isNoContent());
+                .andExpect(status().isOk());
     }
 
     @Test
@@ -1071,7 +1096,7 @@ class AuthControllerIntegrationTest {
 
                 MvcResult started = winner.get(12, TimeUnit.SECONDS);
                 MvcResult ended = contender.get(12, TimeUnit.SECONDS);
-                assertThat(started.getResponse().getStatus()).isEqualTo(204);
+                assertThat(started.getResponse().getStatus()).isEqualTo(refreshFirst ? 200 : 204);
                 assertThat(ended.getResponse().getStatus()).isEqualTo(refreshFirst ? 204 : 401);
                 assertThat(activeSessionCount()).isEqualTo(before - 1);
 
@@ -1164,7 +1189,7 @@ class AuthControllerIntegrationTest {
                 .andExpect(status().isNoContent());
 
         mockMvc.perform(post("/auth/refresh").cookie(userBRefreshCookie))
-                .andExpect(status().isNoContent());
+                .andExpect(status().isOk());
     }
 
     @Test

@@ -669,8 +669,11 @@ paths:
         de Path=/api/v1/auth/refresh para Path=/api/v1/auth na renovação.
       security: []
       responses:
-        "204":
-          description: Sessão renovada; novos cookies de access e refresh token emitidos
+        "200":
+          description: Sessão renovada. Retorna a identidade da sessão e emite novos cookies de acesso, renovação e CSRF.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SessionIdentityDTO" }
         "401":
           description: Refresh token ausente, inválido, expirado ou revogado
         "429":
