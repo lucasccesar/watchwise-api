@@ -25,6 +25,16 @@ import java.util.UUID;
 
 public interface DiaryEntryService {
 
+    Page<DiaryEntryResponseDTO> getDiaryEntries(
+            UUID viewerId, UUID userId, Integer year, Integer pageNumber, Integer pageSize, ContentType type,
+            LocalDate dateFrom, LocalDate dateTo, Boolean hasReview, String seriesTmdbId, Integer score,
+            Integer scoreFrom, Integer scoreTo, DiaryEntrySort sortBy, boolean theaterOnly);
+
+    Page<DiaryTimelineResponseItemDTO> getDiaryTimeline(
+            UUID viewerId, UUID userId, Integer year, Integer pageNumber, Integer pageSize, ContentType type,
+            LocalDate dateFrom, LocalDate dateTo, Boolean hasReview, String seriesTmdbId, Integer score,
+            Integer scoreFrom, Integer scoreTo, DiaryEntrySort sortBy, boolean theaterOnly);
+
     Page<DiaryEntryResponseDTO> getDiaryEntries(UUID viewerId, UUID userId, Integer year, Integer pageNumber, Integer pageSize,
             ContentType type, LocalDate dateFrom, LocalDate dateTo, Boolean hasReview, String seriesTmdbId, Integer score);
 

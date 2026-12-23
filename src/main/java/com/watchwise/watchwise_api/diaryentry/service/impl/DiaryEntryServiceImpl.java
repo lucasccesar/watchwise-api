@@ -90,6 +90,8 @@ import com.watchwise.watchwise_api.diarycompletion.service.CompletionCalculator;
 import com.watchwise.watchwise_api.diarycompletion.service.CompletionScopeLoader;
 import com.watchwise.watchwise_api.follower.entity.FollowStatus;
 import com.watchwise.watchwise_api.follower.repository.FollowerRepository;
+import com.watchwise.watchwise_api.follower.service.ViewerFollowStatusReader;
+import com.watchwise.watchwise_api.user.dto.ViewerFollowStatus;
 import com.watchwise.watchwise_api.like.service.LikeService;
 import com.watchwise.watchwise_api.seriesprogress.repository.SeriesProgressReadRepository;
 import com.watchwise.watchwise_api.seriesprogress.service.SeriesProgressAssembler;
@@ -165,6 +167,7 @@ public class DiaryEntryServiceImpl implements DiaryEntryService {
     private final ContentCardAssembler contentCardAssembler;
     private final UserContentPosterService userContentPosterService;
     private final FollowerRepository followerRepository;
+    private final ViewerFollowStatusReader viewerFollowStatusReader;
     private final DiaryEntryMapper diaryEntryMapper;
     private final UserMapper userMapper;
     private final UserContentMutationLock userContentMutationLock;
@@ -235,6 +238,16 @@ public class DiaryEntryServiceImpl implements DiaryEntryService {
             UUID viewerId, UUID userId, Integer year, Integer pageNumber, Integer pageSize,
             ContentType type, LocalDate dateFrom, LocalDate dateTo, Boolean hasReview,
             String seriesTmdbId, Integer score, Integer scoreFrom, Integer scoreTo, DiaryEntrySort sortBy) {
+        return getDiaryEntries(viewerId, userId, year, pageNumber, pageSize, type, dateFrom, dateTo, hasReview,
+                seriesTmdbId, score, scoreFrom, scoreTo, sortBy, false);
+    }
+
+    @Override
+    public Page<DiaryEntryResponseDTO> getDiaryEntries(
+            UUID viewerId, UUID userId, Integer year, Integer pageNumber, Integer pageSize,
+            ContentType type, LocalDate dateFrom, LocalDate dateTo, Boolean hasReview,
+            String seriesTmdbId, Integer score, Integer scoreFrom, Integer scoreTo, DiaryEntrySort sortBy,
+            boolean theaterOnly) {
         DiaryEntrySort effectiveSort = sortBy == null ? DiaryEntrySort.NEWEST : sortBy;
         validateScoreRange(score, scoreFrom, scoreTo);
 
@@ -256,7 +269,7 @@ public class DiaryEntryServiceImpl implements DiaryEntryService {
         PageRequest pageRequest = pageRequestFactory.build(pageNumber, pageSize);
         Page<DiaryEntry> entries = diaryEntryReadRepository.findPage(
                 new DiaryEntrySearchCriteria(userId, type, effectiveDateFrom, effectiveDateTo, hasReview,
-                        normalizedSeriesTmdbId, score, scoreFrom, scoreTo),
+                        normalizedSeriesTmdbId, score, scoreFrom, scoreTo, theaterOnly),
                 effectiveSort, pageRequest);
 
         return enrichDiaryPage(viewerId, userId, target, entries);
@@ -267,6 +280,16 @@ public class DiaryEntryServiceImpl implements DiaryEntryService {
             UUID viewerId, UUID userId, Integer year, Integer pageNumber, Integer pageSize,
             ContentType type, LocalDate dateFrom, LocalDate dateTo, Boolean hasReview,
             String seriesTmdbId, Integer score, Integer scoreFrom, Integer scoreTo, DiaryEntrySort sortBy) {
+        return getDiaryTimeline(viewerId, userId, year, pageNumber, pageSize, type, dateFrom, dateTo, hasReview,
+                seriesTmdbId, score, scoreFrom, scoreTo, sortBy, false);
+    }
+
+    @Override
+    public Page<DiaryTimelineResponseItemDTO> getDiaryTimeline(
+            UUID viewerId, UUID userId, Integer year, Integer pageNumber, Integer pageSize,
+            ContentType type, LocalDate dateFrom, LocalDate dateTo, Boolean hasReview,
+            String seriesTmdbId, Integer score, Integer scoreFrom, Integer scoreTo, DiaryEntrySort sortBy,
+            boolean theaterOnly) {
         DiaryEntrySort effectiveSort = sortBy == null ? DiaryEntrySort.NEWEST : sortBy;
         validateScoreRange(score, scoreFrom, scoreTo);
 
@@ -287,7 +310,8 @@ public class DiaryEntryServiceImpl implements DiaryEntryService {
         Integer effectiveScoreMin = scoreFrom != null ? scoreFrom : score;
         Integer effectiveScoreMax = scoreTo != null ? scoreTo : score;
         DiaryViewFilter filter = new DiaryViewFilter(type, effectiveDateFrom, effectiveDateTo,
-                effectiveScoreMin, effectiveScoreMax, hasReview, normalizedSeriesTmdbId, null, effectiveSort);
+                effectiveScoreMin, effectiveScoreMax, hasReview, normalizedSeriesTmdbId,
+                null, effectiveSort, theaterOnly);
         Page<DiaryViewRepository.DiaryViewKey> timeline = diaryViewService.getTimelineKeys(
                 viewerId, userId, filter, pageNumber, pageSize);
         if (timeline.isEmpty()) {
@@ -1113,7 +1137,11 @@ public class DiaryEntryServiceImpl implements DiaryEntryService {
                 .toList();
         Map<UUID, ReviewCardPresentation> cardsByReviewId = assembleReviewCards(
                 viewerId, reviews, includeSeriesPresentation);
+        var followStatuses = viewerFollowStatusReader.read(viewerId, reviews.stream()
+                .map(ContentReviewResponseDTO::userId).toList());
         reviews = reviews.stream()
+                .map(review -> review.withViewerFollowStatus(
+                        followStatuses.getOrDefault(review.userId(), ViewerFollowStatus.NONE)))
                 .map(review -> {
                     ReviewCardPresentation presentation = cardsByReviewId.get(review.id());
                     if (presentation == null) return review;

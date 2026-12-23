@@ -7,6 +7,7 @@ import com.watchwise.watchwise_api.common.security.RequestThrottler;
 import com.watchwise.watchwise_api.content.entity.ContentType;
 import com.watchwise.watchwise_api.diaryentry.dto.ContentReviewResponseDTO;
 import com.watchwise.watchwise_api.diaryentry.dto.DiaryReviewFilter;
+import com.watchwise.watchwise_api.diaryentry.dto.DiaryPageWithSummaryDTO;
 import com.watchwise.watchwise_api.diaryentry.dto.DiaryBulkDeleteDTO;
 import com.watchwise.watchwise_api.diaryentry.dto.DiaryEntryBulkCreationDTO;
 import com.watchwise.watchwise_api.diaryentry.dto.DiaryEntryCreationDTO;
@@ -28,6 +29,7 @@ import com.watchwise.watchwise_api.diaryentry.repository.DiaryEntrySort;
 import com.watchwise.watchwise_api.diaryentry.service.DiaryEntryService;
 import com.watchwise.watchwise_api.diaryentry.service.DiaryViewService;
 import com.watchwise.watchwise_api.seriesprogress.repository.SeriesProgressReadRepository;
+import com.watchwise.watchwise_api.summary.service.SummaryService;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.beans.factory.annotation.Value;
@@ -50,6 +52,7 @@ public class DiaryEntryController {
     private final DiaryEntryService diaryEntryService;
     private final DiaryViewService diaryViewService;
     private final RequestThrottler requestThrottler;
+    private final SummaryService summaryService;
 
     @Value("${app.rate-limit.diary-action.max-requests}")
     private int diaryActionMaxRequests;
@@ -94,19 +97,26 @@ public class DiaryEntryController {
             @RequestParam(required = false) Integer score,
             @RequestParam(required = false) Integer scoreFrom,
             @RequestParam(required = false) Integer scoreTo,
-            @RequestParam(required = false, defaultValue = "NEWEST") DiaryEntrySort sortBy
+            @RequestParam(required = false, defaultValue = "NEWEST") DiaryEntrySort sortBy,
+            @RequestParam(defaultValue = "false") boolean theaterOnly,
+            @RequestParam(defaultValue = "false") boolean includeSummary
     ) {
         if (!includeCompletions) {
-            Page<DiaryEntryResponseDTO> entries = diaryEntryService.getDiaryEntries(
+            Page<DiaryEntryResponseDTO> entries = theaterOnly ? diaryEntryService.getDiaryEntries(
+                    getCurrentUserId(), userId, year, page, size, type, dateFrom, dateTo, hasReview, seriesTmdbId,
+                    score, scoreFrom, scoreTo, sortBy, true) : diaryEntryService.getDiaryEntries(
                     getCurrentUserId(), userId, year, page, size, type, dateFrom, dateTo, hasReview, seriesTmdbId,
                     score, scoreFrom, scoreTo, sortBy);
             String backdropPath = entries.isEmpty() || entries.getContent().get(0).card() == null
                     ? null
                     : entries.getContent().get(0).card().backdropPath();
-            return ResponseEntity.ok(PageWithBackdropResponseDTO.of(entries, backdropPath));
+            return diaryResponse(userId, PageWithBackdropResponseDTO.of(entries, backdropPath),
+                    includeSummary && entries.getNumber() == 0);
         }
 
-        Page<DiaryTimelineResponseItemDTO> entries = diaryEntryService.getDiaryTimeline(
+        Page<DiaryTimelineResponseItemDTO> entries = theaterOnly ? diaryEntryService.getDiaryTimeline(
+                getCurrentUserId(), userId, year, page, size, type, dateFrom, dateTo, hasReview, seriesTmdbId, score,
+                scoreFrom, scoreTo, sortBy, true) : diaryEntryService.getDiaryTimeline(
                 getCurrentUserId(), userId, year, page, size, type, dateFrom, dateTo, hasReview, seriesTmdbId, score,
                 scoreFrom, scoreTo, sortBy);
         String backdropPath = null;
@@ -120,7 +130,15 @@ public class DiaryEntryController {
                         : completion.card() == null ? null : completion.card().backdropPath();
             }
         }
-        return ResponseEntity.ok(PageWithBackdropResponseDTO.of(entries, backdropPath));
+        return diaryResponse(userId, PageWithBackdropResponseDTO.of(entries, backdropPath),
+                includeSummary && entries.getNumber() == 0);
+    }
+
+    public ResponseEntity<?> getDiaryEntries(UUID userId, boolean includeCompletions, Integer year, Integer page,
+            Integer size, ContentType type, LocalDate dateFrom, LocalDate dateTo, Boolean hasReview,
+            String seriesTmdbId, Integer score, Integer scoreFrom, Integer scoreTo, DiaryEntrySort sortBy) {
+        return getDiaryEntries(userId, includeCompletions, year, page, size, type, dateFrom, dateTo, hasReview,
+                seriesTmdbId, score, scoreFrom, scoreTo, sortBy, false, false);
     }
 
     @PostMapping("/users/{userId}/diary/batch")
@@ -146,7 +164,9 @@ public class DiaryEntryController {
             @RequestParam(required = false) Boolean watchedInTheater,
             @RequestParam(defaultValue = "NEWEST") DiaryEntrySort sortBy,
             @RequestParam(defaultValue = "false") boolean grouped,
-            @RequestParam(required = false) String cursor) {
+            @RequestParam(required = false) String cursor,
+            @RequestParam(defaultValue = "false") boolean theaterOnly,
+            @RequestParam(defaultValue = "false") boolean includeSummary) {
         boolean cursorGroupedView = grouped && !Boolean.TRUE.equals(hasReview);
         if (cursor != null && !cursorGroupedView) {
             throw new BadRequestException("cursor requires grouped=true and hasReview=false");
@@ -155,14 +175,20 @@ public class DiaryEntryController {
             throw new BadRequestException("Use cursor instead of page for grouped diary views");
         }
         DiaryViewFilter filter = new DiaryViewFilter(type, dateStart, dateEnd, scoreMin, scoreMax, hasReview,
-                seriesTmdbId, watchedInTheater, sortBy);
+                seriesTmdbId, theaterOnly ? null : watchedInTheater, sortBy, theaterOnly);
         if (cursorGroupedView) {
-            return ResponseEntity.ok(diaryViewService.getGroupedView(
-                    getCurrentUserId(), userId, filter, cursor, size));
+            return diaryResponse(userId, diaryViewService.getGroupedView(
+                    getCurrentUserId(), userId, filter, cursor, size), includeSummary && cursor == null);
         }
         Page<DiaryViewResponseItemDTO> view = diaryViewService.getView(
                 getCurrentUserId(), userId, filter, page, size, false);
-        return ResponseEntity.ok(PageResponseDTO.of(view));
+        return diaryResponse(userId, PageResponseDTO.of(view), includeSummary && view.getNumber() == 0);
+    }
+
+    private ResponseEntity<?> diaryResponse(UUID userId, Object page, boolean includeSummary) {
+        return ResponseEntity.ok(includeSummary
+                ? new DiaryPageWithSummaryDTO(page, summaryService.getDiaryReviewsSummary(getCurrentUserId(), userId))
+                : page);
     }
 
     /**

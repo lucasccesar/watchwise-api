@@ -5,6 +5,7 @@ import com.watchwise.watchwise_api.notification.dto.MarkAllNotificationsReadDTO;
 import com.watchwise.watchwise_api.notification.dto.NotificationPageViewDTO;
 import com.watchwise.watchwise_api.notification.dto.NotificationResponseDTO;
 import com.watchwise.watchwise_api.notification.service.NotificationService;
+import com.watchwise.watchwise_api.summary.service.SummaryService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.domain.Page;
 import org.springframework.http.ResponseEntity;
@@ -19,6 +20,7 @@ import java.util.UUID;
 public class NotificationController {
 
     private final NotificationService notificationService;
+    private final SummaryService summaryService;
 
     @GetMapping
     public ResponseEntity<PageResponseDTO<NotificationResponseDTO>> getNotifications(
@@ -36,8 +38,10 @@ public class NotificationController {
             @RequestParam(required = false) Integer page,
             @RequestParam(required = false) Integer size
     ) {
-        return ResponseEntity.ok(notificationService.getNotificationsView(
-                getCurrentUserId(), isRead, page, size));
+        UUID viewerId = getCurrentUserId();
+        var view = notificationService.getNotificationsView(viewerId, isRead, page, size);
+        return ResponseEntity.ok(view.withBackdropPath(
+                summaryService.getLatestWatchedBackdrop(viewerId).latestWatchedBackdropPath()));
     }
 
     @PatchMapping("/{notificationId}/read")

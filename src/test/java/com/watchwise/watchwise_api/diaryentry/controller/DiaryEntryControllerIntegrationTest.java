@@ -2322,6 +2322,31 @@ class DiaryEntryControllerIntegrationTest {
     // ---------- DELETE /diary/series/{seriesTmdbId} ----------
 
     @Test
+    void shouldFilterTheaterEventsAndIncludeSummaryOnlyOnTheFirstPage() throws Exception {
+        lenient().when(tmdbClient.getCardMetadata(any(), any())).thenReturn(new TmdbLookupResult.Unavailable<>());
+        RegisteredUser owner = registerUser("theaterdiary");
+        User entity = userRepository.findById(owner.id()).orElseThrow();
+        Content watched = persistContent("550", ContentType.MOVIE);
+        Content theater = persistContent("680", ContentType.MOVIE);
+        persistEntry(entity, watched);
+        DiaryEntry theaterEntry = persistEntry(entity, theater);
+        theaterEntry.setWatchedInTheater(true);
+        diaryEntryRepository.saveAndFlush(theaterEntry);
+
+        for (String suffix : List.of("", "/view")) {
+            mockMvc.perform(get("/users/{id}/diary" + suffix, owner.id()).cookie(owner.accessToken())
+                            .param("theaterOnly", "true").param("includeSummary", "true"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.totalElements").value(1))
+                    .andExpect(jsonPath("$.summary").isMap());
+            mockMvc.perform(get("/users/{id}/diary" + suffix, owner.id()).cookie(owner.accessToken())
+                            .param("page", "2").param("theaterOnly", "true").param("includeSummary", "true"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.summary").doesNotExist());
+        }
+    }
+
+    @Test
     void shouldDeleteOnlyTheOwnersRequestedSeasonAcrossAllPasses() throws Exception {
         RegisteredUser owner = registerUser("wipeseasonowner");
         RegisteredUser other = registerUser("wipeseasonother");

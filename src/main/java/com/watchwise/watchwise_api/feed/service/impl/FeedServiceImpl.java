@@ -55,6 +55,7 @@ import com.watchwise.watchwise_api.top5entry.dto.Top5EntryResponseDTO;
 import com.watchwise.watchwise_api.top5entry.mapper.Top5EntryMapper;
 import com.watchwise.watchwise_api.top5entry.repository.Top5EntryRepository;
 import com.watchwise.watchwise_api.user.dto.UserPreviewDTO;
+import com.watchwise.watchwise_api.user.dto.ViewerFollowStatus;
 import com.watchwise.watchwise_api.user.entity.User;
 import com.watchwise.watchwise_api.user.mapper.UserMapper;
 import com.watchwise.watchwise_api.user.repository.UserRepository;
@@ -458,13 +459,14 @@ public class FeedServiceImpl implements FeedService {
                         .filter(Objects::nonNull)
                         .map(content -> cardFor(content, cards))
                         .toList();
-        return new FeedItemViewDTO(item, contentCard, top5Preview, pickTargetCards,
+        return new FeedItemViewDTO(item.withViewerFollowStatus(ViewerFollowStatus.ACCEPTED),
+                contentCard, top5Preview, pickTargetCards,
                 seriesTitleFor(item, cards));
     }
 
     private ContentCoordinate episodeSeriesCoordinate(FeedItemDTO item) {
-        if (item.eventType() != FeedEventType.DIARY_ENTRY || item.content() == null
-                || item.content().type() != ContentType.EPISODE
+        if (item.content() == null
+                || (item.content().type() != ContentType.EPISODE && item.content().type() != ContentType.SEASON)
                 || item.content().seriesTmdbId() == null || item.content().seriesTmdbId().isBlank()) {
             return null;
         }

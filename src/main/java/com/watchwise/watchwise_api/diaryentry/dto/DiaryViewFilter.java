@@ -14,7 +14,14 @@ public record DiaryViewFilter(
         Boolean hasReview,
         String seriesTmdbId,
         Boolean watchedInTheater,
-        DiaryEntrySort sortBy) {
+        DiaryEntrySort sortBy,
+        boolean theaterOnly) {
+
+    public DiaryViewFilter(ContentType type, LocalDate dateStart, LocalDate dateEnd, Integer scoreMin,
+            Integer scoreMax, Boolean hasReview, String seriesTmdbId, Boolean watchedInTheater,
+            DiaryEntrySort sortBy) {
+        this(type, dateStart, dateEnd, scoreMin, scoreMax, hasReview, seriesTmdbId, watchedInTheater, sortBy, false);
+    }
 
     public DiaryViewFilter(ContentType type, LocalDate dateStart, LocalDate dateEnd,
             Integer scoreMin, Integer scoreMax, Boolean hasReview) {

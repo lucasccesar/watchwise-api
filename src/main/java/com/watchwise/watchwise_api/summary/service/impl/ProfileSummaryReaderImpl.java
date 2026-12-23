@@ -79,10 +79,15 @@ public class ProfileSummaryReaderImpl implements ProfileSummaryReader {
         snapshot = enrichVisualCards(viewerId, userId, target, snapshot);
         ProfileHighlightsDTO highlights = resolveHighlights(userId, snapshot);
         RatingsSummaryDTO ratingsSummary = buildRatingsSummary(snapshot.ratingsDistribution());
+        String heroBackdrop = Stream.of(snapshot.recentActivity().stream().map(RecentActivityItemDTO::card),
+                        snapshot.recentEpisodes().stream().map(ProfileDiaryPreviewDTO::card),
+                        snapshot.recentReviews().stream().map(ProfileDiaryPreviewDTO::card))
+                .flatMap(stream -> stream).filter(Objects::nonNull).map(ContentCardDTO::backdropPath)
+                .filter(Objects::nonNull).findFirst().orElse(null);
 
         return new SummaryResponseDTO(snapshot.watchTime(), highlights, snapshot.genreCounts(), ratingsSummary,
                 snapshot.ratingsDistribution(), snapshot.recentEpisodes(), snapshot.recentReviews(),
-                snapshot.recentActivity(), snapshot.top5(), snapshot.episodeRatings());
+                snapshot.recentActivity(), snapshot.top5(), snapshot.episodeRatings(), heroBackdrop);
     }
 
     private ProfileSummaryDataReader.Snapshot enrichVisualCards(
@@ -204,7 +209,7 @@ public class ProfileSummaryReaderImpl implements ProfileSummaryReader {
                             preview.watchedDate(), preview.activityDate(), preview.watchNumber(),
                             card == null ? preview.customPosterUrl() : card.customPosterUrl(),
                             preview.watchedWith(), card, preview.likesCount(), preview.likedByMe(),
-                            seriesCard == null ? preview.seriesTitle() : seriesCard.title());
+                            seriesCard == null ? preview.seriesTitle() : seriesCard.title(), preview.comment());
                 })
                 .toList();
     }
@@ -219,7 +224,7 @@ public class ProfileSummaryReaderImpl implements ProfileSummaryReader {
                 card.seasonNumber(), card.episodeNumber(), card.title(), posterPath, card.backdropPath(),
                 card.customPosterUrl(), card.releaseDate(), card.releaseYear(), card.tmdbVoteAverage(),
                 card.runtimeMinutes(), card.totalRuntimeMinutes(), card.numberOfSeasons(),
-                card.numberOfEpisodes(), card.genres(), card.stats(), card.viewerState(), previewStatus);
+                card.numberOfEpisodes(), card.genres(), card.stats(), card.viewerState(), previewStatus, card.stillPath());
     }
 
     private List<RecentActivityItemDTO> addCardsToActivity(

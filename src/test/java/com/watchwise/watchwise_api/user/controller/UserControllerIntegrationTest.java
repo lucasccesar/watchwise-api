@@ -1474,6 +1474,8 @@ class UserControllerIntegrationTest {
                         "requester10", "requester9", "requester8", "requester7", "requester6", "requester5", "requester4", "requester3", "requester2", "requester1")))
                 .andExpect(jsonPath("$.privacy.blockedUsersCount").value(11))
                 .andExpect(jsonPath("$.privacy.blockedUsers.length()").value(10))
+                .andExpect(jsonPath("$.privacy.pendingFollowRequests[0].createdAt").isNotEmpty())
+                .andExpect(jsonPath("$.privacy.blockedUsers[0].createdAt").isNotEmpty())
                 .andExpect(jsonPath("$.privacy.blockedUsers[*].username", org.hamcrest.Matchers.contains(
                         "blocked10", "blocked9", "blocked8", "blocked7", "blocked6", "blocked5", "blocked4", "blocked3", "blocked2", "blocked1")))
                 .andExpect(jsonPath("$.contentPreferences.preferredLanguage").value("pt-BR"))

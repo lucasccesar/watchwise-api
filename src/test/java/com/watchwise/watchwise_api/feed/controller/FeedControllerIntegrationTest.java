@@ -637,6 +637,7 @@ class FeedControllerIntegrationTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.followingCount").value(1))
                 .andExpect(jsonPath("$.followedUsersPreview[0].username").value("feedviewfollowed"))
+                .andExpect(jsonPath("$.content[0].user.viewerFollowStatus").value("ACCEPTED"))
                 .andExpect(jsonPath("$.content[0].eventType").value("TOP5_UPDATE"))
                 .andExpect(jsonPath("$.content[0].top5Preview.entries.length()").value(1))
                 .andExpect(jsonPath("$.content[0].top5Preview.cards.length()").value(1))

@@ -621,7 +621,8 @@ class SummaryControllerIntegrationTest {
         persistFollow(viewer.id(), target.id(), FollowStatus.ACCEPTED);
 
         mockMvc.perform(getSummaryRequest(viewer, target.id()).param("type", "MOVIE"))
-                .andExpect(status().isOk());
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.heroBackdropPath").value(org.hamcrest.Matchers.nullValue()));
     }
 
     @Test

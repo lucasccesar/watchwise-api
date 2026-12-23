@@ -21,6 +21,8 @@ import com.watchwise.watchwise_api.dropped.entity.DroppedEntry;
 import com.watchwise.watchwise_api.dropped.repository.DroppedEntryRepository;
 import com.watchwise.watchwise_api.follower.entity.FollowStatus;
 import com.watchwise.watchwise_api.follower.repository.FollowerRepository;
+import com.watchwise.watchwise_api.follower.service.ViewerFollowStatusReader;
+import com.watchwise.watchwise_api.user.dto.ViewerFollowStatus;
 import com.watchwise.watchwise_api.like.service.LikeService;
 import com.watchwise.watchwise_api.notification.entity.NotificationTargetType;
 import com.watchwise.watchwise_api.notification.service.SocialNotificationService;
@@ -59,6 +61,7 @@ public class CommentServiceImpl implements CommentService {
     private final PickRepository pickRepository;
     private final PicksTemplateRepository picksTemplateRepository;
     private final FollowerRepository followerRepository;
+    private final ViewerFollowStatusReader viewerFollowStatusReader;
     private final CommentMapper commentMapper;
     private final LikeService likeService;
     private final SocialNotificationService socialNotificationService;
@@ -158,7 +161,10 @@ public class CommentServiceImpl implements CommentService {
         List<UUID> commentIds = comments.getContent().stream().map(Comment::getId).toList();
         Set<UUID> likedCommentIds = likeService.getLikedCommentIds(viewerId, commentIds);
 
-        return comments.map(comment -> commentMapper.commentToResponseDto(comment, likedCommentIds.contains(comment.getId())));
+        var followStatuses = viewerFollowStatusReader.read(viewerId, comments.getContent().stream()
+                .map(comment -> comment.getUser().getId()).toList());
+        return comments.map(comment -> commentMapper.commentToResponseDto(comment, likedCommentIds.contains(comment.getId()))
+                .withViewerFollowStatus(followStatuses.getOrDefault(comment.getUser().getId(), ViewerFollowStatus.NONE)));
     }
 
     @Override

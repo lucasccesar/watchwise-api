@@ -4692,6 +4692,8 @@ paths:
         `dateFrom`/`dateTo` é `400`.
       parameters:
         - $ref: "#/components/parameters/userId"
+        - $ref: "#/components/parameters/diaryTheaterOnly"
+        - $ref: "#/components/parameters/includeDiarySummary"
         - name: includeCompletions
           in: query
           description: Inclui conclusões derivadas SERIES/SEASON na mesma paginação. false preserva a resposta apenas com eventos persistidos.
@@ -4802,6 +4804,8 @@ paths:
         Groups are never split; one same-series group may exceed 300 and is returned whole,
         alone if needed. Use nextCursor to continue.
       parameters:
+        - $ref: "#/components/parameters/diaryTheaterOnly"
+        - $ref: "#/components/parameters/includeDiarySummary"
         - name: grouped
           in: query
           description: Group adjacent same-series, watchNumber and effective-day items. When enabled and hasReview is not true, use cursor instead of page. Singletons retain their current shape.
@@ -4859,6 +4863,7 @@ paths:
                       - type: object
                         required: [content]
                         properties:
+                          summary: { $ref: "#/components/schemas/DiaryReviewsSummary" }
                           content:
                             type: array
                             items:
@@ -4870,6 +4875,7 @@ paths:
                       - type: object
                         required: [content]
                         properties:
+                          summary: { $ref: "#/components/schemas/DiaryReviewsSummary" }
                           content:
                             type: array
                             items:
@@ -6899,6 +6905,16 @@ components:
           schema: { $ref: "#/components/schemas/ImportApiError" }
 
   parameters:
+    diaryTheaterOnly:
+      name: theaterOnly
+      in: query
+      description: Quando true, inclui somente eventos marcados como assistidos no cinema.
+      schema: { type: boolean, default: false }
+    includeDiarySummary:
+      name: includeSummary
+      in: query
+      description: Quando true, inclui summary na primeira página ou na resposta sem cursor.
+      schema: { type: boolean, default: false }
     userListViewItemType:
       name: itemType
       in: query
@@ -7121,6 +7137,7 @@ components:
         - type: object
           required: [content, backdropPath]
           properties:
+            summary: { $ref: "#/components/schemas/DiaryReviewsSummary" }
             content:
               type: array
               items: { $ref: "#/components/schemas/DiaryEntry" }
@@ -7137,6 +7154,7 @@ components:
         - type: object
           required: [content, backdropPath]
           properties:
+            summary: { $ref: "#/components/schemas/DiaryReviewsSummary" }
             content:
               type: array
               items: { $ref: "#/components/schemas/DiaryTimelineResponseItem" }
@@ -7378,6 +7396,7 @@ components:
         da página (ver PublicUserProfileDTO para o perfil de um único
         usuário).
       properties:
+        viewerFollowStatus: { $ref: "#/components/schemas/ViewerFollowStatus" }
         id: { type: string, format: uuid }
         username: { type: string }
         name: { type: string }
@@ -7504,13 +7523,14 @@ components:
           items: { $ref: "#/components/schemas/SettingsUserPreviewDTO" }
     SettingsUserPreviewDTO:
       type: object
-      description: Somente identidade visual; nunca e-mail, credenciais, role ou dados de sessão.
-      required: [id, username, name, profilePicture]
+      description: Identidade visual e data da solicitação ou do bloqueio.
+      required: [id, username, name, profilePicture, createdAt]
       properties:
         id: { type: string, format: uuid }
         username: { type: string }
         name: { type: string }
         profilePicture: { type: string, format: uri, nullable: true }
+        createdAt: { type: string, format: date-time }
     SettingsContentPreferencesDTO:
       type: object
       required: [preferredLanguage, preferredRegion]
@@ -7582,6 +7602,11 @@ components:
             ISO 3166-1 alpha-2. Mesma validação em duas camadas de preferredLanguage — um código
             com o formato certo mas inexistente é rejeitado com 400.
 
+    ViewerFollowStatus:
+      type: string
+      enum: [SELF, ACCEPTED, PENDING, NONE]
+      description: Relação de follow do usuário autenticado com a pessoa exibida, quando resolvida.
+
     UserPreviewDTO:
       type: object
       description: >
@@ -7589,6 +7614,7 @@ components:
         email, descrição nem outros dados restritos, por isso pode ser
         retornada mesmo para perfis privados.
       properties:
+        viewerFollowStatus: { $ref: "#/components/schemas/ViewerFollowStatus" }
         id: { type: string, format: uuid }
         username: { type: string }
         profilePicture: { type: string, format: uri, nullable: true }
@@ -8098,8 +8124,9 @@ components:
 
     ProfileDiaryPreview:
       type: object
-      description: Prévia compacta de evento/review usada pelo Profile; não contém texto de review nem comentários, mas inclui contagem e estado de curtida.
+      description: Prévia compacta de evento ou resenha usada pelo perfil.
       properties:
+        comment: { type: string, nullable: true, description: Texto da resenha quando a prévia integra recentReviews. }
         id: { type: string, format: uuid }
         source:
           type: string
@@ -8169,6 +8196,7 @@ components:
         Resposta de GET /users/{userId}/summary, inteiramente escopada pelo type pedido
         (MOVIE ou SERIES) — ver descrição do endpoint.
       properties:
+        heroBackdropPath: { type: string, nullable: true, description: Caminho TMDB de um card recente do perfil quando disponível. }
         watchTime:
           type: object
           properties:
@@ -8854,6 +8882,7 @@ components:
         episodeNumber: { type: integer, nullable: true }
         title: { type: string, nullable: true }
         posterPath: { type: string, nullable: true, description: Raw TMDB file_path, such as /poster.jpg. }
+        stillPath: { type: string, nullable: true, description: Imagem do episódio disponível nos metadados TMDB do card. }
         backdropPath:
           type: string
           nullable: true
@@ -10792,6 +10821,7 @@ components:
     NotificationPageView:
       type: object
       properties:
+        backdropPath: { type: string, nullable: true, description: Imagem de fundo do último título assistido pelo usuário autenticado. }
         content:
           type: array
           items: { $ref: "#/components/schemas/NotificationView" }
@@ -11257,6 +11287,7 @@ components:
       type: object
       required: [date, releaseStatus, watchStatus, sources]
       properties:
+        card: { $ref: "#/components/schemas/ContentCard" }
         date: { type: string, format: date }
         eventType: { type: string, enum: [MOVIE, EPISODE, SEASON, SERIES] }
         releaseStatus: { type: string, enum: [RELEASED, UPCOMING] }

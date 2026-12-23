@@ -17,7 +17,17 @@ public record SummaryResponseDTO(
         List<ProfileDiaryPreviewDTO> recentReviews,
         List<RecentActivityItemDTO> recentActivity,
         List<ProfileTop5EntryDTO> top5,
-        EpisodeRatingsSummaryDTO episodeRatings) {
+        EpisodeRatingsSummaryDTO episodeRatings,
+        String heroBackdropPath) {
+
+    public SummaryResponseDTO(WatchTimeDTO watchTime, ProfileHighlightsDTO highlights, List<GenreCountDTO> genreCounts,
+            RatingsSummaryDTO ratingsSummary, List<RatingCountDTO> ratingsDistribution,
+            List<ProfileDiaryPreviewDTO> recentEpisodes, List<ProfileDiaryPreviewDTO> recentReviews,
+            List<RecentActivityItemDTO> recentActivity, List<ProfileTop5EntryDTO> top5,
+            EpisodeRatingsSummaryDTO episodeRatings) {
+        this(watchTime, highlights, genreCounts, ratingsSummary, ratingsDistribution, recentEpisodes,
+                recentReviews, recentActivity, top5, episodeRatings, null);
+    }
 
     public SummaryResponseDTO(
             WatchTimeDTO watchTime,

@@ -4,6 +4,7 @@ import com.watchwise.watchwise_api.content.dto.ContentCardDTO;
 import com.watchwise.watchwise_api.content.dto.ContentRefDTO;
 import com.watchwise.watchwise_api.contentreview.entity.ContentReview;
 import com.watchwise.watchwise_api.user.dto.UserPreviewDTO;
+import com.watchwise.watchwise_api.user.dto.ViewerFollowStatus;
 
 import java.time.LocalDate;
 import java.time.LocalDateTime;
@@ -34,6 +35,13 @@ public record ContentReviewResponseDTO(
         String seriesTitle,
         String seriesPosterPath
 ) {
+    public ContentReviewResponseDTO withViewerFollowStatus(ViewerFollowStatus status) {
+        return reviewer == null ? this : new ContentReviewResponseDTO(id, source, userId,
+                reviewer.withViewerFollowStatus(status), content, comment, score, watchedDate, watchNumber,
+                watchedInTheater, customPosterUrl, ignore, createdAt, updatedAt, likesCount, commentsCount,
+                likedByMe, watchedWith, card, seriesTitle, seriesPosterPath);
+    }
+
     public static ContentReviewResponseDTO fromDiary(DiaryEntryResponseDTO entry) {
         return fromDiary(entry, null);
     }

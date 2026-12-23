@@ -70,6 +70,14 @@ public interface FollowerRepository extends JpaRepository<Follower, UUID> {
     List<ViewerRelationRow> findViewerRelations(
             @Param("viewerId") UUID viewerId, @Param("targetIds") java.util.Collection<UUID> targetIds);
 
+    @Query("""
+            SELECT f.follower.id AS followerId, f.followed.id AS followedId, f.status AS status
+            FROM Follower f
+            WHERE f.follower.id = :viewerId AND f.followed.id IN :targetIds
+            """)
+    List<ViewerRelationRow> findOutgoingViewerRelations(
+            @Param("viewerId") UUID viewerId, @Param("targetIds") java.util.Collection<UUID> targetIds);
+
     interface UserCount {
         UUID getUserId();
         Long getCount();

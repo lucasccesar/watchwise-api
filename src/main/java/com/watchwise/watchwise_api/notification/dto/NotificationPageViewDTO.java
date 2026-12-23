@@ -10,6 +10,16 @@ public record NotificationPageViewDTO(
         int totalPages,
         boolean hasNext,
         long totalNotifications,
-        long unreadNotifications
+        long unreadNotifications,
+        String backdropPath
 ) {
+    public NotificationPageViewDTO(List<NotificationViewDTO> content, int page, int size, long totalElements,
+            int totalPages, boolean hasNext, long totalNotifications, long unreadNotifications) {
+        this(content, page, size, totalElements, totalPages, hasNext, totalNotifications, unreadNotifications, null);
+    }
+
+    public NotificationPageViewDTO withBackdropPath(String path) {
+        return new NotificationPageViewDTO(content, page, size, totalElements, totalPages, hasNext,
+                totalNotifications, unreadNotifications, path);
+    }
 }

@@ -164,6 +164,9 @@ import static org.mockito.Mockito.when;
 class DiaryEntryServiceImplTest {
 
     @Mock
+    private com.watchwise.watchwise_api.follower.service.ViewerFollowStatusReader viewerFollowStatusReader;
+
+    @Mock
     private DiaryEntryRepository diaryEntryRepository;
 
     @Mock
@@ -2171,7 +2174,8 @@ class DiaryEntryServiceImplTest {
         Page<ContentReviewResponseDTO> result = diaryEntryService.getReviewsForContent(lucasId, fightClub.getId(), 1, 10);
 
         assertThat(result.getContent()).singleElement().satisfies(review -> {
-            assertThat(review).isEqualTo(ContentReviewResponseDTO.fromDiary(dto, reviewer).withCard(card));
+            assertThat(review).isEqualTo(ContentReviewResponseDTO.fromDiary(dto, reviewer)
+                    .withViewerFollowStatus(com.watchwise.watchwise_api.user.dto.ViewerFollowStatus.NONE).withCard(card));
             assertThat(review.card()).isEqualTo(card);
             assertThat(review.comment()).isEqualTo("Great movie");
         });
@@ -2316,7 +2320,8 @@ class DiaryEntryServiceImplTest {
             assertThat(review.likesCount()).isEqualTo(2);
             assertThat(review.likedByMe()).isTrue();
             assertThat(review.score()).isNull();
-            assertThat(review.reviewer()).isEqualTo(new UserPreviewDTO(marinaId, "marina", "marina.png", true));
+            assertThat(review.reviewer()).isEqualTo(new UserPreviewDTO(marinaId, "marina", "marina.png", true)
+                    .withViewerFollowStatus(com.watchwise.watchwise_api.user.dto.ViewerFollowStatus.NONE));
         });
     }
 

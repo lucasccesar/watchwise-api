@@ -432,9 +432,9 @@ public class ContentCardAssembler {
         ContentCardSpec spec = data.spec();
         ContentCoordinate coordinate = spec.coordinate();
         TmdbCardMetadata metadata = data.metadata().metadata();
-        TmdbCardMetadata backdropMetadata = coordinate.type() == ContentType.EPISODE
-                ? data.seriesMetadata() == null ? null : data.seriesMetadata().metadata()
-                : metadata;
+        TmdbCardMetadata backdropMetadata = data.seriesMetadata() != null && data.seriesMetadata().metadata() != null
+                ? data.seriesMetadata().metadata()
+                : coordinate.type() == ContentType.EPISODE ? null : metadata;
         String title = spec.title() != null ? spec.title() : metadataValue(metadata, TmdbCardMetadata::title);
         String posterPath = spec.posterPath() != null
                 ? spec.posterPath()
@@ -493,7 +493,9 @@ public class ContentCardAssembler {
                 genres,
                 stats,
                 viewerState,
-                data.metadata().status());
+                data.metadata().status(),
+                coordinate.type() == ContentType.EPISODE
+                        ? TmdbImagePathBuilder.backdropPath(metadataValue(metadata, TmdbCardMetadata::posterPath)) : null);
     }
 
     private ContentCardStatsDTO toStats(UUID contentId, ContentStatsResponseDTO stats) {
@@ -537,7 +539,7 @@ public class ContentCardAssembler {
 
     private ContentCoordinate seriesCoordinateFor(ContentCardSpec spec) {
         ContentCoordinate coordinate = spec.coordinate();
-        return coordinate.type() == ContentType.EPISODE
+        return (coordinate.type() == ContentType.EPISODE || coordinate.type() == ContentType.SEASON)
                 && coordinate.seriesTmdbId() != null
                 && !coordinate.seriesTmdbId().isBlank()
                 ? new ContentCoordinate(ContentType.SERIES, coordinate.seriesTmdbId(), null, null, null)

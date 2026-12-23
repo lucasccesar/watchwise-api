@@ -119,6 +119,9 @@ public class DiaryEntryReadRepositoryImpl implements DiaryEntryReadRepository {
         if (criteria.scoreTo() != null) {
             predicates.add(builder.lessThanOrEqualTo(root.get("score"), criteria.scoreTo()));
         }
+        if (criteria.theaterOnly()) {
+            predicates.add(builder.isTrue(root.get("watchedInTheater")));
+        }
         return predicates;
     }
 

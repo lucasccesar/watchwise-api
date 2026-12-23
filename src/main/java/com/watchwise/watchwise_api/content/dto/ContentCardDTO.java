@@ -27,7 +27,8 @@ public record ContentCardDTO(
         List<String> genres,
         ContentCardStatsDTO stats,
         ContentCardViewerStateDTO viewerState,
-        ContentPreviewStatus previewStatus) {
+        ContentPreviewStatus previewStatus,
+        String stillPath) {
 
     public ContentCardDTO {
         genres = genres == null ? null : List.copyOf(genres);
@@ -37,14 +38,24 @@ public record ContentCardDTO(
         return new ContentCardDTO(contentId, type, tmdbId, seriesTmdbId, seasonNumber, episodeNumber,
                 title, posterPath, backdropPath, customPosterUrl, releaseDate, releaseYear, tmdbVoteAverage,
                 runtimeMinutes, totalRuntimeMinutes, numberOfSeasons, numberOfEpisodes, genres, stats,
-                viewerState, previewStatus);
+                viewerState, previewStatus, stillPath);
     }
 
     public ContentCardDTO withContentId(UUID contentId) {
         return new ContentCardDTO(contentId, type, tmdbId, seriesTmdbId, seasonNumber, episodeNumber,
                 title, posterPath, backdropPath, customPosterUrl, releaseDate, releaseYear, tmdbVoteAverage,
                 runtimeMinutes, totalRuntimeMinutes, numberOfSeasons, numberOfEpisodes, genres, stats,
-                viewerState, previewStatus);
+                viewerState, previewStatus, stillPath);
+    }
+
+    public ContentCardDTO(UUID contentId, ContentType type, String tmdbId, String seriesTmdbId, Integer seasonNumber,
+            Integer episodeNumber, String title, String posterPath, String backdropPath, String customPosterUrl,
+            LocalDate releaseDate, Integer releaseYear, Double tmdbVoteAverage, Integer runtimeMinutes,
+            Integer totalRuntimeMinutes, Integer numberOfSeasons, Integer numberOfEpisodes, List<String> genres,
+            ContentCardStatsDTO stats, ContentCardViewerStateDTO viewerState, ContentPreviewStatus previewStatus) {
+        this(contentId, type, tmdbId, seriesTmdbId, seasonNumber, episodeNumber, title, posterPath, backdropPath,
+                customPosterUrl, releaseDate, releaseYear, tmdbVoteAverage, runtimeMinutes, totalRuntimeMinutes,
+                numberOfSeasons, numberOfEpisodes, genres, stats, viewerState, previewStatus, null);
     }
 
     public ContentCardDTO(

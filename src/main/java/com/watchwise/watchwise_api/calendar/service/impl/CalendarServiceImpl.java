@@ -30,7 +30,13 @@ import com.watchwise.watchwise_api.common.tmdb.TmdbImagePathBuilder;
 import com.watchwise.watchwise_api.common.tmdb.TmdbLookupResult;
 import com.watchwise.watchwise_api.common.tmdb.TmdbLookupOrigin;
 import com.watchwise.watchwise_api.content.entity.ContentType;
+import com.watchwise.watchwise_api.content.dto.ContentCardDTO;
+import com.watchwise.watchwise_api.content.dto.ContentCardFieldSet;
+import com.watchwise.watchwise_api.content.dto.ContentPreviewStatus;
+import com.watchwise.watchwise_api.content.service.ContentCardSpec;
+import com.watchwise.watchwise_api.content.service.ContentCardContext;
 import com.watchwise.watchwise_api.content.service.ContentCoordinate;
+import com.watchwise.watchwise_api.content.service.impl.ContentCardAssembler;
 import com.watchwise.watchwise_api.content.service.impl.TmdbCardMetadataResolver;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
@@ -61,6 +67,7 @@ public class CalendarServiceImpl implements CalendarService {
     private final CalendarWatchedContentReader watchedContentReader;
     private final Clock clock;
     private final TmdbCardMetadataResolver tmdbCardMetadataResolver;
+    private final ContentCardAssembler contentCardAssembler;
     private final CalendarEventAssembler eventAssembler = new CalendarEventAssembler();
 
     @Autowired
@@ -71,7 +78,8 @@ public class CalendarServiceImpl implements CalendarService {
             CalendarScheduleSynchronizer scheduleSynchronizer,
             CalendarWatchedContentReader watchedContentReader,
             Clock clock,
-            TmdbCardMetadataResolver tmdbCardMetadataResolver) {
+            TmdbCardMetadataResolver tmdbCardMetadataResolver,
+            ContentCardAssembler contentCardAssembler) {
         this.interestReader = interestReader;
         this.snapshotStore = snapshotStore;
         this.scheduleProvider = scheduleProvider;
@@ -79,6 +87,15 @@ public class CalendarServiceImpl implements CalendarService {
         this.watchedContentReader = watchedContentReader;
         this.clock = clock;
         this.tmdbCardMetadataResolver = tmdbCardMetadataResolver;
+        this.contentCardAssembler = contentCardAssembler;
+    }
+
+    CalendarServiceImpl(CalendarInterestReader interestReader, CalendarScheduleSnapshotStore snapshotStore,
+            CalendarScheduleProvider scheduleProvider, CalendarScheduleSynchronizer scheduleSynchronizer,
+            CalendarWatchedContentReader watchedContentReader, Clock clock,
+            TmdbCardMetadataResolver tmdbCardMetadataResolver) {
+        this(interestReader, snapshotStore, scheduleProvider, scheduleSynchronizer, watchedContentReader, clock,
+                tmdbCardMetadataResolver, null);
     }
 
     CalendarServiceImpl(
@@ -99,6 +116,7 @@ public class CalendarServiceImpl implements CalendarService {
         List<CalendarEventDTO> events = eventAssembler.assemble(
                 assemblyInput(read, month, monthly.snapshots(), monthly.completeness(),
                         readWatchedKeys(userId, monthly.snapshots())));
+        events = enrichCards(events, read.interest());
         return new CalendarResponseDTO(
                 month,
                 read.interest().preferredRegion(),
@@ -109,6 +127,9 @@ public class CalendarServiceImpl implements CalendarService {
     private String resolveFirstBackdropPath(List<CalendarEventDTO> events, String language) {
         if (events.isEmpty() || tmdbCardMetadataResolver == null) {
             return null;
+        }
+        if (contentCardAssembler != null) {
+            return events.getFirst().card() == null ? null : events.getFirst().card().backdropPath();
         }
 
         ContentCoordinate coordinate = coordinateFor(events.get(0).content());
@@ -148,6 +169,37 @@ public class CalendarServiceImpl implements CalendarService {
         return value == null || value.isBlank();
     }
 
+    private List<CalendarEventDTO> enrichCards(List<CalendarEventDTO> events, CalendarInterest interest) {
+        if (events.isEmpty() || contentCardAssembler == null) {
+            return events;
+        }
+        List<ContentCardSpec> specs = events.stream().map(event -> coordinateFor(event.content()))
+                .filter(java.util.Objects::nonNull).distinct()
+                .map(coordinate -> new ContentCardSpec(coordinate, null, null, null, null)).toList();
+        Map<ContentCoordinate, ContentCardDTO> cards = contentCardAssembler.assemble(specs,
+                new ContentCardContext(interest.preferredLanguage(), interest.preferredRegion(), null, null),
+                Set.of(ContentCardFieldSet.BASIC_METADATA));
+        return events.stream().map(event -> event.withCard(eventCard(event, cards))).toList();
+    }
+
+    private ContentCardDTO eventCard(CalendarEventDTO event, Map<ContentCoordinate, ContentCardDTO> cards) {
+        ContentCoordinate coordinate = coordinateFor(event.content());
+        ContentCardDTO card = coordinate == null ? null : cards.get(coordinate);
+        String backdrop = card == null ? null : card.backdropPath();
+        return switch (event.content()) {
+            case MovieCalendarContentDTO movie -> card;
+            case SeriesCalendarContentDTO series -> card;
+            case SeasonCalendarContentDTO season -> new ContentCardDTO(null, ContentType.SEASON, null,
+                    season.seriesTmdbId(), season.seasonNumber(), null, season.title(), season.posterPath(), backdrop,
+                    null, event.date(), null, null, null, null, null, season.episodeCount(), null, null, null,
+                    ContentPreviewStatus.PARTIAL);
+            case EpisodeCalendarContentDTO episode -> new ContentCardDTO(null, ContentType.EPISODE, null,
+                    episode.seriesTmdbId(), episode.seasonNumber(), episode.episodeNumber(), episode.title(),
+                    episode.posterPath(), backdrop, null, event.date(), null, null, null, null, null, null,
+                    null, null, null, ContentPreviewStatus.PARTIAL, episode.stillPath());
+        };
+    }
+
     @Override
     public List<CalendarEventDTO> getUpcoming(UUID userId, int limit) {
         if (limit <= 0) {
@@ -157,10 +209,10 @@ public class CalendarServiceImpl implements CalendarService {
         LocalDate today = LocalDate.now(clock.withZone(ZoneId.systemDefault()));
         var upcoming = eventAssembler.selectUpcoming(today, read.snapshots(), read.interest().preferredRegion(),
                 read.interest().preferredLanguage(), read.completeness());
-        return eventAssembler.assembleUpcoming(
+        return enrichCards(eventAssembler.assembleUpcoming(
                 assemblyInput(read, YearMonth.from(today), upcoming.snapshots(), upcoming.completeness(),
                         readWatchedKeys(userId, upcoming.snapshots())),
-                today, limit);
+                today, limit), read.interest());
     }
 
     private CalendarReadResult readCalendar(UUID userId) {

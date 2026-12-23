@@ -219,6 +219,7 @@ class NotificationControllerIntegrationTest {
                 .andExpect(jsonPath("$.totalElements").value(1))
                 .andExpect(jsonPath("$.totalNotifications").value(2))
                 .andExpect(jsonPath("$.unreadNotifications").value(1))
+                .andExpect(jsonPath("$.backdropPath").value(org.hamcrest.Matchers.nullValue()))
                 .andExpect(jsonPath("$.page").value(1))
                 .andExpect(jsonPath("$.size").value(20));
     }

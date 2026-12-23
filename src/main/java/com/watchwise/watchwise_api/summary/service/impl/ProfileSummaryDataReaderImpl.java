@@ -322,7 +322,8 @@ public class ProfileSummaryDataReaderImpl implements ProfileSummaryDataReader {
             PreviewLikeMetadata likeMetadata) {
         List<ReviewPreviewCandidate> candidates = new ArrayList<>();
         for (DiaryEntry entry : Optional.ofNullable(diaryReviews).orElse(List.of())) {
-            ProfileDiaryPreviewDTO preview = toPreviews(List.of(entry), companions, likeMetadata).getFirst();
+            ProfileDiaryPreviewDTO preview = toPreviews(List.of(entry), companions, likeMetadata).getFirst()
+                    .withComment(entry.getComment());
             Instant orderAt = entry.getCreatedAt().atZone(ZoneId.systemDefault()).toInstant();
             candidates.add(new ReviewPreviewCandidate(preview, orderAt));
         }
@@ -354,7 +355,7 @@ public class ProfileSummaryDataReaderImpl implements ProfileSummaryDataReader {
                         List.of(),
                         null,
                         likeMetadata.contentReviewLikesCount().getOrDefault(review.getId(), 0),
-                        likeMetadata.likedContentReviewIds().contains(review.getId()));
+                        likeMetadata.likedContentReviewIds().contains(review.getId()), null, review.getComment());
                 candidates.add(new ReviewPreviewCandidate(preview, orderAt));
             }
         }

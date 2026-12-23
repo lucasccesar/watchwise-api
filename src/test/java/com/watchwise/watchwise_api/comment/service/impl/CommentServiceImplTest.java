@@ -66,6 +66,9 @@ import static org.mockito.Mockito.*;
 class CommentServiceImplTest {
 
     @Mock
+    private com.watchwise.watchwise_api.follower.service.ViewerFollowStatusReader viewerFollowStatusReader;
+
+    @Mock
     private CommentRepository commentRepository;
 
     @Mock

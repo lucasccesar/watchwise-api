@@ -36,8 +36,12 @@ public interface UserMapper {
             List<GenreCountDTO> genreCountsMovies, List<GenreCountDTO> genreCountsSeries, long followersCount,
             long followingCount);
 
+    @Mapping(target = "viewerFollowStatus", ignore = true)
+    @Mapping(target = "withViewerFollowStatus", ignore = true)
     UserPreviewDTO userToUserPreviewDto(User user);
 
+    @Mapping(target = "viewerFollowStatus", ignore = true)
+    @Mapping(target = "withViewerFollowStatus", ignore = true)
     PublicUserDTO userToPublicUserDto(User user);
 
     @Mapping(target = "viewerRelation", ignore = true)

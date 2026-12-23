@@ -24,6 +24,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.util.List;
+import java.time.LocalDateTime;
 import java.util.UUID;
 
 @Service
@@ -49,12 +50,13 @@ public class SettingsViewServiceImpl implements SettingsViewService {
             Page<Follower> pending = followerRepository.findByFollowedIdAndStatus(
                     currentUserId, FollowStatus.PENDING, previewPage);
             pendingCount = pending.getTotalElements();
-            pendingRequests = pending.getContent().stream().map(follow -> preview(follow.getFollower())).toList();
+            pendingRequests = pending.getContent().stream()
+                    .map(follow -> preview(follow.getFollower(), follow.getCreatedAt())).toList();
         }
 
         Page<UserBlock> blocks = userBlockRepository.findByBlockerIdOrderByCreatedAtDescIdDesc(currentUserId, previewPage);
         List<SettingsUserPreviewDTO> blockedUsers = blocks.getContent().stream()
-                .map(block -> preview(block.getBlocked())).toList();
+                .map(block -> preview(block.getBlocked(), block.getCreatedAt())).toList();
 
         return new SettingsViewDTO(
                 form.profile(),
@@ -83,7 +85,7 @@ public class SettingsViewServiceImpl implements SettingsViewService {
                 new SettingsAccountDTO(user.getEmail()));
     }
 
-    private SettingsUserPreviewDTO preview(User user) {
-        return new SettingsUserPreviewDTO(user.getId(), user.getUsername(), user.getName(), user.getProfilePicture());
+    private SettingsUserPreviewDTO preview(User user, LocalDateTime createdAt) {
+        return new SettingsUserPreviewDTO(user.getId(), user.getUsername(), user.getName(), user.getProfilePicture(), createdAt);
     }
 }

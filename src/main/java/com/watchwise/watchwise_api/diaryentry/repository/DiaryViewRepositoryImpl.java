@@ -107,6 +107,7 @@ public class DiaryViewRepositoryImpl implements DiaryViewRepository {
                 .addValue("hasReview", filter.hasReview(), Types.BOOLEAN)
                 .addValue("seriesTmdbId", filter.seriesTmdbId(), Types.VARCHAR)
                 .addValue("watchedInTheater", filter.watchedInTheater(), Types.BOOLEAN)
+                .addValue("theaterOnly", filter.theaterOnly(), Types.BOOLEAN)
                 .addValue("sortBy", filter.sortBy().name(), Types.VARCHAR);
         if (cursor != null) {
             parameters.addValue("cursorSortDate", cursor.sortDate(), Types.DATE)
@@ -259,6 +260,7 @@ public class DiaryViewRepositoryImpl implements DiaryViewRepository {
                 AND (:scoreMin IS NULL OR t.score >= :scoreMin)
                 AND (:scoreMax IS NULL OR t.score <= :scoreMax)
                 AND (:hasReview IS NULL OR t.has_review = :hasReview)
+                AND (NOT :theaterOnly OR t.watched_in_theater = TRUE)
                 """;
     }
 

@@ -314,6 +314,7 @@ class CommentControllerIntegrationTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.content[0].text").value("First"))
                 .andExpect(jsonPath("$.content[0].user.username").value("getcontentcommentsok"))
+                .andExpect(jsonPath("$.content[0].user.viewerFollowStatus").value("SELF"))
                 .andExpect(jsonPath("$.content[1].text").value("Second"))
                 .andExpect(jsonPath("$.totalElements").value(2));
     }

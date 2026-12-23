@@ -8,6 +8,7 @@ import com.watchwise.watchwise_api.pick.dto.PickPreviewDTO;
 import com.watchwise.watchwise_api.pickstemplate.dto.PicksTemplatePreviewDTO;
 import com.watchwise.watchwise_api.top5entry.dto.Top5EntryResponseDTO;
 import com.watchwise.watchwise_api.user.dto.UserPreviewDTO;
+import com.watchwise.watchwise_api.user.dto.ViewerFollowStatus;
 
 import java.time.LocalDateTime;
 import java.util.List;
@@ -32,6 +33,12 @@ public record FeedItemDTO(
         LocalDateTime createdAt,
         List<Top5EntryResponseDTO> top5
 ) {
+    public FeedItemDTO withViewerFollowStatus(ViewerFollowStatus status) {
+        return user == null ? this : new FeedItemDTO(eventType, id, user.withViewerFollowStatus(status), content,
+                top5Type, score, comment, likesCount, likedByMe, commentsCount, recentComments, watchedWith,
+                pick, picksTemplate, dailyGameResult, createdAt, top5);
+    }
+
 
     public FeedItemDTO(FeedEventType eventType, UUID id, UserPreviewDTO user, ContentRefDTO content,
             ContentType top5Type, Integer score, String comment, Integer likesCount, Boolean likedByMe,

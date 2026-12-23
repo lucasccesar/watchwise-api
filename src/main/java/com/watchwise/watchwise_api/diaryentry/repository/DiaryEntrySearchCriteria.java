@@ -14,6 +14,11 @@ public record DiaryEntrySearchCriteria(
         String seriesTmdbId,
         Integer score,
         Integer scoreFrom,
-        Integer scoreTo
+        Integer scoreTo,
+        boolean theaterOnly
 ) {
+    public DiaryEntrySearchCriteria(UUID userId, ContentType type, LocalDate dateFrom, LocalDate dateTo,
+            Boolean hasReview, String seriesTmdbId, Integer score, Integer scoreFrom, Integer scoreTo) {
+        this(userId, type, dateFrom, dateTo, hasReview, seriesTmdbId, score, scoreFrom, scoreTo, false);
+    }
 }
