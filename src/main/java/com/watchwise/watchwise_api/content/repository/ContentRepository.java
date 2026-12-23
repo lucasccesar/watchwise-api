@@ -45,6 +45,18 @@ public interface ContentRepository extends JpaRepository<Content, UUID>, Content
 
     List<Content> findByTypeAndTmdbIdIn(ContentType type, Collection<String> tmdbIds);
 
+    @Modifying
+    @Query(value = """
+            INSERT INTO contents (id, type, tmdb_id, runtime_minutes, genres, release_year, countries)
+            SELECT gen_random_uuid(), :type, reference."tmdbId", reference."runtimeMinutes",
+                   reference.genres, reference."releaseYear", reference.countries
+            FROM jsonb_to_recordset(CAST(:payload AS jsonb)) AS reference(
+                "tmdbId" text, "runtimeMinutes" integer, genres text[], "releaseYear" integer, countries text[])
+            ORDER BY reference."tmdbId"
+            ON CONFLICT DO NOTHING
+            """, nativeQuery = true)
+    void insertWholeTitleReferencesIfAbsent(@Param("type") String type, @Param("payload") String payload);
+
     List<Content> findByTypeAndSeriesTmdbIdAndSeasonNumberIn(
             ContentType type, String seriesTmdbId, Collection<Integer> seasonNumbers);
 

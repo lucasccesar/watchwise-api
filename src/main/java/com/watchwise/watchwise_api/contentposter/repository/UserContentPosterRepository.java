@@ -35,6 +35,18 @@ public interface UserContentPosterRepository extends JpaRepository<UserContentPo
             @Param("customPosterPath") String customPosterPath);
 
     @Modifying
+    @Query(value = """
+            INSERT INTO user_content_posters (id, user_id, content_id, custom_poster_url, created_at, updated_at)
+            SELECT gen_random_uuid(), :userId, CAST(poster.key AS uuid), poster.value, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP
+            FROM jsonb_each_text(CAST(:payload AS jsonb)) AS poster
+            ORDER BY poster.key
+            ON CONFLICT (user_id, content_id) DO UPDATE
+            SET custom_poster_url = EXCLUDED.custom_poster_url, updated_at = CURRENT_TIMESTAMP
+            WHERE user_content_posters.custom_poster_url IS DISTINCT FROM EXCLUDED.custom_poster_url
+            """, nativeQuery = true)
+    void upsertBatch(@Param("userId") UUID userId, @Param("payload") String payload);
+
+    @Modifying
     @Transactional
     @Query("""
             DELETE FROM UserContentPoster poster

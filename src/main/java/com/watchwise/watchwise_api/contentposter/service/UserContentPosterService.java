@@ -13,6 +13,8 @@ public interface UserContentPosterService {
 
     UserContentPosterResponseDTO upsert(UUID userId, UUID contentId, String customPosterPath);
 
+    void upsertKnownContentPosters(UUID userId, Map<UUID, String> pathsByContentId);
+
     void delete(UUID userId, UUID contentId);
 
     Map<UUID, String> findByUserAndContentIds(UUID userId, Collection<UUID> contentIds);

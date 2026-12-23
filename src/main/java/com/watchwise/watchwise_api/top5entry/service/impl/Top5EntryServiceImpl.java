@@ -4,6 +4,7 @@ import com.watchwise.watchwise_api.common.exception.BadRequestException;
 import com.watchwise.watchwise_api.common.exception.ConflictException;
 import com.watchwise.watchwise_api.common.exception.ForbiddenException;
 import com.watchwise.watchwise_api.common.exception.NotFoundException;
+import com.watchwise.watchwise_api.common.validation.TmdbPosterPathPolicy;
 import com.watchwise.watchwise_api.content.dto.ContentRefCreationDTO;
 import com.watchwise.watchwise_api.content.dto.ContentRefDTO;
 import com.watchwise.watchwise_api.content.entity.Content;
@@ -16,6 +17,7 @@ import com.watchwise.watchwise_api.follower.repository.FollowerRepository;
 import com.watchwise.watchwise_api.top5entry.dto.Top5EntryCreationDTO;
 import com.watchwise.watchwise_api.top5entry.dto.Top5EntryPatchDTO;
 import com.watchwise.watchwise_api.top5entry.dto.Top5EntryResponseDTO;
+import com.watchwise.watchwise_api.top5entry.dto.Top5ReplaceRequestDTO;
 import com.watchwise.watchwise_api.top5entry.entity.Top5Entry;
 import com.watchwise.watchwise_api.top5entry.mapper.Top5EntryMapper;
 import com.watchwise.watchwise_api.top5entry.repository.Top5EntryRepository;
@@ -30,7 +32,10 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDateTime;
+import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -60,6 +65,10 @@ public class Top5EntryServiceImpl implements Top5EntryService {
 
         assertCanViewTop5(viewerId, userId, target);
 
+        return readTop5(userId, type);
+    }
+
+    private List<Top5EntryResponseDTO> readTop5(UUID userId, ContentType type) {
         List<Top5EntryResponseDTO> entries = top5EntryReader.read(userId, type);
         Map<UUID, String> customPosterByContentId = loadPostersForOwner(userId, entries.stream()
                 .map(Top5EntryResponseDTO::content)
@@ -129,6 +138,58 @@ public class Top5EntryServiceImpl implements Top5EntryService {
         } catch (DataIntegrityViolationException e) {
             throw mapUniqueConstraintViolation(e);
         }
+    }
+
+    @Override
+    @Transactional
+    public List<Top5EntryResponseDTO> replaceEntries(UUID userId, ContentType type, Top5ReplaceRequestDTO request) {
+        validateType(type);
+        Map<String, String> postersByTmdbId = new LinkedHashMap<>();
+        for (Top5ReplaceRequestDTO.Item item : request.items()) {
+            String tmdbId = item.tmdbId().trim();
+            if (postersByTmdbId.containsKey(tmdbId)) {
+                throw new BadRequestException("Top 5 items must have distinct tmdbId values");
+            }
+            String posterUrl = item.customPosterUrl();
+            String posterPath = null;
+            if (posterUrl != null) {
+                String prefix = Top5ReplaceRequestDTO.POSTER_URL_PREFIX;
+                if (!posterUrl.startsWith(prefix + "/")) {
+                    throw new BadRequestException("customPosterUrl must be a TMDB w342 poster URL");
+                }
+                posterPath = posterUrl.substring(prefix.length());
+                if (!TmdbPosterPathPolicy.isValid(posterPath)) {
+                    throw new BadRequestException("customPosterUrl has an invalid TMDB poster path");
+                }
+            }
+            postersByTmdbId.put(tmdbId, posterPath);
+        }
+
+        Map<String, Content> references = contentService.getOrCreateWholeTitleReferences(type, postersByTmdbId.keySet());
+        lockUserForTop5Mutation(userId);
+        List<String> desiredOrder = List.copyOf(postersByTmdbId.keySet());
+        List<Top5Entry> existing = top5EntryRepository.findByUserIdAndTypeWithContentOrderByPositionAsc(userId, type);
+        List<String> currentOrder = existing.stream().map(entry -> entry.getContent().getTmdbId()).toList();
+        if (!currentOrder.equals(desiredOrder)) {
+            top5EntryRepository.deleteAllInBatch(existing);
+            User owner = userRepository.getReferenceById(userId);
+            LocalDateTime now = LocalDateTime.now().truncatedTo(ChronoUnit.MICROS);
+            List<Top5Entry> replacements = new ArrayList<>(desiredOrder.size());
+            for (int i = 0; i < desiredOrder.size(); i++) {
+                replacements.add(Top5Entry.builder().user(owner).type(type)
+                        .content(references.get(desiredOrder.get(i))).position(i + 1)
+                        .createdAt(now).updatedAt(now).build());
+            }
+            top5EntryRepository.saveAllAndFlush(replacements);
+        }
+        Map<UUID, String> posters = new LinkedHashMap<>();
+        postersByTmdbId.forEach((id, path) -> {
+            if (path != null) {
+                posters.put(references.get(id).getId(), path);
+            }
+        });
+        userContentPosterService.upsertKnownContentPosters(userId, posters);
+        return readTop5(userId, type);
     }
 
     @Override

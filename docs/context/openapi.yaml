@@ -1329,6 +1329,35 @@ paths:
         "404": { description: Usuário não encontrado }
 
   /users/me/top5/{type}:
+    put:
+      tags: [Top5]
+      summary: Substituir e ordenar o Top 5 do usuário autenticado
+      description: >
+        Substitui somente o Top 5 do tipo selecionado, em uma transação. As posições seguem
+        a ordem de items. A lista vazia remove todas as entradas do tipo. tmdbId é único
+        após remover espaços nas extremidades. Exige CSRF.
+      parameters:
+        - $ref: "#/components/parameters/top5Type"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/Top5ReplaceRequest" }
+      responses:
+        "200":
+          description: Top 5 substituído, em ordem de posição.
+          content:
+            application/json:
+              schema:
+                type: array
+                maxItems: 5
+                items: { $ref: "#/components/schemas/Top5Entry" }
+        "400": { description: Tipo ou item inválido, lista com mais de cinco entradas ou tmdbId repetido }
+        "401": { description: Não autenticado }
+        "403": { description: Cookie ou header CSRF ausente ou inválido }
+        "404": { description: Título não encontrado no TMDB }
+        "429": { description: Limite de ações atingido }
+        "502": { description: TMDB indisponível durante a validação }
     post:
       tags: [Top5]
       summary: Inserir um conteúdo no Top 5 do usuário autenticado
@@ -1337,7 +1366,7 @@ paths:
         baixo — o que estiver na posição 5 é removido do Top 5. position é opcional enquanto
         houver menos de 5 entradas (insere na próxima posição livre); se já houver 5, é
         obrigatório. Um conteúdo já presente no Top 5 não pode ser inserido de novo (409) —
-        não existe operação de "mover", só inserir/remover. Diferente de outros endpoints que
+        use PUT nesta rota para substituir a ordem. Diferente de outros endpoints que
         recebem conteúdo (comentários, itens de lista, diário), aqui basta o tmdbId: o type
         já vem fixado no path e só MOVIE/SERIES são aceitos, então os campos de
         SEASON/EPISODE de ContentRefCreation nunca se aplicariam a essa rota.
@@ -7469,11 +7498,31 @@ components:
         createdAt: { type: string, format: date-time }
         updatedAt: { type: string, format: date-time }
 
+    Top5ReplaceRequest:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          maxItems: 5
+          items:
+            type: object
+            required: [tmdbId]
+            properties:
+              tmdbId: { type: string, minLength: 1, maxLength: 20 }
+              customPosterUrl:
+                type: string
+                format: uri
+                nullable: true
+                maxLength: 2048
+                pattern: '^https://image\.tmdb\.org/t/p/w342/.+$'
+                description: URL do pôster TMDB. Omitir ou enviar null preserva o pôster existente. A resposta usa o caminho do arquivo.
+
     Top5EntryPatch:
       type: object
       description: >
-        The only editable field on an existing Top 5 entry — there is still no "move" operation,
-        matching insertEntry's existing insert/remove-only model. null means "leave unchanged".
+        The entry PATCH edits the custom poster. Use PUT on the collection to change ordering.
+        null means "leave unchanged".
       properties:
         customPosterUrl: { type: string, format: uri-reference, maxLength: 2048, pattern: '^/(?!/)(?!.*//)(?!.*\/$)(?!.*(?:^|/)\.{1,2}(?:/|$))(?!.*[?#\\\s\x00-\x1F\x7F-\x9F]).+$', nullable: true }
 

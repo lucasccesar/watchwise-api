@@ -5,6 +5,7 @@ import com.watchwise.watchwise_api.content.entity.MovieOrSeriesType;
 import com.watchwise.watchwise_api.top5entry.dto.Top5EntryCreationDTO;
 import com.watchwise.watchwise_api.top5entry.dto.Top5EntryPatchDTO;
 import com.watchwise.watchwise_api.top5entry.dto.Top5EntryResponseDTO;
+import com.watchwise.watchwise_api.top5entry.dto.Top5ReplaceRequestDTO;
 import com.watchwise.watchwise_api.top5entry.service.Top5EntryService;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
@@ -57,6 +58,13 @@ public class Top5EntryController {
     ) {
         top5EntryService.removeEntry(getCurrentUserId(), type.toContentType(), top5EntryId);
         return ResponseEntity.noContent().build();
+    }
+
+    @PutMapping("/me/top5/{type}")
+    public ResponseEntity<List<Top5EntryResponseDTO>> replaceEntries(
+            @PathVariable MovieOrSeriesType type, @Valid @RequestBody Top5ReplaceRequestDTO request) {
+        requestThrottler.checkAllowed(top5ActionKey(), top5ActionMaxRequests, Duration.ofMinutes(top5ActionWindowMinutes));
+        return ResponseEntity.ok(top5EntryService.replaceEntries(getCurrentUserId(), type.toContentType(), request));
     }
 
     @PatchMapping("/me/top5/{type}/{top5EntryId}")

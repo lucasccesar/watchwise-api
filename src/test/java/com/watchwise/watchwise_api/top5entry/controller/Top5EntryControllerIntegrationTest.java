@@ -61,6 +61,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -200,6 +201,68 @@ class Top5EntryControllerIntegrationTest {
                 .header("X-XSRF-TOKEN", actor.csrfToken().getValue())
                 .contentType(MediaType.APPLICATION_JSON)
                 .content(body);
+    }
+
+    @Test
+    void shouldReplaceTopFiveInOrderAndKeepRepeatAndEmptyRequestsIdempotent() throws Exception {
+        RegisteredUser owner = registerUser("top5replace", false);
+        RegisteredUser outsider = registerUser("top5other");
+        mockMvc.perform(insertRequest(owner, ContentType.MOVIE, "{\"tmdbId\":\"550\"}"))
+                .andExpect(status().isCreated());
+        mockMvc.perform(insertRequest(owner, ContentType.SERIES, "{\"tmdbId\":\"1399\"}"))
+                .andExpect(status().isCreated());
+        mockMvc.perform(insertRequest(outsider, ContentType.MOVIE, "{\"tmdbId\":\"550\"}"))
+                .andExpect(status().isCreated());
+        String items = """
+                {"items":[{"tmdbId":"603"},{"tmdbId":"550",
+                  "customPosterUrl":"https://image.tmdb.org/t/p/w342/poster.jpg"}]}
+                """;
+        var replacement = mockMvc.perform(replaceRequest(owner, items))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].position").value(1))
+                .andExpect(jsonPath("$[0].content.tmdbId").value("603"))
+                .andExpect(jsonPath("$[1].position").value(2))
+                .andExpect(jsonPath("$[1].content.tmdbId").value("550"))
+                .andExpect(jsonPath("$[1].customPosterUrl").value("/poster.jpg"))
+                .andReturn().getResponse().getContentAsString();
+        mockMvc.perform(replaceRequest(owner, items)).andExpect(status().isOk())
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.content().json(replacement));
+        mockMvc.perform(get("/users/{id}/top5/MOVIE", owner.id()).cookie(outsider.accessToken()))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(replaceRequest(owner, "{\"items\":[]}")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(0));
+        assertThat(top5EntryRepository.findByUserIdAndTypeOrderByPositionAsc(owner.id(), ContentType.SERIES)).hasSize(1);
+        assertThat(top5EntryRepository.findByUserIdAndTypeOrderByPositionAsc(outsider.id(), ContentType.MOVIE)).hasSize(1);
+    }
+
+    @Test
+    void shouldRejectMissingCsrfDuplicateAndOversizedReplacementWithoutChangingExistingEntries() throws Exception {
+        RegisteredUser owner = registerUser("top5invalid");
+        mockMvc.perform(insertRequest(owner, ContentType.MOVIE, "{\"tmdbId\":\"550\"}"))
+                .andExpect(status().isCreated());
+        mockMvc.perform(put("/users/me/top5/MOVIE").cookie(owner.accessToken())
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"items\":[]}"))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(put("/users/me/top5/MOVIE").cookie(owner.csrfToken())
+                        .header("X-XSRF-TOKEN", owner.csrfToken().getValue())
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"items\":[]}"))
+                .andExpect(status().isUnauthorized());
+        mockMvc.perform(replaceRequest(owner, "{\"items\":[{\"tmdbId\":\"550\"},{\"tmdbId\":\" 550 \"}]}"))
+                .andExpect(status().isBadRequest());
+        mockMvc.perform(replaceRequest(owner, """
+                {"items":[{"tmdbId":"1"},{"tmdbId":"2"},{"tmdbId":"3"},
+                          {"tmdbId":"4"},{"tmdbId":"5"},{"tmdbId":"6"}]}
+                """)).andExpect(status().isBadRequest());
+        mockMvc.perform(replaceRequest(owner,
+                "{\"items\":[{\"tmdbId\":\"550\",\"customPosterUrl\":\"https://example.com/poster.jpg\"}]}"))
+                .andExpect(status().isBadRequest());
+        assertThat(top5EntryRepository.findByUserIdAndTypeOrderByPositionAsc(owner.id(), ContentType.MOVIE)).hasSize(1);
+    }
+
+    private MockHttpServletRequestBuilder replaceRequest(RegisteredUser owner, String body) {
+        return put("/users/me/top5/MOVIE").cookie(owner.accessToken(), owner.csrfToken())
+                .header("X-XSRF-TOKEN", owner.csrfToken().getValue())
+                .contentType(MediaType.APPLICATION_JSON).content(body);
     }
 
     private MockHttpServletRequestBuilder removeRequest(RegisteredUser actor, ContentType type, UUID top5EntryId) {

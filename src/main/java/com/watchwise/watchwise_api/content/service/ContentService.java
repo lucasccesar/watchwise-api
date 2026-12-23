@@ -4,6 +4,10 @@ import com.watchwise.watchwise_api.common.tmdb.TmdbMovieFullDetails;
 import com.watchwise.watchwise_api.content.dto.ContentRefCreationDTO;
 import com.watchwise.watchwise_api.content.dto.ContentRefDTO;
 import com.watchwise.watchwise_api.content.entity.Content;
+import com.watchwise.watchwise_api.content.entity.ContentType;
+
+import java.util.Map;
+import java.util.Set;
 
 public interface ContentService {
 
@@ -19,4 +23,5 @@ public interface ContentService {
 
     ContentRefDTO getOrCreateReferenceFromVerifiedImport(ContentRefCreationDTO contentRefCreationDTO);
 
+    Map<String, Content> getOrCreateWholeTitleReferences(ContentType type, Set<String> tmdbIds);
 }

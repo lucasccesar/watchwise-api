@@ -24,14 +24,21 @@ import io.micrometer.common.util.StringUtils;
 import lombok.RequiredArgsConstructor;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
+import tools.jackson.databind.ObjectMapper;
 
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeParseException;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
+import java.util.function.Function;
+import java.util.stream.Collectors;
 
 @Service
 @RequiredArgsConstructor
@@ -41,6 +48,7 @@ public class ContentServiceImpl implements ContentService {
     private final ContentRepository contentRepository;
     private final NewTransactionExecutor newTransactionExecutor;
     private final TmdbClient tmdbClient;
+    private final ObjectMapper objectMapper;
 
     @Override
     public ContentRefDTO getOrCreateReference(ContentRefCreationDTO contentRefCreationDTO) {
@@ -117,6 +125,31 @@ public class ContentServiceImpl implements ContentService {
                 normalized.isSeasonFinale(), normalized.isSeriesFinale());
         return findExisting(normalized).map(contentMapper::contentToContentRefDto)
                 .orElseThrow(() -> new IllegalStateException("Verified import content reference was not persisted"));
+    }
+
+    @Override
+    @Transactional(propagation = Propagation.MANDATORY)
+    public Map<String, Content> getOrCreateWholeTitleReferences(ContentType type, Set<String> tmdbIds) {
+        if (type != ContentType.MOVIE && type != ContentType.SERIES) {
+            throw new BadRequestException("type must be MOVIE or SERIES");
+        }
+        if (tmdbIds.isEmpty()) {
+            return Map.of();
+        }
+        Map<String, Content> contents = contentRepository.findByTypeAndTmdbIdIn(type, tmdbIds).stream()
+                .collect(Collectors.toMap(Content::getTmdbId, Function.identity()));
+        List<ContentRefCreationDTO> missing = tmdbIds.stream()
+                .filter(id -> !contents.containsKey(id))
+                .map(id -> new ContentRefCreationDTO(id, type, null, null, null, null, null))
+                .map(reference -> resolveNewContentMetadata(reference, false).content())
+                .toList();
+        if (!missing.isEmpty()) {
+            contentRepository.insertWholeTitleReferencesIfAbsent(type.name(), objectMapper.writeValueAsString(missing));
+            Set<String> insertedIds = missing.stream().map(ContentRefCreationDTO::tmdbId).collect(Collectors.toSet());
+            contentRepository.findByTypeAndTmdbIdIn(type, insertedIds)
+                    .forEach(content -> contents.put(content.getTmdbId(), content));
+        }
+        return contents;
     }
 
     @Override

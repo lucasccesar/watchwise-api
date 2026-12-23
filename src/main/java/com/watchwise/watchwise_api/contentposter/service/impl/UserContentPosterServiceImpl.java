@@ -10,6 +10,7 @@ import com.watchwise.watchwise_api.contentposter.service.UserContentPosterServic
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.Collection;
 import java.util.LinkedHashSet;
@@ -23,6 +24,7 @@ public class UserContentPosterServiceImpl implements UserContentPosterService {
 
     private final UserContentPosterRepository userContentPosterRepository;
     private final ContentRepository contentRepository;
+    private final ObjectMapper objectMapper;
 
     @Override
     @Transactional
@@ -40,6 +42,15 @@ public class UserContentPosterServiceImpl implements UserContentPosterService {
                         poster.getCustomPosterUrl(),
                         poster.getUpdatedAt()))
                 .orElseThrow(() -> new IllegalStateException("User content poster was not persisted"));
+    }
+
+    @Override
+    @Transactional
+    public void upsertKnownContentPosters(UUID userId, Map<UUID, String> pathsByContentId) {
+        if (!pathsByContentId.isEmpty()) {
+            pathsByContentId.values().forEach(this::validatePosterPath);
+            userContentPosterRepository.upsertBatch(userId, objectMapper.writeValueAsString(pathsByContentId));
+        }
     }
 
     @Override
