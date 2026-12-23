@@ -2532,6 +2532,31 @@ class DiaryEntryControllerIntegrationTest {
     // ---------- POST /diary/bulk ----------
 
     @Test
+    void shouldLogSparseSpecialsWithoutTreatingTheFinaleNumberAsTheEpisodeCount() throws Exception {
+        RegisteredUser owner = registerUser("bulksparsespecials");
+        lenient().when(tmdbClient.getSeasonFullDetails(eq("1799"), eq(0), any())).thenReturn(foundSeason(0,
+                new TmdbEpisodeSummary(1, "First special", null, null, 30, null, null),
+                new TmdbEpisodeSummary(4, "Last special", null, null, 60, null, null)));
+        String request = """
+                {"content":{"type":"SEASON","seriesTmdbId":"1799","seasonNumber":0},"finaleEpisodeNumber":4}
+                """;
+
+        mockMvc.perform(bulkRequest(owner, request))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.events.length()").value(2))
+                .andExpect(jsonPath("$.events[0].entry.content.episodeNumber").value(1))
+                .andExpect(jsonPath("$.events[1].entry.content.episodeNumber").value(4))
+                .andExpect(jsonPath("$.completions").isEmpty());
+
+        List<Integer> savedEpisodes = jdbcTemplate.queryForList("""
+                SELECT c.episode_number FROM diary_entries d JOIN contents c ON c.id = d.content_id
+                WHERE d.user_id = ? AND c.series_tmdb_id = '1799' AND c.season_number = 0
+                ORDER BY c.episode_number
+                """, Integer.class, owner.id());
+        assertThat(savedEpisodes).containsExactly(1, 4);
+    }
+
+    @Test
     @DisplayName("[createDiaryEntriesInBulk] Should Create Only Episode Events - When Bulk-Logging A Complete Season")
     void shouldCreateOnlyEpisodeEventsWhenBulkLoggingACompleteSeason() throws Exception {
         RegisteredUser user = registerUser("bulkseasonuser");

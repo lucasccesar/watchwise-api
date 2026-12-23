@@ -1602,8 +1602,8 @@ public class DiaryEntryServiceImpl implements DiaryEntryService {
     private List<EpisodeWatch> toEpisodeWatches(List<DiaryEntry> history) {
         return history.stream()
                 .filter(entry -> entry.getContent().getType() == ContentType.EPISODE)
-                .filter(entry -> entry.getContent().getSeasonNumber() != null
-                        && entry.getContent().getEpisodeNumber() != null)
+                .filter(entry -> entry.getContent().getSeasonNumber() != null && entry.getContent().getSeasonNumber() > 0
+                        && entry.getContent().getEpisodeNumber() != null && entry.getContent().getEpisodeNumber() > 0)
                 .filter(entry -> entry.getWatchNumber() != null && entry.getWatchNumber() > 0)
                 .map(entry -> new EpisodeWatch(
                         entry.getId(),
@@ -2069,12 +2069,13 @@ public class DiaryEntryServiceImpl implements DiaryEntryService {
         TmdbSeasonFullDetails seasonDetails = seasonLookup.toOptional().orElseThrow(this::tmdbUnavailable);
         int finaleEpisodeNumber = resolveSeasonFinaleEpisodeNumber(seriesTmdbId, seasonNumber, explicitFinaleEpisodeNumber,
                 seasonDetails, cutoff);
-        if (finaleEpisodeNumber > MAX_BULK_EPISODES && finaleEpisodeNumber > realSeasonEpisodeCount(seasonDetails)) {
+        List<Integer> episodeNumbers = bulkEpisodeNumbers(seasonDetails, finaleEpisodeNumber, cutoff);
+        if (episodeNumbers.size() > MAX_BULK_EPISODES
+                && episodeNumbers.size() > knownEpisodeNumbers(seasonDetails).size()) {
             throw new BadRequestException("Season has more than " + MAX_BULK_EPISODES
                     + " episodes, exceeding the bulk log limit, and the requested episode count could not be verified against TMDB");
         }
 
-        List<Integer> episodeNumbers = bulkEpisodeNumbers(seasonDetails, finaleEpisodeNumber, cutoff);
         Map<Integer, List<Integer>> episodeNumbersBySeason = Map.of(seasonNumber, episodeNumbers);
         Map<Integer, Integer> finaleEpisodeNumbersBySeason = Map.of(seasonNumber, finaleEpisodeNumber);
         Map<Integer, Map<Integer, Integer>> runtimesBySeason = Map.of(
@@ -2204,8 +2205,12 @@ public class DiaryEntryServiceImpl implements DiaryEntryService {
                 .orElse(null);
     }
 
-    private int realSeasonEpisodeCount(TmdbSeasonFullDetails season) {
-        return season.episodes() == null ? 0 : season.episodes().size();
+    private List<Integer> knownEpisodeNumbers(TmdbSeasonFullDetails season) {
+        return season.episodes() == null ? List.of() : season.episodes().stream()
+                .filter(Objects::nonNull)
+                .map(TmdbEpisodeSummary::episodeNumber)
+                .filter(number -> number != null && number > 0)
+                .distinct().sorted().toList();
     }
 
     private int airedEpisodeCount(TmdbSeasonFullDetails season) {
@@ -2230,10 +2235,12 @@ public class DiaryEntryServiceImpl implements DiaryEntryService {
 
     private List<Integer> bulkEpisodeNumbers(TmdbSeasonFullDetails season, int finaleEpisodeNumber, LocalDate cutoff) {
         List<Integer> airedEpisodeNumbers = airedEpisodeNumbers(season, cutoff);
-        if (airedEpisodeNumbers.isEmpty()) {
-            return IntStream.rangeClosed(1, finaleEpisodeNumber).boxed().toList();
+        if (!airedEpisodeNumbers.isEmpty()) {
+            return airedEpisodeNumbers;
         }
-        return airedEpisodeNumbers.stream()
+        List<Integer> known = knownEpisodeNumbers(season);
+        return known.isEmpty() ? IntStream.rangeClosed(1, finaleEpisodeNumber).boxed().toList()
+                : known.stream()
                 .filter(episodeNumber -> episodeNumber <= finaleEpisodeNumber)
                 .toList();
     }
@@ -2243,14 +2250,6 @@ public class DiaryEntryServiceImpl implements DiaryEntryService {
                 .map(TmdbEpisodeSummary::airDate)
                 .map(this::parseTmdbDate)
                 .anyMatch(Objects::nonNull);
-    }
-
-    private boolean isEpisodeReleasedByCutoff(TmdbSeasonFullDetails season, Integer episodeNumber, LocalDate cutoff) {
-        if (episodeNumber == null) {
-            return false;
-        }
-        LocalDate airDate = episodeAirDate(season, episodeNumber);
-        return airDate != null && !airDate.isAfter(cutoff);
     }
 
     private LocalDate parseTmdbDate(String value) {
@@ -2270,29 +2269,19 @@ public class DiaryEntryServiceImpl implements DiaryEntryService {
 
     private int resolveSeasonFinaleEpisodeNumber(String seriesTmdbId, Integer seasonNumber, Integer explicitFinaleEpisodeNumber,
             TmdbSeasonFullDetails seasonDetails, LocalDate cutoff) {
-        Optional<Content> existingFinale = contentRepository
-                .findBySeriesTmdbIdAndSeasonNumberAndTypeAndIsSeasonFinaleTrue(seriesTmdbId, seasonNumber, ContentType.EPISODE);
-        boolean hasParseableEpisodeDates = hasParseableEpisodeAirDates(seasonDetails);
         List<Integer> airedEpisodeNumbers = airedEpisodeNumbers(seasonDetails, cutoff);
-        if (existingFinale.isPresent()) {
-            Integer existingEpisodeNumber = existingFinale.get().getEpisodeNumber();
-            LocalDate existingAirDate = episodeAirDate(seasonDetails, existingEpisodeNumber);
-            if (existingEpisodeNumber != null
-                    && (isEpisodeReleasedByCutoff(seasonDetails, existingEpisodeNumber, cutoff)
-                    || (!hasParseableEpisodeDates && existingAirDate == null))) {
-                if (!airedEpisodeNumbers.isEmpty()) {
-                    int latestAiredEpisodeNumber = airedEpisodeNumbers.get(airedEpisodeNumbers.size() - 1);
-                    return Math.max(existingEpisodeNumber, latestAiredEpisodeNumber);
-                }
-                return existingEpisodeNumber;
-            }
-        }
-
         if (!airedEpisodeNumbers.isEmpty()) {
-            return airedEpisodeNumbers.get(airedEpisodeNumbers.size() - 1);
+            return airedEpisodeNumbers.getLast();
         }
-        if (hasParseableEpisodeDates) {
+        if (hasParseableEpisodeAirDates(seasonDetails)) {
             throw new BadRequestException("No episodes in season " + seasonNumber + " have been released by " + cutoff);
+        }
+        Integer storedFinale = contentRepository
+                .findBySeriesTmdbIdAndSeasonNumberAndTypeAndIsSeasonFinaleTrue(
+                        seriesTmdbId, seasonNumber, ContentType.EPISODE)
+                .map(Content::getEpisodeNumber).orElse(null);
+        if (storedFinale != null) {
+            return storedFinale;
         }
 
         if (explicitFinaleEpisodeNumber == null) {
@@ -2301,12 +2290,15 @@ public class DiaryEntryServiceImpl implements DiaryEntryService {
         if (explicitFinaleEpisodeNumber < 1) {
             throw new BadRequestException("finaleEpisodeNumber for season " + seasonNumber + " must be greater than or equal to 1");
         }
-        int realSeasonEpisodeCount = realSeasonEpisodeCount(seasonDetails);
-        if (realSeasonEpisodeCount > 0 && explicitFinaleEpisodeNumber > realSeasonEpisodeCount) {
-            throw new BadRequestException("finaleEpisodeNumber for season " + seasonNumber + " exceeds the " + realSeasonEpisodeCount
+        List<Integer> known = knownEpisodeNumbers(seasonDetails);
+        if (!known.isEmpty() && explicitFinaleEpisodeNumber > known.getLast()) {
+            throw new BadRequestException("finaleEpisodeNumber for season " + seasonNumber + " exceeds the " + known.size()
                     + " episodes known by TMDB for this season");
         }
-        return explicitFinaleEpisodeNumber;
+        return known.isEmpty() ? explicitFinaleEpisodeNumber : known.reversed().stream()
+                .filter(number -> number <= explicitFinaleEpisodeNumber)
+                .findFirst().orElseThrow(() -> new BadRequestException(
+                        "No known episode in season " + seasonNumber + " is within the requested range"));
     }
 
     private WatchMutationResult bulkLogEpisode(UUID userId, String seriesTmdbId, Integer seasonNumber, int episodeNumber,

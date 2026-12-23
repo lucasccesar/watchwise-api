@@ -10143,15 +10143,15 @@ components:
         server tries to derive the value itself from TMDB first, and an explicit client value is used
         only as a fallback for when TMDB can't answer (an announced-but-unreleased season/series, or
         TMDB partially unavailable) — a client-supplied value never overrides a TMDB-derived one, even
-        when they differ. When the fallback value is actually used, it's validated against the real
-        episode/season count TMDB otherwise reports for that season/series (independent of air date)
-        and rejected with 400 if it exceeds it — this closes a gap where an explicit value used to be
+        when they differ. When the fallback value is used, an episode number is checked against the
+        highest known episode coordinate, and a season number against the known season count.
+        A fallback outside that range is rejected with 400 — this closes a gap where an explicit value used to be
         trusted with no upper bound of its own. A season/series whose derivation would land on 0 (TMDB
         has no episode/season aired yet) AND has no explicit fallback value supplied still fails with
         400, same message as before this field became optional. Soft cap of 2000 episodes per
         request (summed across every season for SERIES) — a request above that is rejected with 400
-        unless it matches TMDB's own reported episode count for the season/series (episodes()
-        array length for a SEASON request, number_of_episodes for a SERIES request), in which case
+        unless it is supported by TMDB's known episode coordinates for the season or reported
+        episode count for the series, in which case
         it is allowed through with no further cap, since a real, TMDB-verified show (e.g. a
         long-running soap opera) can genuinely exceed 2000 episodes. This only matters when
         finaleEpisodeNumber/seasonFinaleEpisodeNumbers are supplied explicitly above what TMDB's
@@ -10204,18 +10204,10 @@ components:
           maximum: 2000
           nullable: true
           description: >
-            SEASON only. If no existing finale episode Content exists (or it exists but was not yet
-            released by the effective cutoff, see the schema-level description above), the server
-            first tries to derive this from TMDB's season details as the count of episodes whose air
-            date is not after the effective cutoff — the same rule underlying
-            ContentDetailsDTO.seasons[].airedEpisodeCount when the cutoff is today, but stricter when
-            watchedDate is in the past (never from seasons[].episodeCount, TMDB's total episode
-            count, which can include unreleased episodes for a season still airing) —
-            when TMDB can answer, this derived value is used and any value supplied here is ignored.
-            An explicit value here is only used as a fallback when TMDB has no aired episode yet, and
-            in that case it's validated against the season's real episode count as known by TMDB
-            (episodes().size(), independent of air date) — a value exceeding it is rejected with 400.
-            Values below 1 are also rejected with 400.
+            SEASON only. TMDB episode numbers released by the cutoff determine the selected set
+            and its highest episode number. Without usable dates, the server uses a stored finale
+            or this explicit fallback. When TMDB supplies episode coordinates, the fallback cannot
+            exceed the highest known number and only known episodes in the selected range are logged.
         finaleSeasonNumber:
           type: integer
           minimum: 1
