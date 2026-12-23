@@ -1,6 +1,7 @@
 package com.watchwise.watchwise_api.userlist.controller;
 
 import com.watchwise.watchwise_api.userlist.dto.UserListItemBulkCreationDTO;
+import com.watchwise.watchwise_api.userlist.dto.UserListItemBulkDeleteDTO;
 import com.watchwise.watchwise_api.userlist.dto.UserListItemCreationDTO;
 import com.watchwise.watchwise_api.userlist.dto.UserListItemPatchDTO;
 import com.watchwise.watchwise_api.userlist.dto.UserListItemResponseDTO;
@@ -73,6 +74,19 @@ public class UserListItemController {
     @DeleteMapping("/{listId}/items/{itemId}")
     public ResponseEntity<Void> removeItem(@PathVariable UUID listId, @PathVariable UUID itemId) {
         userListItemService.removeItem(getCurrentUserId(), listId, itemId);
+        return ResponseEntity.noContent().build();
+    }
+
+    @DeleteMapping("/{listId}/items/by-content/{contentId}")
+    public ResponseEntity<Void> removeByContent(@PathVariable UUID listId, @PathVariable UUID contentId) {
+        userListItemService.removeByContent(getCurrentUserId(), listId, contentId);
+        return ResponseEntity.noContent().build();
+    }
+
+    @DeleteMapping("/{listId}/items/bulk")
+    public ResponseEntity<Void> removeItems(
+            @PathVariable UUID listId, @Valid @RequestBody UserListItemBulkDeleteDTO request) {
+        userListItemService.removeItems(getCurrentUserId(), listId, request.itemIds());
         return ResponseEntity.noContent().build();
     }
 

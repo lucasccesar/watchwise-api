@@ -78,6 +78,10 @@ public interface UserListItemService {
 
     void removeItem(UUID userId, UUID listId, UUID itemId);
 
+    void removeByContent(UUID userId, UUID listId, UUID contentId);
+
+    void removeItems(UUID userId, UUID listId, Collection<UUID> itemIds);
+
     void removeItemsReferencingChildList(UUID childListId);
 
     void removeItemsReferencingChildLists(Collection<UUID> childListIds);

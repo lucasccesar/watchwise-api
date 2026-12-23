@@ -355,6 +355,45 @@ class UserListItemControllerIntegrationTest {
                 .build());
     }
 
+    @Test
+    void shouldDeleteOnlySelectedListItemsAndCompactPositionsOnce() throws Exception {
+        RegisteredUser owner = registerUser("bulkremoveowner");
+        RegisteredUser other = registerUser("bulkremoveother");
+        User ownerEntity = userRepository.findById(owner.id()).orElseThrow();
+        User otherEntity = userRepository.findById(other.id()).orElseThrow();
+        UserList list = persistList(ownerEntity, "Private parent", UserListVisibility.PRIVATE);
+        UserList child = persistList(otherEntity, "Public child", UserListVisibility.PUBLIC);
+        Content movie = persistContent("550");
+        UserListItem a = persistContentItem(list, movie, 1);
+        UserListItem b = persistContentItem(list, persistContent("680"), 2);
+        UserListItem c = persistChildListItem(list, child, 3);
+        UserListItem d = persistContentItem(list, persistContent("603"), 4);
+        UserListItem foreign = persistContentItem(child, movie, 1);
+        String body = "{\"itemIds\":[\"%s\",\"%s\",\"%s\"]}".formatted(a.getId(), c.getId(), foreign.getId());
+
+        mockMvc.perform(delete("/lists/{id}/items/bulk", list.getId()).cookie(owner.accessToken())
+                        .contentType(MediaType.APPLICATION_JSON).content(body))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(delete("/lists/{id}/items/bulk", list.getId()).cookie(owner.csrfToken())
+                        .header("X-XSRF-TOKEN", owner.csrfToken().getValue())
+                        .contentType(MediaType.APPLICATION_JSON).content(body))
+                .andExpect(status().isUnauthorized());
+        mockMvc.perform(delete("/lists/{id}/items/bulk", list.getId()).cookie(other.accessToken(), other.csrfToken())
+                        .header("X-XSRF-TOKEN", other.csrfToken().getValue())
+                        .contentType(MediaType.APPLICATION_JSON).content(body))
+                .andExpect(status().isForbidden());
+        for (int attempt = 0; attempt < 2; attempt++) {
+            mockMvc.perform(delete("/lists/{id}/items/bulk", list.getId()).cookie(owner.accessToken(), owner.csrfToken())
+                            .header("X-XSRF-TOKEN", owner.csrfToken().getValue())
+                            .contentType(MediaType.APPLICATION_JSON).content(body))
+                    .andExpect(status().isNoContent());
+        }
+        var remaining = userListItemRepository.findByUserListIdOrderByPositionAsc(list.getId());
+        assertThat(remaining).extracting(UserListItem::getId).containsExactly(b.getId(), d.getId());
+        assertThat(remaining).extracting(UserListItem::getPosition).containsExactly(1, 2);
+        assertThat(userListItemRepository.findById(foreign.getId())).isPresent();
+    }
+
     private UserListItem persistContentItem(UserList userList, Content content, Integer position) {
         LocalDateTime now = LocalDateTime.now();
         return userListItemRepository.save(UserListItem.builder()

@@ -28,6 +28,7 @@ import com.watchwise.watchwise_api.userlist.entity.UserListItem;
 import com.watchwise.watchwise_api.userlist.entity.UserListVisibility;
 import com.watchwise.watchwise_api.userlist.mapper.UserListItemMapper;
 import com.watchwise.watchwise_api.userlist.repository.UserListItemRepository;
+import com.watchwise.watchwise_api.userlist.repository.UserListOrderQueryRepository;
 import com.watchwise.watchwise_api.userlist.repository.UserListRepository;
 import com.watchwise.watchwise_api.userlist.service.UserListItemService;
 import com.watchwise.watchwise_api.userlist.service.UserListContentStateResult;
@@ -74,6 +75,7 @@ public class UserListItemServiceImpl implements UserListItemService {
     private final UserRepository userRepository;
     private final AdvisoryLock advisoryLock;
     private final EntityManager entityManager;
+    private final UserListOrderQueryRepository userListOrderQueryRepository;
 
     static final int POSITION_PARK_OFFSET = 1_000_000_000;
 
@@ -661,6 +663,56 @@ public class UserListItemServiceImpl implements UserListItemService {
         }
 
         deleteAndCloseGap(findOwnedItem(listId, itemId));
+    }
+
+    @Override
+    @Transactional
+    public void removeByContent(UUID userId, UUID listId, UUID contentId) {
+        requireListOwner(userId, listId);
+        findOwnedListForUpdate(userId, listId);
+        lockListItemRows(listId);
+        userListItemRepository.findByUserListIdAndContentIdInWithContent(listId, List.of(contentId))
+                .stream().findFirst().ifPresent(this::deleteAndCloseGap);
+    }
+
+    @Override
+    @Transactional
+    public void removeItems(UUID userId, UUID listId, Collection<UUID> itemIds) {
+        requireListOwner(userId, listId);
+        advisoryLock.lock(UserListStructureLock.IDENTITY);
+        findOwnedListForUpdate(userId, listId);
+
+        Set<UUID> requested = Set.copyOf(itemIds);
+        List<UserListItem> entries = userListItemRepository.findByUserListIdForUpdateOrderByPositionAsc(listId);
+        List<UUID> removed = new ArrayList<>();
+        Map<UUID, Integer> positions = new LinkedHashMap<>();
+        int position = 1;
+        for (UserListItem entry : entries) {
+            if (requested.contains(entry.getId())) {
+                removed.add(entry.getId());
+            } else {
+                if (entry.getPosition() != position) {
+                    positions.put(entry.getId(), position);
+                }
+                position++;
+            }
+        }
+        if (removed.isEmpty()) {
+            return;
+        }
+        importLedger.markDeletedByTargets(userId, "USER_LIST_ITEM", removed);
+        userListItemRepository.deleteAllByIdInBatch(removed);
+        if (!positions.isEmpty()) {
+            userListOrderQueryRepository.applyItemPositions(listId, POSITION_PARK_OFFSET, positions, Map.of());
+        }
+    }
+
+    private void requireListOwner(UUID userId, UUID listId) {
+        UserList list = userListRepository.findById(listId)
+                .orElseThrow(() -> new NotFoundException("List not found"));
+        if (!list.getUser().getId().equals(userId)) {
+            throw new ForbiddenException("This list does not belong to you");
+        }
     }
 
     @Override

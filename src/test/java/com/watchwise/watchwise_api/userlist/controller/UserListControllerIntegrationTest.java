@@ -187,7 +187,18 @@ class UserListControllerIntegrationTest {
                 .andExpect(jsonPath("$.content[1].containsContent").value(false))
                 .andExpect(jsonPath("$.content[1].contentItemId").value(nullValue()));
 
-        userListItemRepository.deleteById(item.getId());
+        mockMvc.perform(delete(
+                        "/lists/{listId}/items/by-content/{contentId}", privateList.getId(), contentId)
+                        .cookie(other.accessToken(), other.csrfToken())
+                        .header("X-XSRF-TOKEN", other.csrfToken().getValue()))
+                .andExpect(status().isForbidden());
+        for (int attempt = 0; attempt < 2; attempt++) {
+            mockMvc.perform(delete(
+                            "/lists/{listId}/items/by-content/{contentId}", privateList.getId(), contentId)
+                            .cookie(owner.accessToken(), owner.csrfToken())
+                            .header("X-XSRF-TOKEN", owner.csrfToken().getValue()))
+                    .andExpect(status().isNoContent());
+        }
         mockMvc.perform(get("/users/me/lists/content-picker").cookie(owner.accessToken())
                         .param("contentId", contentId))
                 .andExpect(status().isOk())
