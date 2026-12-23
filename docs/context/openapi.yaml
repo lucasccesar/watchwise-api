@@ -13,8 +13,8 @@ info:
   version: "0.3.0"
 
 servers:
-  - url: https://api.watchwise.app/api/v1
-    description: Produção (placeholder)
+  - url: https://api.watch-wise.app/api/v1
+    description: Produção
 
 tags:
   - name: Auth
@@ -336,10 +336,18 @@ paths:
     post:
       tags: [Imports]
       summary: Cancelar um job pendente
-      description: Desativa o trabalho pendente sob lock do job. Unidades já confirmadas não são revertidas.
+      description: >
+        Cancela o trabalho pendente do próprio usuário. Durante uma publicação, o cancelamento
+        é solicitado em segundo plano. Se a publicação já bloqueou a decisão final e não há pedido
+        registrado, retorna 409. Unidades já confirmadas são preservadas.
       responses:
         "200":
-          description: Estado atual após cancelar; repetição de cancelamento permanece idempotente.
+          description: Job no estado CANCELLED. Repetir o cancelamento retorna o mesmo estado.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ImportJobDTO" }
+        "202":
+          description: Cancelamento solicitado enquanto o job está no estado IMPORTING.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/ImportJobDTO" }
@@ -1883,6 +1891,9 @@ paths:
     get:
       tags: [Users]
       summary: Totais e imagem de fundo para as resenhas do diário
+      description: >
+        As durações são somadas a partir dos valores conhecidos no banco. Após uma importação,
+        as durações faltantes são preenchidas em segundo plano conforme os dados do TMDB.
       parameters:
         - $ref: "#/components/parameters/userId"
       responses:
@@ -13253,11 +13264,14 @@ components:
         Contagens da aplicação do plano atual. null indica que o worker ainda não iniciou a fase APPLY.
         processedItems é a soma de appliedItems e skippedItems. O resumo é preservado em pausas,
         falhas e cancelamentos e reinicializado quando uma alteração invalida o plano.
+        Em importações do Trakt e do Letterboxd, stagedItems acompanha o trabalho ainda não publicado.
+        Os dados ficam visíveis juntos quando o job termina com sucesso.
       properties:
         totalItems: { type: integer, format: int64, minimum: 0 }
         processedItems: { type: integer, format: int64, minimum: 0 }
         appliedItems: { type: integer, format: int64, minimum: 0 }
         skippedItems: { type: integer, format: int64, minimum: 0 }
+        stagedItems: { type: integer, format: int64, minimum: 0, nullable: true }
 
     ImportResolutionProgressDTO:
       type: object

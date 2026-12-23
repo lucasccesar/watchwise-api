@@ -1,6 +1,6 @@
 # Progresso do projeto
 
-Última atualização: 2026-11-22.
+Última atualização: 2026-12-23.
 
 Este documento resume o que já foi construído no Watchwise API, em ordem cronológica por dia de
 desenvolvimento: o quê, por quê e como. Serve como retrato do estado atual do projeto — para a visão
@@ -6127,3 +6127,163 @@ consumidores existentes; os filtros `type` e `seriesTmdbId` também cobrem concl
 
 `GET /users/{id}/summary/home` também passou a interpretar `watchedDate` à meia-noite UTC ao ordenar
 eventos sem `watchedAt`, com o mesmo critério usado no diário.
+
+## 2026-12-21 — Inicialização local do Tomcat no Windows
+
+O perfil `dev` desativa o salvamento de sessões HTTP entre reinícios. O DevTools ativava esse
+salvamento por padrão, e o Tomcat podia falhar ao iniciar se o Windows atribuísse a pasta
+temporária de sessões a outro proprietário. A autenticação do Watchwise usa JWT em cookies.
+
+### Correções recuperadas de Listas, Perfil e Diário
+
+Listas aceitam referências da temporada 0 na inclusão e no detalhe. A temporada especial
+fica sem progresso de temporada regular e episódios especiais preservam sua evidência
+direta de visualização. Se dois DELETEs disputarem o mesmo vínculo, o primeiro remove
+e compacta as posições, e o segundo recebe 404.
+
+O PATCH de perfil recarrega o usuário depois de obter o bloqueio da linha. Uma edição
+de nome preserva a descrição que outra requisição acabou de salvar.
+
+O registro em lote no Diário volta a devolver os descritores que abrem o atalho de
+avaliação quando a agenda em cache corresponde à cobertura comprovada e vigente no
+PostgreSQL. O lote de série confirma em conjunto as temporadas elegíveis.
+
+## 2026-12-22 — Recuperação de conclusões no Diário
+
+Históricos que tinham apenas registros de episódio voltam a mostrar as temporadas e séries
+concluídas. Ao comprovar a passada, o Diário recupera a referência de conteúdo e publica a
+conclusão derivada. Se faltar a confirmação do calendário da série, o Diário solicita a
+verificação em segundo plano e mostra a conclusão em uma leitura seguinte, quando confirmada.
+
+A fila de calendários pendentes agora prioriza as temporadas assistidas mais recentemente e
+retoma da última candidata examinada, inclusive quando reparos anteriores saem da fila.
+Uma temporada anunciada e confirmada sem episódios fica fora da passada atual da série.
+Os estados de conclusão calculados sob a regra anterior para essas séries são invalidados
+para recálculo na próxima leitura.
+
+A preparação da importação do Trakt e do Letterboxd busca um calendário atualizado quando o
+cache tem episódios, mas a cobertura não pode ser comprovada pelos dados locais. Isso permite
+aplicar uma nota na importação quando o calendário atualizado confirma a passada já registrada.
+As opiniões sem evidência suficiente continuam registradas como pendentes.
+
+Os arquivos do Trakt e do Letterboxd passam a publicar as mudanças juntas. A aplicação
+continua exibindo os dados anteriores enquanto o worker grava a importação na mesma
+transação. Falha, cancelamento ou pausa para revisão revertem essa tentativa. O progresso
+da publicação pode ser consultado enquanto os itens ainda estão invisíveis.
+
+A Home consulta os metadados de progresso em lotes de quatro. Depois de montar a prévia
+de próximos episódios, a leitura deixa de buscar metadados das candidatas restantes.
+As consultas de apresentação de séries independentes usam o executor limitado de
+metadados. A ordem dos cartões continua sendo definida pelo histórico de visualização.
+A prévia da Home carrega o episódio seguinte sem consultar o título do último episódio
+assistido, que continua disponível na tela de progresso.
+
+O ZIP do Letterboxd distingue arquivos ativos de curtidas, registros excluídos e órfãos
+pelo caminho. A prévia e o processamento reconhecem listas exportadas com nomes próprios
+em `lists/` e aceitam o identificador textual da versão 7.
+
+As importações de histórico enfileiram durações ausentes na mesma transação que publica o resultado.
+Uma tarefa compartilhada por filme ou temporada busca a duração no TMDB, mantém as durações já
+registradas e reagenda falhas temporárias. O Diário passa a incluir os valores assim que são salvos.
+
+### Correções e otimizações da auditoria
+
+O encerramento da sessão retorna `204` direto. O refresh token fica disponível para os
+endpoints de autenticação e o cookie CSRF usa `Path=/` com `SameSite=Lax` na emissão e na limpeza.
+Sessões com o cookie legado são migradas na próxima renovação.
+
+Notificações têm uma operação em lote para marcar todos os avisos do destinatário como lidos.
+Aceitar ou recusar uma solicitação de seguir marca o aviso correspondente na mesma transação.
+
+O Top 5 aceita substituição e reordenação atômicas por tipo. As referências são consultadas em
+lote e a lista vazia remove as entradas do tipo escolhido.
+
+O Diário permite remover todo o histórico de uma temporada, inclusive especiais, e apagar até
+100 registros por lote. Um ID ausente do diário do usuário cancela o lote inteiro.
+
+Cards com estado da watchlist incluem o ID da entrada do usuário autenticado.
+A watchlist também aceita remoção idempotente pelo tipo e pelo ID do título no TMDB.
+
+Listas próprias aceitam remover um item pelo ID do conteúdo ou até 100 itens por lote.
+O lote mantém a ordem relativa dos itens restantes e compacta as posições uma única vez.
+
+Páginas de filmes, séries, temporadas e episódios aceitam coordenadas TMDB sem gravar no banco.
+As páginas incluem o progresso de série e os dados da própria resenha da passada correspondente.
+
+O Diário filtra sessões de cinema antes da paginação e pode incluir o resumo na primeira página.
+Cards de episódio expõem o still (imagem do episódio). O perfil inclui fundo e texto das resenhas,
+e a visão de notificações inclui o fundo do último título assistido. Comentários, resenhas e feed
+informam a relação de follow do usuário autenticado. Settings mostra as datas das solicitações e dos bloqueios.
+
+A exploração de Picks reúne as três ordenações e os totais próprios. A tela do template hidrata
+as primeiras páginas das opções fixas em lote, e o perfil lista cards dos Picks visíveis.
+
+A renovação da sessão retorna a identidade do usuário junto dos cookies renovados.
+
+Criações de registros do Diário, Picks, itens de lista, denúncias e comentários aceitam chave
+de idempotência. Atualizações do Diário e de itens de lista aceitam resposta mínima sob preferência do cliente.
+
+O registro em lote do Diário usa o maior número lançado como final da temporada e preserva
+as coordenadas reais de temporadas com numeração esparsa, inclusive especiais.
+
+As leituras de catálogo e a consulta de estado de importação devolvem validadores de cache privado.
+O calendário atende pelo caminho existente e por `/calendar/releases`.
+
+O contrato OpenAPI cobre as rotas registradas no Spring. Um teste compara as operações e
+verifica a leitura estrita do YAML e suas referências internas.
+
+O preenchimento de durações usa até quatro consultas ao TMDB em paralelo. A consulta de filme
+busca apenas os dados básicos necessários e verifica a identidade retornada. A fila limita cada
+tarefa a dez tentativas e elimina reservas expiradas que já esgotaram esse limite.
+
+O worker de importações tem um agendador dedicado, separado do preenchimento de durações.
+O Diário consulta uma interface para saber quando deve adiar a atualização de conclusões
+durante uma publicação.
+
+A V110 registra a ordem das opções fixas dos Picks. Criação e importação preservam a ordem
+de entrada, adições ficam ao fim da categoria e as páginas têm um desempate estável.
+
+O cancelamento devolve 202 quando registra o pedido durante a publicação. O worker verifica o
+sinal antes de confirmar as mudanças. Jobs cancelados imediatamente retornam 200. Se a decisão
+final da publicação já estiver bloqueada e não houver pedido registrado, a resposta é 409.
+A retentativa limpa o sinal antigo antes de voltar a ficar disponível para o worker.
+
+A criação de Picks valida a estrutura de todas as seleções antes de consultar o TMDB.
+Alvos repetidos compartilham a consulta e alvos distintos podem ser verificados em paralelo.
+As seleções e os erros continuam seguindo a ordem da requisição.
+
+Os PATCHes de Picks e listas aplicam a primeira preferência de retorno do cabeçalho Prefer, mesmo
+com vários valores ou parâmetros, e expõem Preference-Applied ao navegador. Todos os perfis
+fecham a sessão JPA ao fim da transação. O PATCH do perfil carrega o usuário pelo ID sob bloqueio
+e reavalia as mudanças de credenciais com os dados vigentes.
+
+Listas com posições contíguas aplicam a ordem dos itens em lote, inclusive quando incluem listas
+aninhadas. Cada movimento preserva as referências inacessíveis e o lote inteiro é revertido se
+um movimento violar essa regra. A exclusão remove os itens próprios e fecha lacunas de rank em lote.
+
+A leitura e a listagem de ZIPs aplicam a mesma regra ao remover a pasta externa do export.
+A preparação de escopos reaproveita as consultas por alvo, atualiza o calendário local após uma
+consulta remota completa e grava a versão do calendário relida depois da sincronização.
+
+O calendário de conclusões e a apresentação de episódios usam UTC. Quando a fila de reparo
+de temporadas está cheia, o Diário retoma pela candidata que ficou sem vaga na próxima leitura.
+
+Antes da publicação atômica, o worker reúne conflitos de passada, listas e calendários em uma
+única pausa para revisão. A publicação mantém um bloqueio do job, grava o progresso provisório
+em memória e descarta esse progresso se a transação for revertida. A preparação de expansões e
+calendários ocorre fora da transação. As referências verificadas são criadas junto aos dados
+que as usam. Datas de lançamento ainda ausentes na watchlist importada são preenchidas nas leituras.
+
+A Home consulta candidatas em lotes usando a última série lida como posição de continuação.
+A leitura de progresso atualiza os dados da página atual antes de responder. Séries fora da
+página contribuem com os dados persistidos, com atualização em segundo plano quando faltam
+dados recentes. A apresentação busca dados básicos da série e episódios da temporada.
+
+## 2026-12-23 — Paginação de importações, notificações e Diário
+
+A prévia e o resultado de importações retornam a numeração de página a partir de 1, com
+`page=0` aceito como alias de entrada. Notificações podem continuar por cursor, mantendo
+a leitura por número de página.
+
+As páginas de Diário e resenhas aceitam até 100 itens. Valores abaixo de 1 passam a pedir
+um item. A visão agrupada do Diário mantém o limite de 30.

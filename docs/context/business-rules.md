@@ -11,6 +11,14 @@ regras de features ainda não construídas nem simples constraints de tamanho/fo
 - **Transições do ledger** (`ImportLedgerImpl.updateState`, `isConsumed`, `markDeletedByTarget`): `IN_PROGRESS` não é consumido; `APPLIED`, `SKIPPED` e `TOMBSTONE` são. Só `IN_PROGRESS` pode ser finalizado; repetir a mesma transição terminal é idempotente, e estado/alvo/razão conflitante ou reserva ausente produz erro. Excluir o alvo marca o vínculo como tombstone durável.
 - **Geração visual separada do lease** (`ImportJob`): `@Version` protege gravações concorrentes e `previewVersion` identifica mudanças no plano visível; checkpoint/lease não representam nova versão de seleção.
 - **Progresso da aplicação é transacional e por geração** (`ImportWorker`, `ImportUnitTransaction`, `ImportApplyProgress`): o worker agrega o total uma vez ao iniciar APPLY e persiste `APPLIED`/`SKIPPED` junto ao checkpoint na transação da unidade. Escritores de listas, watchlist, templates e expansão de séries somam todas as mudanças da unidade, inclusive filhos. Itens `ABSORBED` e evidência auxiliar ficam fora do total. Alterar seleção/resolução invalida o resumo; retry, pausa, falha e cancelamento preservam os resultados já confirmados.
+- **Importações novas do Trakt e do Letterboxd são publicadas juntas** (`ImportUnitTransaction.publish`, `ImportPublicationControl`): a aplicação de todas as unidades e a conclusão do job são confirmadas numa transação. As leituras continuam vendo os dados anteriores até a publicação. Durante a aplicação, as leituras que usam conclusões do Diário evitam recalculá-las sob o bloqueio de conteúdo do usuário. Cancelamento, falha e pausa para revisão revertem as alterações daquela tentativa. A instância que está publicando informa o progresso temporário em `stagedItems`, fora da contagem de itens aplicados. Outras instâncias retornam zero até que a transação confirme o resultado. Após o término da tentativa, esse contador volta a zero enquanto houver trabalho pendente. O worker mantém o bloqueio do job durante a publicação e confirma o sinal de cancelamento antes de concluir.
+- **A publicação valida pendências antes de gravar** (`ImportPrePublicationValidator`,
+  `ImportWorker.apply`): a pré-validação percorre lotes de até 200 itens. Conflitos de passada,
+  divergências de contagem de listas e calendários ausentes ou vencidos entram juntos na fila de
+  revisão antes de abrir a transação de publicação. A aplicação revalida o que pode mudar após a
+  leitura. Expansões do Letterboxd preparam suas referências e seus calendários fora da transação,
+  e referências verificadas são criadas com inserção idempotente na transação que as usa.
+- **Cancelamento durante a publicação** (`ImportJobServiceImpl.cancel`, `ImportPublicationControl`): o endpoint retorna 200 para um job cancelado imediatamente e 202 com estado IMPORTING quando a publicação detém o bloqueio do job. O 202 confirma que o sinal de cancelamento foi registrado. Se a publicação chegou à decisão final sem um sinal registrado, o endpoint devolve 409. O worker verifica o sinal antes de confirmar as gravações. Uma tentativa encerrada como FAILED retorna 409 ao cancelar e remove o sinal antigo. A reativação também limpa o sinal na mesma transação e preserva o checkpoint confirmado.
 - **Progresso de identificação é separado da validação** (`ImportWorker`, `ImportUnitTransaction`): uma agregação por geração fixa o total e limite ordinal inicial; só resultados de identificação dos itens desse prefixo atualizam `examinedItems`. Itens auxiliares inseridos depois da normalização ficam fora desse percentual. Validação, espera por serviço externo e espera por decisão têm fases próprias e não inventam porcentagens.
 - **Fila de revisão é incremental, transacional e owner-scoped** (`ImportReviewQueue`, `ImportPreviewServiceImpl.reviewItems`): uma política única classifica pendências e ações permitidas; o job guarda contagem/revisão e cada item a última revisão visível mais um fingerprint do cartão. Mudanças são ordenadas por `(revision, itemId)` e lidas por cursor indexado sem contagem total; itens resolvidos emitem `REMOVE`, avisos informativos ficam fora da fila. A decisão pode enviar `expectedReviewRevisions` para validar o cartão sob lock do job; commit não prossegue enquanto restarem pendências.
 - **Conflitos de grupo em listas importadas são revisados antes da aplicação** (`ImportListContentGroupReviewer`, `ImportReviewPolicy`): o destino existente define o grupo permitido; para uma lista nova, o primeiro membro resolvido estabelece o grupo. Membros de outro grupo entram na fila como `LIST_ITEM_CONTENT_GROUP_CONFLICT`, com opção de ignorar; o writer mantém a validação de grupo como última barreira. A revisão salva um marcador por lista para não reler seus membros após cada decisão de ignorar; resolver um alvo ou mudar o destino invalida esse marcador.
@@ -26,6 +34,7 @@ regras de features ainda não construídas nem simples constraints de tamanho/fo
 - **Identidade de listas avulsas separa origem forte de arquivo local** (`StandaloneListIdentityResolver.resolve`, `ImportWorker.resolveStandaloneListIdentities`): plataforma + conta externa estável + ID da lista reutilizam a identidade ZIP; sem essa tupla, a lista recebe namespace local do owner e fingerprint normalizado do conteúdo. Nome/filename não são identidade, e destinationListId sempre é validado contra o owner. A ausência de itens em `lists-lists.json` e de nome em uma lista avulsa permanece uma decisão explícita, nunca uma lista vazia fabricada.
 - **Reimportação de lista avulsa preserva destino e edições** (`ImportSemanticFingerprint.ofList`, `StandaloneCollectionImportApplier.apply`, `ImportListWriterImpl.apply`): sem ID externo, plataforma+owner+fingerprint canônico de nome, descrição, itens ordenados e descrições é a identidade semântica; a leitura é paginada. Repetir o mesmo conteúdo reutiliza a lista sem substituir nome ou edições. Conta/ID externo reutiliza a identidade do ZIP e recebe alias semântico do owner, reservado antes da escrita. Alias tombstoned impede recriação por nova identidade externa; um destino estável já aplicado ou selecionado pelo owner continua sendo reutilizado.
 - **ZIPs de plataforma respeitam seleção e ordem durável** (`TraktArchiveImportHandler`, `LetterboxdArchiveImportHandler`, `ImportWorker`): cada handler lê somente as categorias/listas selecionadas; evidência de assistido lida apenas para filtrar watchlist vira marcador auxiliar e não cria diário, assertion, nota ou review. O worker aplica eventos/expansões antes de resumos, opiniões, listas e watchlist; a sequência é ordenada por fase no banco e sobrevive a checkpoints/reinícios. Lista Trakt usa metadados separados dos itens e seu `item_count` declarado é validado antes da escrita.
+- **O ZIP do Letterboxd distingue arquivos ativos e auxiliares pelo caminho** (`LetterboxdArchiveInspector.recordKind`, `LetterboxdArchiveImportHandler.normalize`): o Diário, reviews, notas, histórico assistido e watchlist vêm dos CSVs na raiz do export. Curtidas, registros excluídos e órfãos ficam fora da importação. Listas aceitam os CSVs nomeados diretamente em `lists/` e a forma anterior `list-v7.csv`.
 - **Namespace de ZIP exige conta externa identificável** (`ImportPreviewServiceImpl.bindSourceAccount`): um arquivo sem `sourceAccountId` precisa receber `metadata.sourceAccount` na seleção antes da normalização. O namespace do ledger é baseado na plataforma + identificador estável escolhido pelo usuário; o backend não consulta conta remota nem usa o nome do arquivo como identidade.
 - **Ambiguidade da nota mais recente tem código estável** (`HistoryNormalizationSupport.latestEvent`): se empate de datas ou eventos sem data impedirem identificar a visualização mais recente, o item `CURRENT_RATING` fica com `NORMALIZATION_ISSUE` e `issue` inicia por `LATEST_REVIEW_AMBIGUOUS`. A importação não anexa a nota a um evento arbitrário; o usuário corrige as datas conhecidas ou ignora a nota.
 - **Evidência importada conservadora** (`ImportedWatchAssertion`): a cobertura permanece `UNKNOWN`; a afirmação não é uma linha de diário e não prova conclusão de temporada/série.
@@ -42,6 +51,7 @@ regras de features ainda não construídas nem simples constraints de tamanho/fo
 - **Colisão de chave nunca remove o objeto encontrado** (`ImportStorageKeyCollisionException`, `ImportJobServiceImpl.create`, `ImportUploadQuotaServiceImpl.markStorageCollision`): uma colisão confirmada encerra a reserva e libera seus bytes sem criar tarefa de cleanup; falhas incertas mantêm o caminho compensatório normal e podem enfileirar exclusão do objeto gravado pela própria operação.
 - **Cleanup reconhece somente a claim atual** (`ImportCleanupJob.claimReadyTask`, `processTask`, `deferTask`): o `ready_at` retornado ao reivindicar a tarefa funciona como token de posse. Ack e defer condicionam ID, key e timestamp; quota só é liberada na mesma transação que remove a claim ainda vigente. DELETE do objeto continua fora da transação e é idempotente.
 - **Staging multipart separado e concorrência limitada** (`ImportMultipartRequestGateFilter`, `ImportMultipartStagingDirectory`): o gate roda após autenticação/CSRF e autorização, antes do DispatcherServlet resolver o multipart; apenas `POST /imports` com `multipart/form-data` consome permit. O permit é liberado mesmo se o processamento falhar. O diretório temporário multipart é separado do storage durável e recebe permissões privadas quando suportadas.
+- **Duração de filmes e episódios importados** (`ImportUnitTransaction.finishApplyChunk`, `ImportContentRuntimeWorker`): a conclusão da importação enfileira as durações ausentes de reproduções vinculadas ao histórico importado. A fila é compartilhada por filme ou temporada. O worker consulta o TMDB fora das transações de publicação e grava, em lote, apenas durações positivas do filme ou do episódio correspondente ainda sem valor local. Até quatro tarefas consultam o TMDB em paralelo. Filmes usam uma consulta de duração sem dados agregados e a resposta precisa ter o mesmo ID da tarefa. Indisponibilidade temporária usa espera exponencial entre tentativas, limitada a uma hora, com descarte após dez reservas expiradas ou malsucedidas. Se o executor já estiver encerrado ao receber a tarefa, sua reserva é liberada e a tentativa é devolvida à fila. Durações ausentes ou não positivas na resposta do TMDB continuam desconhecidas. O resumo do Diário soma os valores locais conforme forem preenchidos.
 - **API de importação owner-scoped** (`ImportController`, `ImportJobServiceImpl`, `ImportPreviewServiceImpl.toPreviewItem`): o owner vem do principal UUID autenticado; consultas/mutações localizam job por `(jobId, ownerId)` e usam 404 indistinguível para ausência e job alheio. DTOs não serializam storageKey, payload bruto do parser, sourcePath ou recordLocator; a prévia retorna somente metadados permitidos e alvo/candidatos tipados. GET de estado/prévia/result não abre o arquivo de origem.
 - **Upload depende de modo registrado** (`ImportJobServiceImpl.create`, `ImportModeRegistry.require`): combinações incompatíveis de inputKind/sourceFormat/platform ou sem handler são rejeitadas antes de reservar quota ou gravar bytes. O registry pode iniciar vazio; handlers sintéticos existem somente em teste.
 - **Commit vinculado ao digest da prévia** (`ImportJobServiceImpl.commit`): `previewVersion` e SHA-256 atual precisam corresponder antes da transição `READY -> IMPORTING`; repetição da mesma confirmação enquanto importa ou após conclusão retorna o estado atual sem enfileirar outro commit. Estado, versão ou digest conflitante retorna 409.
@@ -58,6 +68,11 @@ regras de features ainda não construídas nem simples constraints de tamanho/fo
 - **Cleanup não concorre com worker ativo** (`ImportCleanupJob`, `ImportUnitTransaction.lockRunnableJob`): `commit` rejeita `READY` após `expiresAt`; uma vez aceito, `IMPORTING` pode terminar mesmo depois do prazo original. Revalidação atrasada que devolve o root a `RESOLVING` cria uma versão nova e renova `expiresAt` por 24h. O cleanup UTC varre jobs/arquivos expirados a cada 15 minutos por padrão (`app.import.cleanup.cron` configurável); remoção acontece fora da transação e o tamanho reservado só é zerado depois de `delete` confirmado. No cleanup via outbox, o job associado precisa estar ausente ou irreversivelmente terminal antes de apagar o arquivo; estados ativos e falhas ainda retentáveis adiam a tarefa. Falha de remoção conserva os bytes e reprograma a tarefa. Um `FAILED` com fase executável continua retendo o arquivo para retry; uploads que falharam antes de obter fase não podem ser reativados.
 
 ## Opiniões de conteúdo (V80/V80_1/V98)
+
+- **Repetição de criações com chave de idempotência** (`IdempotentPublication`, `UserActionExecutorImpl`) —
+  Diário, Picks, itens de lista, denúncias e os alvos sociais do plano armazenam a resposta do primeiro
+  pedido bem-sucedido sob usuário, operação e chave. A chave repetida com outro payload gera
+  `409`. Nos alvos sujeitos a permissões, a repetição também verifica o acesso atual.
 
 - **Ratings e reviews de longa duração ficam restritos a séries e temporadas** (`V80__create-content-opinions-and-diary-projections.sql`, `ContentReview.scoreAtPublication`): `content_ratings` aceita um rating por usuário/conteúdo, score inteiro de 1–10 e somente `SERIES`/`SEASON`. Toda `ContentReview` é `WRITTEN_REVIEW`, exige texto e `watch_number` positivo. Uma passada de `SEASON` aceita no máximo uma review escrita, enquanto `SERIES` pode ter várias. A nota `score_at_publication` não é incluída em updates JPA para preservar o snapshot quando o comentário é editado.
 - **Ratings são guardados por passada completa e projetados para os leitores atuais** (`ContentRatingServiceImpl.set`, `writePassRating`, `remove`; `DiaryViewServiceImpl`): `ContentRatingPass` mantém uma nota por usuário/conteúdo/`watchNumber`; editar a mesma passada substitui sua nota e uma passada completa posterior cria outra linha. `ContentRating` continua como projeção única e versão global do usuário/conteúdo; somente ela entra nos agregados públicos, então rewatches não multiplicam votos. Se há uma passada incompleta posterior, a edição permitida continua ligada à passada atualmente avaliada. Excluir a nota atual remove só essa passada, revela a nota anterior mais recente ou apaga a projeção se não houver fallback. Ratings existentes antes da V98 são copiados como snapshots legados sem passada conhecida; se a evidência atual não identificar uma passada completa, uma edição permitida mantém essa identidade legada sem inventar um `watchNumber`.
@@ -187,12 +202,25 @@ regras de features ainda não construídas nem simples constraints de tamanho/fo
   `PATCH /users/me` mantém `profilePicture` e `banner`, limitados a 2048 caracteres e validados como
   URL. Omitir/enviar null preserva o valor; null não remove banner. Não existe upload, multipart,
   armazenamento de arquivo ou endpoint dedicado para trocar/remover foto.
+- **Edições simultâneas de perfil** (`UserServiceImpl.updateUser`): a checagem preliminar de credenciais
+  devolve somente a indicação de mudança. O PATCH passa o ID do usuário para a transação de escrita,
+  que carrega a linha sob bloqueio e reavalia as credenciais a partir do estado confirmado. Campos
+  omitidos preservam os valores vigentes. A sessão JPA é limitada à transação em todos os perfis.
 - **Remoção idempotente de banner** (`UserServiceImpl.removeBanner`): `DELETE /users/me/banner`
   responde `204`, limpa apenas `banner` e atualiza `updatedAt` quando havia banner. Se já era null,
   não salva nem altera timestamp. Ausência do dono retorna `404`. Exige autenticação e CSRF, sem senha
   atual, alteração da foto ou invalidação de sessões.
 
 ## Content
+
+- **Cache HTTP privado nas leituras de catálogo** (`PrivateReadCacheAdvice`) — o backend calcula
+  o ETag após a leitura autorizada e distingue sessões com `Vary: Cookie`. O estado do job de
+  importação exige revalidação e usa um ETag calculado da versão, do estado e dos contadores.
+
+- **Páginas por coordenadas TMDB consultam sem gravar** (`ContentPageServiceImpl.getPageByTmdb`) —
+  usam a referência local quando existe e retornam dados TMDB com ID local nulo quando ela está
+  ausente. A leitura não grava referência, metadados ou calendário. O progresso e a resenha escrita
+  incluídos na página pertencem ao usuário autenticado.
 
 - **Imagens servidas diretamente pelo TMDB retornam o `file_path` cru** (`TmdbImagePathBuilder`):
   poster, backdrop, profile, still e poster customizado usam paths como `/arquivo.jpg`, sem host ou tamanho. O
@@ -857,6 +885,11 @@ regras de features ainda não construídas nem simples constraints de tamanho/fo
   sem atividade por 30 dias, a sessão expira. Refresh preserva essa opção pela claim assinada; tokens
   antigos sem claim passam para o padrão de sessão de navegador. O access token continua com duração
   curta e o cliente precisa chamar `/auth/refresh` para manter uma sessão ativa.
+- **Logout direto e escopo dos cookies** (`AuthController.logout`, `CookieUtil`, `SecurityConfig`) —
+  o refresh token é HttpOnly e passa a ter o caminho `/api/v1/auth`, inclusive para logout.
+  O login e a renovação expiram o cookie do caminho anterior. Logout devolve `204` e encerra
+  a sessão identificada pelo refresh token ou pelo access token autenticado vinculado à sessão.
+  O alias anterior aceita o cookie legado. Logout e logout-all expiram o cookie CSRF com `Path=/`.
 - **Rotação de refresh token com detecção de reuso** (`RefreshTokenServiceImpl.rotateRefreshToken`) —
   cada `/auth/refresh` marca o refresh token usado como `revoked` e emite um novo par. Se um refresh
   token já marcado como `revoked` for reapresentado (sinal de token roubado/reusado), a resposta é
@@ -865,6 +898,8 @@ regras de features ainda não construídas nem simples constraints de tamanho/fo
   (lock otimista) faz a segunda `saveAndFlush` falhar com `ObjectOptimisticLockingFailureException`,
   tratada exatamente como reuso — `401` + `invalidateAllSessions` — em vez de deixar as duas chamadas
   emitirem pares de token válidos em paralelo.
+- **Renovação devolve a identidade da sessão** (`AuthController.refresh`) — responde
+  `200` com o mesmo DTO de `/users/me/session`, emite novos cookies HttpOnly e renova o cookie CSRF.
 - **`invalidateAllSessions` também invalida o access token já emitido, não só os refresh tokens**
   (`RefreshTokenServiceImpl.invalidateAllSessions`, `User.sessionsInvalidatedAt`, migration `V16`) —
   além de revogar todos os refresh tokens no banco, grava `sessionsInvalidatedAt = now()` (truncado pro
@@ -1066,7 +1101,7 @@ regras de features ainda não construídas nem simples constraints de tamanho/fo
   silenciosamente — a invariante de posições contíguas é o que garante que `shiftUpFrom` só evict a
   posição 5 quando o Top5 de fato tem 5 entradas reais.
 - **Inserir numa posição ocupada empurra as posições seguintes uma casa para baixo, e quem estava na
-  posição 5 é removido do Top5** (`shiftUpFrom`) — não existe operação de "mover", só inserir/remover; ao
+  posição 5 é removido do Top5** (`shiftUpFrom`) — ao
   inserir, a piora de posição das demais entradas é automática e, se o Top5 já está cheio, a última
   entrada é descartada.
 - **Remover uma entrada fecha o buraco**: as posições depois da removida são decrementadas em 1
@@ -1085,6 +1120,9 @@ regras de features ainda não construídas nem simples constraints de tamanho/fo
   coluna de posição com `CHECK` de teto. Como o Top5 é capado em `MAX_ENTRIES = 5`, o loop nunca passa de
   5 iterações de qualquer forma — não há problema de escala real aqui pra justificar a complexidade extra
   de uma técnica que, além disso, não funciona.
+- **Substituição atômica por tipo** (`Top5EntryServiceImpl.replaceEntries`) — o PUT define as posições
+  pela ordem de até cinco IDs TMDB distintos. A lista vazia limpa o tipo solicitado. Repetir a mesma
+  ordem preserva os IDs das entradas. O pôster é opcional e uma URL informada é armazenada como caminho.
 - **`customPosterUrl` em Top5 é um atalho para o override canônico do usuário** — aceito no `POST`
   (`insertEntry`) e no `PATCH /users/me/top5/{type}/{top5EntryId}` (`updateEntry`), ele atualiza
   `UserContentPoster`, não uma coluna da `Top5Entry`. Portanto afeta outros cards do mesmo usuário para
@@ -1101,6 +1139,10 @@ regras de features ainda não construídas nem simples constraints de tamanho/fo
   limitados.
 
 ## WatchlistEntry
+
+- **Remoção por ID do TMDB** (`WatchlistEntryServiceImpl.removeEntryByTmdbId`) — localiza apenas a
+  entrada do usuário autenticado para o tipo informado e reaproveita a compactação de posições.
+  A ausência da entrada retorna `204`. O ID da entrada em cards pertence ao usuário autenticado.
 
 - **`type` só aceita `MOVIE` ou `SERIES`** — os endpoints de mutação usam `@PathVariable
   MovieOrSeriesType`, o GET usa o mesmo enum como query parameter opcional, e o erro de binding já
@@ -1273,9 +1315,29 @@ regras de features ainda não construídas nem simples constraints de tamanho/fo
 
 ## DiaryEntry
 
+- **Limite de itens por página** (`DiaryEntryController.clampPageSize`) — Diário, visão do
+  Diário e resenhas do usuário ajustam tamanhos pedidos ao intervalo de 1 a 100. A leitura
+  agrupada por cursor mantém o limite de 30.
+
+- **Cinema e resumo na listagem** (`DiaryEntryController`, `DiaryEntryReadRepositoryImpl`) —
+  `theaterOnly=true` filtra antes da paginação. `includeSummary=true` acrescenta o resumo do
+  diário somente na primeira página. O resumo usa as mesmas regras de acesso da leitura dedicada.
+
+- **Remoção de histórico por temporada e por IDs** (`DiaryEntryServiceImpl.deleteDiaryEntriesForSeason`,
+  `deleteDiaryEntries`) — ambas operam no diário do usuário autenticado sob o lock de estado de conteúdo.
+  A temporada inclui todas as passadas e as evidências importadas daquela temporada. O lote de IDs
+  devolve 404 antes de apagar qualquer evento se um ID não estiver no diário do usuário. Os vínculos
+  de importação dos registros removidos viram `TOMBSTONE` e as séries afetadas são sinalizadas para
+  recalcular o progresso. Notas e resenhas independentes de série e temporada são preservadas.
+
 - **Diary history exposes the series owner's poster override on episode entries** (`DiaryEntryServiceImpl.enrichDiaryPage`, `getDiaryEntry`, `seriesCustomPosterUrlFor`): `seriesCustomPosterUrl` is resolved from the parent-series card already loaded for the diary owner, separately from `customPosterUrl` for the watched episode; it remains null when no valid override is available.
 - **Novas escritas são eventos MOVIE/EPISODE; conclusões não criam DiaryEntry** (`DiaryWatchCommandServiceImpl.recordPrepared`, `DiaryEntryServiceImpl.createDiaryEntry`): o writer interno recebe `MediaReference` já preparado, valida MOVIE/EPISODE e persiste a passada sob `UserContentMutationLock`, incluindo companions, limpeza de watchlist/dropped e invalidação da revisão da série na mesma transação. `watchedAt` é metadado interno confiável de origem, preservado com precisão de instante e exposto apenas na resposta; `DiaryEntryCreationDTO` não o aceita. O writer não depende de `platformimport` e nunca cria conclusão automática.
 - **Bulk é um comando idempotente que expande para eventos de episódio reais** (`DiaryEntryServiceImpl.createDiaryEntriesInBulk`, `bulkLogSeason`, `bulkLogSeries`; `UserActionExecutorImpl`): `POST /diary/bulk` exige `Idempotency-Key`, usa hash canônico do payload e persiste a resposta completa no mesmo recibo transacional. Mesma chave/payload reproduz a resposta; mesma chave com payload diferente retorna `409`; chave nova pode iniciar rewatch. O planner escolhe a menor passada incompleta usando coordenadas reais de episódio. A resposta inclui apenas eventos EPISODE inseridos e descritores derivados ancorados num evento real. Quando o comando pedido é SERIES/SEASON, os eventos EPISODE de nível inferior são persistidos com `ignore=true` para não gerar um post por episódio no feed; isso não apaga os eventos nem sua evidência de conclusão. A conclusão do nível pedido é derivada em `/diary/view`, não uma DiaryEntry/feed item.
+- **Agenda preparada em cache para descritores de avaliação** (`CalendarCompletionScopeLoader`):
+  o registro em lote aproveita o escopo preparado em cache quando o PostgreSQL confirma
+  cobertura completa, vigente, já lançada e com as mesmas coordenadas. No lote de série,
+  a confirmação das temporadas regulares elegíveis usa leituras em conjunto. Sem comprovação,
+  o cache sozinho não habilita o descritor.
 - **Finale persistido não pode truncar episódios lançados no bulk** (`DiaryEntryServiceImpl.resolveSeasonFinaleEpisodeNumber`): quando há datas de episódio no TMDB, a resolução combina o finale persistido elegível com o maior episódio lançado até o cutoff, usando o maior número. `bulkEpisodeNumbers` continua filtrando cada episódio por `airDate <= cutoff`, portanto datas históricas e episódios ainda não lançados preservam o limite da requisição. Sem datas parseáveis, o fallback existente para o finale persistido ou explícito continua valendo.
 - **Wipe explícito de série apaga todos os eventos de episódio e opiniões inline, preservando opiniões independentes** (`DiaryEntryServiceImpl.deleteAllDiaryEntriesForSeries`, `ImportedWatchAssertionRepository`, `ImportLedger.markDeletedByTarget`): o escopo inclui DiaryEntry EPISODE de qualquer passada e as assertions importadas da série; score/comment embutidos nos eventos também são apagados. Links de origem viram `TOMBSTONE` antes do commit. ContentRating e ContentReview independentes de SERIES/SEASON permanecem.
 - **Filtros/opções de séries no diário são derivados dos eventos de episódio**: `seriesTmdbId` é o ID normalizado da série em `DiaryEntry` EPISODE; não existe DiaryEntry SERIES/SEASON para filtrar nem contar.
@@ -1517,6 +1579,11 @@ regras de features ainda não construídas nem simples constraints de tamanho/fo
     que não há contagem real disponível pra comparar) mesmo com o TMDB fora do ar — preserva a
     resiliência que a versão anterior já tinha pra esse caso, evitando transformar um caminho que antes
     não precisava do TMDB numa dependência rígida dele.
+- **A numeração real controla os finais de temporada no lote** (`DiaryEntryServiceImpl.resolveSeasonFinaleEpisodeNumber`) —
+  com datas utilizáveis, usa os números dos episódios lançados até a data de corte. Sem datas, usa o
+  final persistido ou o limite explícito dentro das coordenadas conhecidas. A numeração esparsa
+  preserva os episódios que o TMDB informa e não preenche lacunas. Temporada 0 pode ser registrada
+  diretamente, sem produzir uma conclusão derivada.
 - **`MAX_BULK_EPISODES` (`POST /diary/bulk`) é um teto flexível de 2000 episódios, não mais um limite
   rígido de 100** (`DiaryEntryServiceImpl.MAX_BULK_EPISODES`/`bulkLogSeason`/`bulkLogSeries`, alterado
   em 2026-09-03). O valor original de 100 rejeitava até séries comuns de porte médio (uma série com 5
@@ -1667,10 +1734,13 @@ regras de features ainda não construídas nem simples constraints de tamanho/fo
   usado em `Top5EntryServiceImpl.removeEntry`).
 - **`DiaryEntry` persiste somente eventos MOVIE/EPISODE** (`DiaryEntryServiceImpl.createDiaryEntry`, `createDiaryEntriesInBulk`, `DiaryWatchCommandServiceImpl.recordPrepared`, migration V82) — o bulk de SERIES/SEASON cria eventos EPISODE e retorna descritores de conclusão calculados; as linhas de conclusão em `/diary/view` vêm de projeções derivadas, não de DiaryEntry.
 - **A versão de uma projeção é comparada com o marcador do mesmo escopo** (`DiaryCompletionServiceImpl.publish`, `DiaryViewRepositoryImpl`, `DiaryCompletionProjectionRepository`, `ProfileSummaryQueryRepository`) — projeção SERIES usa a versão do marcador da série e coincide com `UserSeriesHistoryState.scheduleVersion`; projeção SEASON usa a versão do marcador daquela temporada, que pode diferir da versão global da série. Ambos os tipos ainda exigem marcador completo da região/idioma preferidos, revisão calculada atual e validade futura.
-- **GET do diário repara agendas de temporada sem esperar pelo TMDB** (`DiaryCompletionServiceImpl.refreshDiaryViewScopes`, `CalendarScheduleRefreshService.refreshSeasonInBackground`) — o caminho de leitura recalcula conclusões com snapshots persistidos. Quando faltam evidências, mantém os eventos de episódio na resposta, omite conclusões não comprovadas, consulta até 32 candidatas em páginas rotativas por dono e admite até quatro reparos novos por leitura. O processo limita a 32 reparos em andamento ou na fila e cada agenda com falha espera um minuto antes de nova tentativa. O reparo busca sem cache os detalhes da temporada e o resumo da série para validar a mesma contagem. Falha ou agenda parcial não vira conclusão nem erro 502; leituras seguintes aproveitam o calendário reparado. Ao descobrir uma passada de temporada completa, a projeção SERIES também é recalculada quando a agenda local provar sua completude. Mudanças de região/idioma invalidam a validade dos estados de conclusão; a publicação confere as preferências atuais para impedir que uma leitura concorrente restaure uma projeção do locale anterior. A página SEASON usa o estado já resolvido para o card da mesma temporada, para raiz e card apresentarem o mesmo `watchStatus`. Escritas de rating/review ainda exigem agenda válida no fluxo síncrono de elegibilidade.
+- **GET do diário repara agendas de temporada sem esperar pelo TMDB** (`DiaryCompletionServiceImpl.refreshDiaryViewScopes`, `CalendarScheduleRefreshService.refreshSeasonInBackground`) — o caminho de leitura recalcula conclusões com snapshots persistidos. Quando faltam evidências, mantém os eventos de episódio na resposta, omite conclusões não comprovadas, consulta até 32 candidatas em páginas rotativas por dono e admite até quatro reparos novos por leitura. O processo limita a 32 reparos em andamento ou na fila e cada agenda com falha espera um minuto antes de nova tentativa. Quando faltam vagas, a próxima leitura retoma pela primeira candidata que ficou sem avaliação. Agendas que já estão em andamento ou em espera por falha são ultrapassadas normalmente. As conclusões, os reparos de calendário e a disponibilidade de episódios no progresso usam a data UTC. O reparo busca sem cache os detalhes da temporada e o resumo da série para validar a mesma contagem. Falha ou agenda parcial não vira conclusão nem erro 502; leituras seguintes aproveitam o calendário reparado. Ao descobrir uma passada de temporada completa, a projeção SERIES também é recalculada quando a agenda local provar sua completude. Mudanças de região/idioma invalidam a validade dos estados de conclusão; a publicação confere as preferências atuais para impedir que uma leitura concorrente restaure uma projeção do locale anterior. A página SEASON usa o estado já resolvido para o card da mesma temporada, para raiz e card apresentarem o mesmo `watchStatus`. Escritas de rating/review ainda exigem agenda válida no fluxo síncrono de elegibilidade.
 - **O planner de bulk retoma a passada elegível mais baixa que ainda falta** (`DiaryEntryServiceImpl.buildBulkPassPlan`, `bulkLogSeason`, `bulkLogSeries`) — cada passada considera a presença de coordenadas reais `(seasonNumber, episodeNumber)` em `watchNumber`; quando todas as passadas estão completas, uma nova chave idempotente inicia `MAX + 1`. A checagem B2 calcula apenas descritores de conclusão da resposta. O cálculo por `minEpisodeWatchCount`/`minSeasonWatchMax` continua restrito à retração de linhas históricas no lado da exclusão.
 - **Excluir um evento individual remove somente aquele evento** (`DiaryEntryServiceImpl.deleteDiaryEntry`) — apagar MOVIE/EPISODE não remove eventos irmãos nem uma conclusão derivada; se houver `ExternalImportLink`, o vínculo vira TOMBSTONE para que uma reimportação não recrie o evento. A projeção de conclusão é invalidada para recomputação.
 - **Conclusões SERIES/SEASON não têm DiaryEntry próprio** — aparecem na tela unificada via `DiaryCompletionProjection`; IDs de conclusão não são graváveis nem podem receber likes/comentários como uma entrada de diário.
+- **Histórico só de episódios recupera as conclusões** (`DiaryCompletionServiceImpl`): depois de confirmar todos os episódios de uma passada com o calendário vigente, a publicação cria a referência faltante de temporada ou série junto com a projeção. Quando uma temporada concluída indica que vale conferir uma série sem calendário completo, a leitura geral do diário agenda até duas verificações de série em segundo plano, no mesmo limite de 32 tarefas compartilhado com os reparos de temporada. A série só aparece quando a cobertura do calendário completo é confirmada.
+- **Reparos pendentes priorizam atividade recente e retomam da última temporada examinada** (`DiaryCompletionServiceImpl.scheduleMissingSeasonRepairs`): a ordenação usa a última visualização da temporada, com desempate por série e número da temporada. A próxima leitura retoma pela posição desses dados na fila, preservando as candidatas ainda não examinadas quando outras já foram reparadas.
+- **Temporada anunciada sem episódios fica fora da passada atual da série** (`CalendarCompletionScopeLoader.loadPersistedSeries`): o calendário precisa confirmar contagem zero e não pode conter episódios presentes daquela temporada. A regra preserva a exigência de pelo menos um episódio regular lançado e não produz conclusão para a temporada vazia.
 - **`DELETE /diary/series/{seriesTmdbId}` apaga TODAS as passadas de uma série de uma vez, sem
   (`DiaryEntryServiceImpl.deleteAllDiaryEntriesForSeries`) — remove todos os DiaryEntry EPISODE do usuário para a série, em todas as passadas, além de assertions importadas do mesmo escopo e opiniões inline dos eventos apagados. Vínculos de importação viram TOMBSTONE; ContentRating e ContentReview independentes permanecem. Idempotente; reutiliza o bucket de rate limit de `POST /diary/bulk`.
 - **Bulk logging de temporada/série é limitado a 2000 episódios** (`DiaryEntryServiceImpl.MAX_BULK_EPISODES`). Só aceita comandos `SEASON`/`SERIES`; valida os dados de finale e a data de corte do TMDB antes de persistir qualquer evento. A mesma `watchedDate` vale para todos os eventos. Uma `Idempotency-Key` replaya o resultado completo; chave nova retoma a menor passada incompleta ou inicia a próxima quando todas estão completas. A resposta contém somente DiaryEntry EPISODE efetivamente criadas e descritores de conclusão derivados, nunca uma linha/UUID fictícia de série ou temporada.
@@ -1678,6 +1748,7 @@ regras de features ainda não construídas nem simples constraints de tamanho/fo
 - **Um bulk histórico não sobrescreve a metadata do finale real conhecido** (`DiaryEntryServiceImpl.resolveBulkEpisodeReference`) — se o corte por `watchedDate` deixa de fora o finale real já registrado, o último episódio elegível ainda pode ser incluído como evento, mas não recebe flags `isSeasonFinale`/`isSeriesFinale` que contradigam o finale global existente. O bulk não cria DiaryEntry de temporada/série; conclusões são calculadas das coordenadas dos episódios e expostas por `/diary/view`.
 - **O progresso do usuário lista todas as séries iniciadas por eventos EPISODE** (`SeriesProgressReadRepository.findStartedCandidatesByUserId`, `DiaryEntryServiceImpl.getSeriesInProgress`) — ao menos um episódio regular assistido inclui a série, mesmo quando há conclusão SERIES atual ou `DroppedEntry` SERIES. Temporadas especiais não iniciam uma série. A Home continua usando `findCandidatesByUserId`, que filtra conclusões atuais e séries abandonadas para montar somente candidatas a continuar assistindo. `SeriesProgressAssembler.splitCompletedSeasonProgress` separa temporadas cujo `watchedPercentage` seja 100: elas saem de `seasonProgress` e aparecem em `completedSeasonProgress`; porcentagem null permanece em `seasonProgress` porque o total lançado é desconhecido. A contagem considera coordenadas distintas `(season, episode)`, sem aumentar com rewatch. Runtime assistido permanece null se algum episódio assistido da temporada não tem runtime conhecido. Total, percentual, temporadas e runtime dependem do snapshot de episódios lançados e das regras de ordenação descritas nesta seção.
 - **Totais do progresso do usuário incluem todas as séries iniciadas** (`SeriesProgressReadRepository.findStartedGlobalTotalsByUserId`) — episódios regulares concluídos e séries marcadas como dropped continuam nos totais; especiais e rewatches não aumentam as contagens.
+- **A Home consulta as candidatas em lotes pela ordem da última visualização** (`DiaryEntryServiceImpl.getHomeNextEpisodeCandidates`): a leitura usa a última candidata do lote para continuar, preservando a ordem e evitando repetir ou pular séries quando a atualização do progresso altera sua elegibilidade. A consulta encerra após preencher a prévia.
 - **A seleção de candidatas da Home valida toda a evidência da conclusão** (`SeriesProgressReadRepository.findCandidatesByUserId`) — série só é removida quando `history_revision` da projeção coincide com `history_revision` e `computed_revision` do estado, `schedule_version` coincide, ambas as validades são futuras e há marcador SERIES completo sem temporada para a região/idioma preferidos, com `scope_version` correspondente. Evidência expirada, incompleta, ausente ou de outra agenda mantém a série como candidata; `DroppedEntry` SERIES a remove.
 - **O corte V82 preserva reviews escritas com contexto antigo** (`V82__restrict-diary-to-watch-events.sql`) — apaga `LEGACY_ACTIVITY` e as referências sociais/moderação/importação associadas; `WRITTEN_REVIEW` permanece com comentários, curtidas, denúncias, notificações e vínculo de importação, e `context_kind=LEGACY` passa a `UNKNOWN` antes da constraint.
 - **Reviews de conteúdo usam a fonte canônica por tipo** (`GET /contents/{contentId}/reviews`) — MOVIE/EPISODE usam comentários de DiaryEntry; SERIES/SEASON usam ContentReview escritas. Em ambos os casos a visibilidade, bloqueio, paginação e contagem são aplicados antes de formar a página; `404` se o Content não existe. `ContentStats` também separa as fontes: notas/plays de eventos para MOVIE/EPISODE, ContentRating atual e projeções de conclusão para SERIES/SEASON.
@@ -1686,7 +1757,7 @@ regras de features ainda não construídas nem simples constraints de tamanho/fo
 
 > Regra vigente: séries com total lançado positivo e progresso global de 100% ficam depois de todas as demais, independentemente de `sortBy`; o critério escolhido e `direction` ordenam os dois grupos antes da paginação. `lastWatchedDate` é apenas o critério padrão. A ordenação aceita `sortBy=LAST_WATCHED`, `LAST_RELEASED`, `REMAINING_EPISODES` ou `REMAINING_RUNTIME`, com `direction=ASC` ou `DESC`, e desempate final por `seriesTmdbId ASC`.
 
-- `series_progress_metadata` guarda o agregado da série e `series_progress_season_metadata` guarda os agregados por temporada. Um snapshot é considerado fresco somente quando `refreshedAt` é hoje e `runtimeVerifiedAt` não é nulo; nessa situação, `GET /users/{userId}/series-in-progress` não chama o TMDB. Snapshot ausente ou stale é hidratado pelo detalhe da série e pelas temporadas regulares, com single-flight por série.
+- `series_progress_metadata` guarda o agregado da série e `series_progress_season_metadata` guarda os agregados por temporada. Um snapshot é considerado fresco somente quando `refreshedAt` é hoje e `runtimeVerifiedAt` não é nulo; nessa situação, `GET /users/{userId}/series-in-progress` não chama o TMDB. A página solicitada atualiza os snapshots ausentes ou vencidos de forma síncrona. Fora da página, `SeriesInProgressAggregateDTO` usa os snapshots persistidos e a atualização ocorre em segundo plano, com uma atualização por série de cada vez. Se a atualização da página alterar o grupo de conclusão ou o valor usado pela ordenação selecionada, a leitura recalcula a ordem.
 - Snapshot stale é servido imediatamente enquanto o refresh único roda em segundo plano; ao persistir uma nova carga, as linhas antigas de `series_progress_season_metadata` são removidas e descarregadas antes das novas linhas serem inseridas, preservando a unicidade `(seriesTmdbId, seasonNumber)`.
 - Se o TMDB falha e existe snapshot válido, a leitura continua usando o snapshot. Sem snapshot válido, a falha retorna `502`; a falha transitória não é persistida como snapshot. Runtime incompleto não é inventado: `totalKnownRuntime` e `remainingRuntimeMinutes` permanecem `null`.
 - `aggregate` e `totalElements` são calculados sobre todas as séries iniciadas antes do recorte da página, inclusive concluídas, abandonadas e com `watchedPercentage=100`. `sortBy` aceita `LAST_WATCHED`, `LAST_RELEASED`, `REMAINING_EPISODES` e `REMAINING_RUNTIME`; `direction` aceita `ASC` e `DESC`; o desempate final é `seriesTmdbId ASC`. A temporada 0, temporadas regulares sem episódio lançado positivo e temporadas com `watchedPercentage=100` ficam fora de `seasonProgress`.
@@ -2033,12 +2104,23 @@ regras de features ainda não construídas nem simples constraints de tamanho/fo
 
 ## UserListItem
 
+- **Remoção por conteúdo ou em lote** (`UserListItemServiceImpl.removeByContent`, `removeItems`) —
+  exige posse da lista e retorna `204` ao repetir uma remoção. O lote ignora IDs fora da lista,
+  preserva a ordem relativa e compacta as posições na mesma transação que marca os vínculos de
+  importação como removidos.
+
 - **Leitura raw e visual compartilha seleção de página** (`UserListItemPageReaderImpl`): filtros,
   resolução de escopo, autorização de notas do dono, ordenação e paginação são compartilhados por
   `GET /lists/{listId}` e `GET /lists/{listId}/view`. `RAW` preserva placeholders de listas filhas
   inacessíveis para manter o contrato legado; `VISUAL` os remove antes de filtrar e paginar. O modo
   é interno e não é parâmetro HTTP. `watchStatus` aceita `WATCHED`, `PARTIALLY_WATCHED`, `UNWATCHED`
   e `UNKNOWN`, filtra antes do enriquecimento de médias e não se aplica ao escopo `LIST` (400).
+- **Temporada especial em listas** (`UserListContentStateServiceImpl`): a temporada 0 fica com
+  estado de visualização desconhecido quando não há agenda regular aplicável. Um episódio
+  especial conserva a evidência de visualização do evento no Diário.
+- **Remoção simultânea do mesmo item** (`UserListItemServiceImpl.removeItem`): a existência do
+  vínculo é verificada depois dos bloqueios. O primeiro DELETE retorna 204 e compacta as
+  posições. O seguinte retorna 404. Ao remover um vínculo aninhado, a lista filha permanece.
 - **Gênero herdado para temporadas e episódios** (`UserListItemPageReaderImpl`): gênero de itens
   `SEASON`/`EPISODE` vem da referência `Content` persistida de tipo `SERIES` com o mesmo
   `seriesTmdbId`; as referências pai são carregadas em lote. A filtragem não chama TMDB nem grava
@@ -2182,9 +2264,10 @@ regras de features ainda não construídas nem simples constraints de tamanho/fo
   (`UserListOrderSnapshotReader`, `UserListOrderServiceImpl.assertNestedTargetsVisible`,
   `assertNoInaccessibleNestedListBetween`) — a resposta
   omite título e imagem e define `movable=false`; cliente e servidor impedem mover a referência ou
-  atravessar sua posição. A API verifica também as posições entre item e âncora por uma consulta
-  `EXISTS` indexada, sem carregar títulos ou identificar referências ocultas na resposta. A rota só é
-  acessível pelo dono da lista; outra posse retorna `404`.
+  atravessar sua posição. Para posições contíguas, a API consulta em lote quais referências aninhadas
+  são visíveis e verifica cada movimento sobre a ordem que resulta dos anteriores. Posições legadas com
+  lacunas usam a consulta indexada de visibilidade por intervalo. A rota só é acessível pelo dono da
+  lista; outra posse retorna `404`.
 - **Salvamentos de ordem dos itens são versionados e atômicos**
   (`UserListOrderServiceImpl.reorderListItems`, migration `V104`) — `PATCH /lists/{listId}/items/order`
   exige revisão atual, aceita até 100 `movedId` únicos e valida item/âncora na mesma lista. O bloqueio
@@ -2192,6 +2275,13 @@ regras de features ainda não construídas nem simples constraints de tamanho/fo
   reverte todos os movimentos. A revisão em `user_lists.item_order_revision` também avança em
   insert/delete/alteração de posição dos endpoints antigos, importações e cascatas, invalidando cursores
   anteriores.
+- **Remoção de itens confirma a posse antes de bloquear a estrutura** (`UserListItemServiceImpl.removeItem`,
+  `UserListItemRepository.findChildListIdForRemoval`): a busca pelo filho restringe o vínculo à lista
+  do solicitante. A remoção de um vínculo aninhado usa o bloqueio compartilhado de estrutura e lê as
+  posições bloqueadas uma vez por lista. A remoção de conteúdo bloqueia a própria lista pelo ID e dono.
+- **Excluir uma lista fecha lacunas entre ranks posteriores** (`UserListServiceImpl.deleteUserList`):
+  a exclusão dos itens próprios e a compactação acontecem em lote, na transação que também remove
+  referências à lista em outros agregados. A ordem relativa dos ranks restantes é preservada.
 - **`insertAtPosition`/`deleteAndCloseGap` deslocam posição via duas queries `UPDATE` em massa
   (`UserListItemRepository.parkPositionsInRange`/`settleParkedPositions`, escopadas por `userListId`),
   não num loop item a item** — mesma técnica de `WatchlistEntry` (ver nota lá para o porquê da
@@ -2684,9 +2774,11 @@ regras de features ainda não construídas nem simples constraints de tamanho/fo
   `SeriesProgressReadRepository.findCandidatesByUserId`, `HomeNextEpisodeAssembler`) — os
   candidatos são ordenados pela data efetiva assistida decrescente e, em empate, pelo `created_at`
   decrescente do evento DiaryEntry selecionado; `seriesTmdbId` crescente é o desempate final. A Home
-  carrega os candidatos ordenados e seus snapshots uma vez, ignora o candidato quando o progresso global
-  calculado é 100% antes de aplicar o limite de quatro cards, enriquece em lotes até montar quatro cards
-  utilizáveis ou esgotar os candidatos e não calcula o agregado público de progresso. Séries completas
+  carrega os candidatos ordenados uma vez, consulta snapshots por lote e ignora o candidato quando o
+  progresso global calculado é 100% antes de aplicar o limite de quatro cards. A apresentação monta os
+  próximos episódios em paralelo sem buscar o título do último assistido. A leitura para ao montar
+  quatro cards utilizáveis ou esgotar os candidatos e não calcula o agregado público de progresso.
+  Séries completas
   permanecem na origem do progresso e futuras temporadas não as recolocam em Continue Watching. Candidatos sem
   próximo episódio resolvido são omitidos; uma indisponibilidade em lote posterior preserva os cards
   já montados, enquanto uma indisponibilidade na leitura inicial resulta em lista vazia. O backend
@@ -2896,6 +2988,11 @@ regras de features ainda não construídas nem simples constraints de tamanho/fo
   `UserServiceImpl.updateUser` primeiro faz flush da visibilidade e depois delega a
   `FollowerServiceImpl.acceptAllPendingFollowRequestsFor`; as relações pendentes são bloqueadas,
   mudadas para `ACCEPTED` e as confirmações são gravadas em lote na mesma transação.
+- **Resolver uma solicitação de seguir também marca seu aviso como lido** —
+  `FollowNotificationServiceImpl.markRequestsRead` atualiza somente os avisos `FOLLOW_REQUEST`
+  pendentes dos solicitantes resolvidos, dentro da transação do aceite ou da recusa.
+- **Marcar todas as notificações como lidas é idempotente** —
+  `NotificationServiceImpl.markAllAsRead` atualiza em lote os avisos ainda não lidos do destinatário.
  - **A leitura visual preserva a notificação mesmo quando um preview falha** —
    NotificationViewAssembler mantém todos os campos de NotificationResponseDTO e acrescenta
    contentCard, person e targetPreview. Falha, ausência ou remoção de metadata TMDB/local produz
@@ -2905,6 +3002,10 @@ regras de features ainda não construídas nem simples constraints de tamanho/fo
    NotificationTargetPreviewReader uma vez para os alvos presentes e resolve cards e pessoas
    deduplicados. totalElements respeita isRead, enquanto totalNotifications e unreadNotifications
    vêm de uma projeção agregada global do destinatário.
+ - **Continuação da página visual** (`NotificationServiceImpl.getNotificationsView`) —
+   `nextCursor` retoma a leitura pela data e pelo ID da última notificação da página.
+   O cursor está associado ao destinatário e a `isRead`. A consulta reaplica os filtros
+   e bloqueios atuais e ignora novas notificações acima da posição já percorrida.
  - **A resolução de pessoas é compartilhada com Picks** —
    TmdbPersonPreviewResolver concentra cache, executor limitado e estados de disponibilidade;
    PickTargetPreviewAssembler continua devolvendo PickPersonPreviewDTO, sem alterar o contrato JSON
@@ -3381,6 +3482,11 @@ regras de features ainda não construídas nem simples constraints de tamanho/fo
 
 ## Picks e templates
 
+- **Leituras consolidadas** (`PicksViewService`, `PickServiceImpl.getUserPicksView`) —
+  Explore reutiliza as três ordenações com cinco templates por seção. A visão de template
+  hidrata as primeiras opções fixas em um lote e, quando solicitadas, carrega as páginas sociais.
+  A visão do perfil aplica visibilidade dos Picks e bloqueios antes de paginar.
+
 - **Criação nunca vazia e categorias opcionais** — `PickServiceImpl.createPick` exige pelo menos uma
   selection válida, mas não exige que todas as categorias sejam preenchidas. IDs de categoria
   repetidos são rejeitados antes da persistência, e não existe unicidade entre usuário e template:
@@ -3397,6 +3503,7 @@ regras de features ainda não construídas nem simples constraints de tamanho/fo
   rejeita lista não vazia. `PicksTemplateOptionServiceImpl.deleteOption` impede, sob os locks já
   existentes, excluir a última opção FIXED sem selections. Categorias FIXED vazias preexistentes
   continuam legíveis e podem ser reparadas por `PicksTemplateOptionServiceImpl.addOption`.
+- **Opções fixas têm ordem persistida** (`PicksTemplateOptionRepository`, `PreparedTemplateWriter`, `PicksTemplateCategoryServiceImpl`, `PicksTemplateOptionServiceImpl`): novas categorias gravam as opções na ordem recebida e adições avulsas usam a próxima posição sob lock da categoria. A montagem do template e as páginas de opções usam `display_order` e `id` como desempate.
 - **Template fixo planeja alvos antes da gravação atômica** (`PreparedTemplateCreationServiceImpl.prepare`, `PreparedTemplateWriter.createPrepared`, `PicksTemplateServiceImpl.createTemplate`): TMDB e a validação compartilhada de cada opção fixa rodam antes da transação do agregado. O writer verifica digest, owner, referência tipada e duplicatas, recarrega o usuário/role atual e grava template, categorias e opções numa única transação; o plano preparado vence em 24 horas, no limite inclusive, alinhado à validade do job de importação, e timestamps futuros são rejeitados. Duplicata na mesma categoria retorna 409; o mesmo alvo em categorias distintas é permitido. Pessoa ignora o período de elegibilidade e não recebe contexto inferido.
 - **Importação de templates Picks** (`PicksTemplateImportHandler`, `TemplateNomineeResolver`, `ImportSemanticFingerprint`, `PicksTemplateImportApplier`): o JSON é validado sincronamente antes de reservar quota ou criar job; o worker grava root, categorias e indicados em `ImportItem`. Alvos por nome usam aliases do tipo de categoria; episódios usam a referência composta série/temporada/episódio; contexto de pessoa só vem do arquivo. Antes de o job ficar `READY`, o handler valida TMDB/eligibilidade fora da transação de escrita, converte alvos inválidos, datas de elegibilidade incompletas/invertidas e indicados repetidos em decisões da prévia, e persiste o prepared plan/digest na geração do root. Se um plano revalidado durante IMPORTING falhar, o job volta a RESOLVING com previewVersion nova e plano antigo removido, para correção antes da escrita. O fingerprint ignora formatação e ordem dos indicados, mas preserva ordem/estrutura das categorias. O applier usa esse hash como identidade e payload hash; o mesmo template é ignorado sem sobrescrever edições locais, enquanto outra ordem de categorias cria outro template. A gravação do agregado com seu link é atômica. O listener finaliza os itens estruturais junto do root sem criar Picks ou vínculos por indicado. Um READY expirado não pode ser confirmado; um root já confirmado pode terminar após o limite original. Se a revalidação externa durante esse apply atrasado falhar, o root e o target voltam à prévia com nova versão e um prazo renovado, sem iniciar escrita parcial.
 - **Estrutura congelada somente após uso** — `PicksTemplateCategoryServiceImpl` bloqueia alteração ou
@@ -3636,6 +3743,7 @@ regras de features ainda não construídas nem simples constraints de tamanho/fo
   substring; somente MOVIE pode receber `watchedInTheater=true`, e o fluxo de vínculo a um evento existente
   não apaga um valor `true` já persistido.
 - **Notas e reviews Trakt preservam a precedência histórica** (`ImportedOpinionPlanner`, `OpinionImportApplier`, `HistoricalOpinionRestoreServiceImpl`): avaliações Trakt usam a escala 1–10. Um rating isolado cria somente o rating inicial depois de evidência completa e nunca substitui um rating local; review textual mantém nota/data da publicação, e apenas uma review cronologicamente mais recente atualiza `ContentRating`. Uma chave de origem já consumida ignora a entrada inteira, mesmo se o export posterior trouxer texto ou score diferentes.
+- **A preparação da importação revalida calendários sem comprovação** (`WatchScopeSnapshotPreparer`, `ImportWorker.prepareWatchScopeSnapshots`): se o calendário inicial contém episódios mas a leitura persistida não confirma o escopo completo, a preparação tenta uma consulta nova ao TMDB. Só um calendário completo e vigente serve como evidência. O worker reaproveita cada escopo durante a execução e prepara a série antes das temporadas no mesmo lote. Uma consulta remota que comprova o escopo atualiza o calendário local, quando possível. A preparação relê a versão persistida depois de sincronizar e só reutiliza uma temporada local completa e vigente. Os resultados são salvos em lotes de até 20 para renovar a reserva do job durante a preparação.
 - **Resumos Trakt parciais não são conclusões** (`WatchedSummaryImportApplier`, `ImportedWatchAssertionRepository`): `plays` e `aired_episodes` não são convertidos em visualizações. A assertion desconhecida pode bloquear a inclusão em watchlist, mas não aparece no diário como filme/série concluído. Rating sem eventos suficientes é preservado em `ImportDeferredRecord`.
 - **Manifesto e destino de lista têm identidades diferentes** (`ImportListWriterImpl.operationKey`, `ImportListWriterImpl.apply`): a identidade persistente da origem aponta para um único `UserList`; o hash do manifesto identifica cada operação. ZIP idêntico é ignorado; manifesto novo reutiliza a lista e acrescenta somente membros novos, preservando nome, descrição, notas e posições existentes. Listas selecionadas são públicas, inclusive quando vazias; o agregado e todos os itens novos confirmam na mesma transação.
 - **Membros de lista usam identidade estável por lista e conteúdo** (`ImportListWriterImpl.memberKey`, `UserListItemServiceImpl.appendImportedItems`): posição/rank define a ordem de novos itens, mas a identidade do vínculo usa a referência canônica do conteúdo para sobreviver a reordenações. Duplicatas na mesma origem são ignoradas; membros já presentes na lista não são atualizados. `DESCRIPTION` de lista/item respeita 400 caracteres e `TITLE` de lista 255; a prévia expõe trechos com tamanho completo/sinalizador e permite corrigir valores longos sem truncar o original.
