@@ -2322,6 +2322,37 @@ class DiaryEntryControllerIntegrationTest {
     // ---------- DELETE /diary/series/{seriesTmdbId} ----------
 
     @Test
+    void shouldClampRequestedPageSizesForDiaryAndReviews() throws Exception {
+        RegisteredUser viewer = registerUser("diarypagecap");
+        String base = "/users/" + viewer.id();
+        for (String path : List.of("/diary", "/diary/view", "/reviews")) {
+            assertPageSize(viewer, base + path, "1000", 100);
+            assertPageSize(viewer, base + path, "100", 100);
+            assertPageSize(viewer, base + path, "0", 1);
+            assertPageSize(viewer, base + path, "-4", 1);
+            assertPageSize(viewer, base + path, null, 20);
+        }
+
+        mockMvc.perform(get(base + "/diary").cookie(viewer.accessToken())
+                        .param("includeCompletions", "true").param("size", "1000"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.size").value(100));
+        mockMvc.perform(get(base + "/diary/view").cookie(viewer.accessToken())
+                        .param("grouped", "true").param("size", "1000"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.size").value(30));
+        mockMvc.perform(get(base + "/diary/view").cookie(viewer.accessToken())
+                        .param("grouped", "true").param("size", "0"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.size").value(1));
+    }
+
+    private void assertPageSize(RegisteredUser viewer, String path, String requested, int effectiveSize) throws Exception {
+        var request = get(path).cookie(viewer.accessToken());
+        if (requested != null) {
+            request.param("size", requested);
+        }
+        mockMvc.perform(request).andExpect(status().isOk()).andExpect(jsonPath("$.size").value(effectiveSize));
+    }
+
+    @Test
     void shouldFilterTheaterEventsAndIncludeSummaryOnlyOnTheFirstPage() throws Exception {
         lenient().when(tmdbClient.getCardMetadata(any(), any())).thenReturn(new TmdbLookupResult.Unavailable<>());
         RegisteredUser owner = registerUser("theaterdiary");

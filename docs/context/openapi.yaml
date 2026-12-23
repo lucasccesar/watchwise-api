@@ -4896,7 +4896,7 @@ paths:
       parameters:
         - $ref: "#/components/parameters/userId"
         - $ref: "#/components/parameters/page"
-        - $ref: "#/components/parameters/size"
+        - $ref: "#/components/parameters/diaryPageSize"
         - name: type
           in: query
           schema: { type: string, enum: [MOVIE, EPISODE, SERIES, SEASON] }
@@ -4994,10 +4994,7 @@ paths:
           description: "With includeCompletions=true, NEWEST/OLDEST sort by orderedAt (watchedAt when available, watchedDate at UTC midnight otherwise, then creation time if no watch date exists). For equal watch times, anchor creation order is used and the derived completion precedes its anchor event in NEWEST. With includeCompletions=false, ordering uses watchedDate, watchedAt within that day, then createdAt and ID. Rating sorts use score first, then the corresponding chronology. Ordering is applied before pagination. TITLE_ASC is not supported because titles are not stored locally."
           schema: { type: string, enum: [NEWEST, OLDEST, RATING_DESC, RATING_ASC], default: NEWEST }
         - $ref: "#/components/parameters/page"
-        - name: size
-          in: query
-          description: Itens por página (máximo 1000). Assume 20 se omitido.
-          schema: { type: integer, minimum: 1, default: 20 }
+        - $ref: "#/components/parameters/diaryPageSize"
       responses:
         "200":
           description: OK
@@ -5009,7 +5006,7 @@ paths:
                   - $ref: "#/components/schemas/DiaryTimelinePageView"
         "400":
           description: >
-            Número/tamanho de página inválido, year inválido, userId não é um
+            Número de página inválido, tamanho de página não inteiro, year inválido, userId não é um
             UUID válido, year combinado com dateFrom/dateTo, score fora de 1 a 10,
             scoreFrom/scoreTo fora de 1 a 10, score combinado com uma faixa,
             scoreFrom maior que scoreTo, seriesTmdbId em branco ou type SERIES/SEASON com includeCompletions=false.
@@ -5074,8 +5071,10 @@ paths:
           schema: { type: string }
         - name: size
           in: query
-          description: Requested display items; grouped responses are capped at 30. Defaults to 20.
-          schema: { type: integer, minimum: 1, default: 20 }
+          description: >
+            Itens por página. Inteiros abaixo de 1 viram 1 e acima de 100 viram 100.
+            Respostas agrupadas têm limite de 30 itens. Assume 20 se omitido.
+          schema: { type: integer, minimum: 1, maximum: 100, default: 20 }
         - name: type
           in: query
           schema: { type: string, enum: [MOVIE, SERIES, SEASON, EPISODE] }
@@ -7281,6 +7280,11 @@ components:
       in: header
       description: Use return=minimal para concluir a atualização com 204 e sem corpo.
       schema: { type: string, example: return=minimal }
+    diaryPageSize:
+      name: size
+      in: query
+      description: Itens por página. Inteiros abaixo de 1 viram 1 e acima de 100 viram 100. Assume 20 se omitido.
+      schema: { type: integer, minimum: 1, maximum: 100, default: 20 }
     diaryTheaterOnly:
       name: theaterOnly
       in: query

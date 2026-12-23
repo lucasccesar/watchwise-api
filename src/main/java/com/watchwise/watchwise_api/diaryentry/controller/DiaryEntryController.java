@@ -53,6 +53,8 @@ import java.util.UUID;
 @RequiredArgsConstructor
 public class DiaryEntryController {
 
+    private static final int MAX_PAGE_SIZE = 100;
+
     private final DiaryEntryService diaryEntryService;
     private final DiaryViewService diaryViewService;
     private final RequestThrottler requestThrottler;
@@ -83,7 +85,7 @@ public class DiaryEntryController {
             @RequestParam(required = false) DiaryEntrySort sortBy) {
         DiaryReviewFilter filter = new DiaryReviewFilter(type, dateFrom, dateTo, scoreFrom, scoreTo, theaterOnly, sortBy);
         Page<ContentReviewResponseDTO> reviews = diaryEntryService.getUserReviews(
-                getCurrentUserId(), userId, page, size, filter);
+                getCurrentUserId(), userId, page, clampPageSize(size), filter);
         return ResponseEntity.ok(PageResponseDTO.of(reviews));
     }
 
@@ -106,11 +108,12 @@ public class DiaryEntryController {
             @RequestParam(defaultValue = "false") boolean theaterOnly,
             @RequestParam(defaultValue = "false") boolean includeSummary
     ) {
+        Integer pageSize = clampPageSize(size);
         if (!includeCompletions) {
             Page<DiaryEntryResponseDTO> entries = theaterOnly ? diaryEntryService.getDiaryEntries(
-                    getCurrentUserId(), userId, year, page, size, type, dateFrom, dateTo, hasReview, seriesTmdbId,
+                    getCurrentUserId(), userId, year, page, pageSize, type, dateFrom, dateTo, hasReview, seriesTmdbId,
                     score, scoreFrom, scoreTo, sortBy, true) : diaryEntryService.getDiaryEntries(
-                    getCurrentUserId(), userId, year, page, size, type, dateFrom, dateTo, hasReview, seriesTmdbId,
+                    getCurrentUserId(), userId, year, page, pageSize, type, dateFrom, dateTo, hasReview, seriesTmdbId,
                     score, scoreFrom, scoreTo, sortBy);
             String backdropPath = entries.isEmpty() || entries.getContent().get(0).card() == null
                     ? null
@@ -120,9 +123,9 @@ public class DiaryEntryController {
         }
 
         Page<DiaryTimelineResponseItemDTO> entries = theaterOnly ? diaryEntryService.getDiaryTimeline(
-                getCurrentUserId(), userId, year, page, size, type, dateFrom, dateTo, hasReview, seriesTmdbId, score,
+                getCurrentUserId(), userId, year, page, pageSize, type, dateFrom, dateTo, hasReview, seriesTmdbId, score,
                 scoreFrom, scoreTo, sortBy, true) : diaryEntryService.getDiaryTimeline(
-                getCurrentUserId(), userId, year, page, size, type, dateFrom, dateTo, hasReview, seriesTmdbId, score,
+                getCurrentUserId(), userId, year, page, pageSize, type, dateFrom, dateTo, hasReview, seriesTmdbId, score,
                 scoreFrom, scoreTo, sortBy);
         String backdropPath = null;
         if (!entries.isEmpty()) {
@@ -181,13 +184,18 @@ public class DiaryEntryController {
         }
         DiaryViewFilter filter = new DiaryViewFilter(type, dateStart, dateEnd, scoreMin, scoreMax, hasReview,
                 seriesTmdbId, theaterOnly ? null : watchedInTheater, sortBy, theaterOnly);
+        Integer pageSize = clampPageSize(size);
         if (cursorGroupedView) {
             return diaryResponse(userId, diaryViewService.getGroupedView(
-                    getCurrentUserId(), userId, filter, cursor, size), includeSummary && cursor == null);
+                    getCurrentUserId(), userId, filter, cursor, pageSize), includeSummary && cursor == null);
         }
         Page<DiaryViewResponseItemDTO> view = diaryViewService.getView(
-                getCurrentUserId(), userId, filter, page, size, false);
+                getCurrentUserId(), userId, filter, page, pageSize, false);
         return diaryResponse(userId, PageResponseDTO.of(view), includeSummary && view.getNumber() == 0);
+    }
+
+    private Integer clampPageSize(Integer size) {
+        return size == null ? null : Math.min(Math.max(size, 1), MAX_PAGE_SIZE);
     }
 
     private ResponseEntity<?> diaryResponse(UUID userId, Object page, boolean includeSummary) {
