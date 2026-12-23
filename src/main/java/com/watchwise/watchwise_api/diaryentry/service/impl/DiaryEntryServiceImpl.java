@@ -1350,6 +1350,12 @@ public class DiaryEntryServiceImpl implements DiaryEntryService {
         return new DiaryEntryCreationResultDTO(events.getFirst().entry(), events, List.of());
     }
 
+    @Override
+    @Transactional(readOnly = true)
+    public void assertDiaryCreationReplayAllowed(UUID userId, DiaryEntryCreationDTO request) {
+        validateCompanions(userId, request.watchedWith());
+    }
+
     private ConflictException mapWatchNumberConflict(DataIntegrityViolationException e) {
         Throwable cause = e.getCause();
         if (cause instanceof org.hibernate.exception.ConstraintViolationException cve

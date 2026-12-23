@@ -91,6 +91,8 @@ public interface DiaryEntryService {
 
     DiaryEntryCreationResultDTO createDiaryEntry(UUID userId, DiaryEntryCreationDTO diaryEntryCreationDTO);
 
+    void assertDiaryCreationReplayAllowed(UUID userId, DiaryEntryCreationDTO request);
+
     List<DiaryEntryResponseDTO> createDiaryEntriesInBulk(UUID userId, DiaryEntryBulkCreationDTO diaryEntryBulkCreationDTO);
 
     DiaryEntryCreationResultDTO createDiaryEntriesInBulk(

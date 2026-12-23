@@ -5,6 +5,8 @@ import com.watchwise.watchwise_api.comment.dto.CommentResponseDTO;
 import com.watchwise.watchwise_api.comment.dto.CommentUpdateDTO;
 import com.watchwise.watchwise_api.comment.service.CommentService;
 import com.watchwise.watchwise_api.common.dto.PageResponseDTO;
+import com.watchwise.watchwise_api.common.idempotency.IdempotentPublication;
+import com.watchwise.watchwise_api.common.idempotency.UserActionOperation;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.domain.Page;
@@ -14,12 +16,15 @@ import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.UUID;
+import java.util.List;
+import java.util.function.Supplier;
 
 @RestController
 @RequiredArgsConstructor
 public class CommentController {
 
     private final CommentService commentService;
+    private final IdempotentPublication publication;
 
     @GetMapping("/contents/{contentId}/comments")
     public ResponseEntity<PageResponseDTO<CommentResponseDTO>> getCommentsForContent(
@@ -33,11 +38,15 @@ public class CommentController {
 
     @PostMapping("/contents/{contentId}/comments")
     public ResponseEntity<CommentResponseDTO> createCommentOnContent(
-            @PathVariable UUID contentId,
-            @Valid @RequestBody CommentCreationDTO commentCreationDTO
-    ) {
-        CommentResponseDTO created = commentService.createCommentOnContent(getCurrentUserId(), contentId, commentCreationDTO);
-        return ResponseEntity.status(HttpStatus.CREATED).body(created);
+            @PathVariable UUID contentId, @Valid @RequestBody CommentCreationDTO request,
+            @RequestHeader(name = "Idempotency-Key", required = false) String key) {
+        UUID actor = getCurrentUserId();
+        return publishComment(actor, "CONTENT", contentId, request, key,
+                () -> commentService.createCommentOnContent(actor, contentId, request));
+    }
+
+    public ResponseEntity<CommentResponseDTO> createCommentOnContent(UUID contentId, CommentCreationDTO request) {
+        return createCommentOnContent(contentId, request, null);
     }
 
     @GetMapping("/lists/{listId}/comments")
@@ -52,11 +61,15 @@ public class CommentController {
 
     @PostMapping("/lists/{listId}/comments")
     public ResponseEntity<CommentResponseDTO> createCommentOnList(
-            @PathVariable UUID listId,
-            @Valid @RequestBody CommentCreationDTO commentCreationDTO
-    ) {
-        CommentResponseDTO created = commentService.createCommentOnList(getCurrentUserId(), listId, commentCreationDTO);
-        return ResponseEntity.status(HttpStatus.CREATED).body(created);
+            @PathVariable UUID listId, @Valid @RequestBody CommentCreationDTO request,
+            @RequestHeader(name = "Idempotency-Key", required = false) String key) {
+        UUID actor = getCurrentUserId();
+        return publishComment(actor, "LIST", listId, request, key,
+                () -> commentService.createCommentOnList(actor, listId, request));
+    }
+
+    public ResponseEntity<CommentResponseDTO> createCommentOnList(UUID listId, CommentCreationDTO request) {
+        return createCommentOnList(listId, request, null);
     }
 
     @GetMapping("/diary/{diaryEntryId}/comments")
@@ -71,11 +84,15 @@ public class CommentController {
 
     @PostMapping("/diary/{diaryEntryId}/comments")
     public ResponseEntity<CommentResponseDTO> createCommentOnDiaryEntry(
-            @PathVariable UUID diaryEntryId,
-            @Valid @RequestBody CommentCreationDTO commentCreationDTO
-    ) {
-        CommentResponseDTO created = commentService.createCommentOnDiaryEntry(getCurrentUserId(), diaryEntryId, commentCreationDTO);
-        return ResponseEntity.status(HttpStatus.CREATED).body(created);
+            @PathVariable UUID diaryEntryId, @Valid @RequestBody CommentCreationDTO request,
+            @RequestHeader(name = "Idempotency-Key", required = false) String key) {
+        UUID actor = getCurrentUserId();
+        return publishComment(actor, "DIARY", diaryEntryId, request, key,
+                () -> commentService.createCommentOnDiaryEntry(actor, diaryEntryId, request));
+    }
+
+    public ResponseEntity<CommentResponseDTO> createCommentOnDiaryEntry(UUID diaryEntryId, CommentCreationDTO request) {
+        return createCommentOnDiaryEntry(diaryEntryId, request, null);
     }
 
     @GetMapping("/dropped/{droppedEntryId}/comments")
@@ -109,10 +126,15 @@ public class CommentController {
 
     @PostMapping("/picks/{pickId}/comments")
     public ResponseEntity<CommentResponseDTO> createCommentOnPick(
-            @PathVariable UUID pickId,
-            @Valid @RequestBody CommentCreationDTO commentCreationDTO) {
-        return ResponseEntity.status(HttpStatus.CREATED)
-                .body(commentService.createCommentOnPick(getCurrentUserId(), pickId, commentCreationDTO));
+            @PathVariable UUID pickId, @Valid @RequestBody CommentCreationDTO request,
+            @RequestHeader(name = "Idempotency-Key", required = false) String key) {
+        UUID actor = getCurrentUserId();
+        return publishComment(actor, "PICK", pickId, request, key,
+                () -> commentService.createCommentOnPick(actor, pickId, request));
+    }
+
+    public ResponseEntity<CommentResponseDTO> createCommentOnPick(UUID pickId, CommentCreationDTO request) {
+        return createCommentOnPick(pickId, request, null);
     }
 
     @GetMapping("/picks-templates/{templateId}/comments")
@@ -125,10 +147,15 @@ public class CommentController {
 
     @PostMapping("/picks-templates/{templateId}/comments")
     public ResponseEntity<CommentResponseDTO> createCommentOnPicksTemplate(
-            @PathVariable UUID templateId,
-            @Valid @RequestBody CommentCreationDTO commentCreationDTO) {
-        return ResponseEntity.status(HttpStatus.CREATED)
-                .body(commentService.createCommentOnPicksTemplate(getCurrentUserId(), templateId, commentCreationDTO));
+            @PathVariable UUID templateId, @Valid @RequestBody CommentCreationDTO request,
+            @RequestHeader(name = "Idempotency-Key", required = false) String key) {
+        UUID actor = getCurrentUserId();
+        return publishComment(actor, "TEMPLATE", templateId, request, key,
+                () -> commentService.createCommentOnPicksTemplate(actor, templateId, request));
+    }
+
+    public ResponseEntity<CommentResponseDTO> createCommentOnPicksTemplate(UUID templateId, CommentCreationDTO request) {
+        return createCommentOnPicksTemplate(templateId, request, null);
     }
 
     @DeleteMapping("/comments/{commentId}")
@@ -142,6 +169,15 @@ public class CommentController {
             @PathVariable UUID commentId,
             @Valid @RequestBody CommentUpdateDTO commentUpdateDTO) {
         return ResponseEntity.ok(commentService.updateComment(getCurrentUserId(), commentId, commentUpdateDTO));
+    }
+
+    private ResponseEntity<CommentResponseDTO> publishComment(UUID actor, String type, UUID targetId,
+            CommentCreationDTO request, String key, Supplier<CommentResponseDTO> create) {
+        CommentResponseDTO response = key == null ? create.get()
+                : publication.publishWithReplayCheck(actor, UserActionOperation.COMMENT_CREATION, key,
+                        List.of(type, targetId, request), CommentResponseDTO.class, create, CommentResponseDTO::id,
+                        result -> commentService.assertCommentCreationReplayAllowed(actor, result.id()));
+        return ResponseEntity.status(HttpStatus.CREATED).body(response);
     }
 
     private UUID getCurrentUserId() {

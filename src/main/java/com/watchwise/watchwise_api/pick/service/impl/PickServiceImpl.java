@@ -1,5 +1,7 @@
 package com.watchwise.watchwise_api.pick.service.impl;
 
+import com.watchwise.watchwise_api.common.idempotency.IdempotentPublication;
+import com.watchwise.watchwise_api.common.idempotency.UserActionOperation;
 import com.watchwise.watchwise_api.common.exception.BadRequestException;
 import com.watchwise.watchwise_api.common.exception.ForbiddenException;
 import com.watchwise.watchwise_api.common.exception.NotFoundException;
@@ -72,10 +74,28 @@ public class PickServiceImpl implements PickService {
     private final PickPreviewAssembler pickPreviewAssembler;
     private final UserBlockAccessService userBlockAccessService;
     private final NewTransactionExecutor transactions;
+    private final IdempotentPublication publication;
 
     @Override
     @Transactional(propagation = Propagation.NOT_SUPPORTED)
     public PickResponseDTO createPick(UUID userId, UUID templateId, PickCreationDTO dto) {
+        return createPick(userId, templateId, dto, transactions::runInNewTransaction);
+    }
+
+    @Override
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
+    public PickResponseDTO createPick(UUID userId, UUID templateId, PickCreationDTO dto, String key) {
+        if (key == null) {
+            return createPick(userId, templateId, dto);
+        }
+        return publication.publishWithReplayCheck(userId, UserActionOperation.PICK_CREATION, key,
+                List.of(templateId, dto), PickResponseDTO.class,
+                () -> createPick(userId, templateId, dto, java.util.function.Supplier::get),
+                PickResponseDTO::id, result -> assertTemplateVisible(userId, templateId));
+    }
+
+    private PickResponseDTO createPick(UUID userId, UUID templateId, PickCreationDTO dto,
+            java.util.function.Function<java.util.function.Supplier<PickResponseDTO>, PickResponseDTO> write) {
         validateCreation(dto);
         preflightContentAccess(userId, templateId);
         PickPreparationRules preparation = transactions.runInNewTransaction(() -> PickPreparationRules.capture(
@@ -89,7 +109,7 @@ public class PickServiceImpl implements PickService {
                 .toList();
         var preparedSelections = targetService.prepareForCategories(preparationTemplate, requestedSelections);
 
-        return transactions.runInNewTransaction(() -> {
+        return write.apply(() -> {
             lockTemplateContentAccess(userId, templateId);
             PicksTemplate template = templateRepository.findByIdForUpdate(templateId)
                     .orElseThrow(() -> new NotFoundException("Picks template not found"));

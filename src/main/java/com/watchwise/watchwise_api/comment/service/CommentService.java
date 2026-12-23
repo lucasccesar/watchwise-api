@@ -9,6 +9,8 @@ import java.util.UUID;
 
 public interface CommentService {
 
+    void assertCommentCreationReplayAllowed(UUID userId, UUID commentId);
+
     Page<CommentResponseDTO> getCommentsForContent(UUID viewerId, UUID contentId, Integer pageNumber, Integer pageSize);
 
     Page<CommentResponseDTO> getCommentsForList(UUID viewerId, UUID listId, Integer pageNumber, Integer pageSize);

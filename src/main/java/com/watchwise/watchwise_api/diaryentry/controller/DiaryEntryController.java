@@ -3,6 +3,9 @@ package com.watchwise.watchwise_api.diaryentry.controller;
 import com.watchwise.watchwise_api.common.dto.PageResponseDTO;
 import com.watchwise.watchwise_api.common.dto.PageWithBackdropResponseDTO;
 import com.watchwise.watchwise_api.common.exception.BadRequestException;
+import com.watchwise.watchwise_api.common.http.PreferHeaderParser;
+import com.watchwise.watchwise_api.common.idempotency.IdempotentPublication;
+import com.watchwise.watchwise_api.common.idempotency.UserActionOperation;
 import com.watchwise.watchwise_api.common.security.RequestThrottler;
 import com.watchwise.watchwise_api.content.entity.ContentType;
 import com.watchwise.watchwise_api.diaryentry.dto.ContentReviewResponseDTO;
@@ -36,6 +39,7 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Sort;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.web.bind.annotation.*;
@@ -53,6 +57,7 @@ public class DiaryEntryController {
     private final DiaryViewService diaryViewService;
     private final RequestThrottler requestThrottler;
     private final SummaryService summaryService;
+    private final IdempotentPublication publication;
 
     @Value("${app.rate-limit.diary-action.max-requests}")
     private int diaryActionMaxRequests;
@@ -279,11 +284,22 @@ public class DiaryEntryController {
     }
 
     @PostMapping("/diary")
-    public ResponseEntity<DiaryEntryCreationResultDTO> createDiaryEntry(@Valid @RequestBody DiaryEntryCreationDTO diaryEntryCreationDTO) {
+    public ResponseEntity<DiaryEntryCreationResultDTO> createDiaryEntry(
+            @Valid @RequestBody DiaryEntryCreationDTO diaryEntryCreationDTO,
+            @RequestHeader(name = "Idempotency-Key", required = false) String key) {
         requestThrottler.checkAllowed(diaryActionKey(), diaryActionMaxRequests, Duration.ofMinutes(diaryActionWindowMinutes));
 
-        DiaryEntryCreationResultDTO created = diaryEntryService.createDiaryEntry(getCurrentUserId(), diaryEntryCreationDTO);
+        UUID actor = getCurrentUserId();
+        DiaryEntryCreationResultDTO created = key == null ? diaryEntryService.createDiaryEntry(actor, diaryEntryCreationDTO)
+                : publication.publishWithReplayCheck(actor, UserActionOperation.DIARY_CREATION, key,
+                        diaryEntryCreationDTO, DiaryEntryCreationResultDTO.class,
+                        () -> diaryEntryService.createDiaryEntry(actor, diaryEntryCreationDTO), result -> result.entry().id(),
+                        result -> diaryEntryService.assertDiaryCreationReplayAllowed(actor, diaryEntryCreationDTO));
         return ResponseEntity.status(HttpStatus.CREATED).body(created);
+    }
+
+    public ResponseEntity<DiaryEntryCreationResultDTO> createDiaryEntry(DiaryEntryCreationDTO request) {
+        return createDiaryEntry(request, null);
     }
 
     @PostMapping("/diary/bulk")
@@ -300,12 +316,20 @@ public class DiaryEntryController {
     @PatchMapping("/diary/{diaryEntryId}")
     public ResponseEntity<DiaryEntryResponseDTO> updateDiaryEntry(
             @PathVariable UUID diaryEntryId,
-            @Valid @RequestBody DiaryEntryUpdateDTO diaryEntryUpdateDTO
+            @Valid @RequestBody DiaryEntryUpdateDTO diaryEntryUpdateDTO,
+            @RequestHeader HttpHeaders headers
     ) {
         requestThrottler.checkAllowed(diaryActionKey(), diaryActionMaxRequests, Duration.ofMinutes(diaryActionWindowMinutes));
 
         DiaryEntryResponseDTO updated = diaryEntryService.updateDiaryEntry(getCurrentUserId(), diaryEntryId, diaryEntryUpdateDTO);
+        if (PreferHeaderParser.prefersMinimalRepresentation(headers.getOrEmpty("Prefer"))) {
+            return ResponseEntity.noContent().header("Preference-Applied", "return=minimal").build();
+        }
         return ResponseEntity.ok(updated);
+    }
+
+    public ResponseEntity<DiaryEntryResponseDTO> updateDiaryEntry(UUID entryId, DiaryEntryUpdateDTO request) {
+        return updateDiaryEntry(entryId, request, new HttpHeaders());
     }
 
     @DeleteMapping("/diary/{diaryEntryId}")

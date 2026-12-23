@@ -33,8 +33,16 @@ public class PickController {
 
     @PostMapping("/picks-templates/{templateId}/picks")
     public ResponseEntity<PickResponseDTO> createPick(@PathVariable UUID templateId,
-                                                      @Valid @RequestBody PickCreationDTO dto) {
-        return ResponseEntity.status(HttpStatus.CREATED).body(pickService.createPick(currentUserId(), templateId, dto));
+            @Valid @RequestBody PickCreationDTO dto,
+            @RequestHeader(name = "Idempotency-Key", required = false) String key) {
+        UUID viewerId = currentUserId();
+        PickResponseDTO created = key == null ? pickService.createPick(viewerId, templateId, dto)
+                : pickService.createPick(viewerId, templateId, dto, key);
+        return ResponseEntity.status(HttpStatus.CREATED).body(created);
+    }
+
+    public ResponseEntity<PickResponseDTO> createPick(UUID templateId, PickCreationDTO dto) {
+        return createPick(templateId, dto, null);
     }
 
     @GetMapping("/picks-templates/{templateId}/picks")

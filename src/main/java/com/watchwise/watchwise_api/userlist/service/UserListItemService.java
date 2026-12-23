@@ -57,6 +57,8 @@ public interface UserListItemService {
 
     UserListItemResponseDTO addItem(UUID userId, UUID listId, UserListItemCreationDTO userListItemCreationDTO);
 
+    void assertAdditionReplayAllowed(UUID userId, UUID listId, UUID childListId);
+
     List<UserListItemResponseDTO> addItems(UUID userId, UUID listId, UserListItemBulkCreationDTO userListItemBulkCreationDTO);
 
     UserListItemsWithState addItemsWithState(

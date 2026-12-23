@@ -89,7 +89,8 @@ class PickServiceImplTest {
         service = new PickServiceImpl(pickRepository, selectionRepository, templateRepository, categoryRepository,
                 userRepository, followerRepository, targetService, pageRequestFactory, pickResponseAssembler,
                 pickPreviewAssembler, userBlockAccessService,
-                new com.watchwise.watchwise_api.common.transaction.NewTransactionExecutor());
+                new com.watchwise.watchwise_api.common.transaction.NewTransactionExecutor(),
+                mock(com.watchwise.watchwise_api.common.idempotency.IdempotentPublication.class));
         savedSelections = new ArrayList<>();
     }
 

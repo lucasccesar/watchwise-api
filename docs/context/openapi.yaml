@@ -2373,11 +2373,14 @@ paths:
     post:
       tags: [Comments]
       summary: Comentar em um template de Picks
+      parameters:
+        - $ref: "#/components/parameters/optionalIdempotencyKey"
       requestBody:
         required: true
         content:
           application/json: { schema: { $ref: "#/components/schemas/CommentCreation" } }
       responses:
+        "409": { description: Reutilizar Idempotency-Key com outro payload retorna 409. }
         "201": { description: Comentário criado, content: { application/json: { schema: { $ref: "#/components/schemas/Comment" } } } }
         "400": { description: Parent comment belongs to another target }
         "401": { description: Não autenticado }
@@ -2580,6 +2583,7 @@ paths:
       summary: Criar Pick em um template
       description: Cada usuário pode criar Picks independentes no mesmo template. A requisição precisa conter pelo menos uma selection válida; o limite é de duas tentativas por minuto por usuário autenticado e é consumido antes de CSRF e binding MVC.
       parameters:
+        - $ref: "#/components/parameters/optionalIdempotencyKey"
         - { name: templateId, in: path, required: true, schema: { type: string, format: uuid } }
       requestBody:
         required: true
@@ -2587,6 +2591,7 @@ paths:
           application/json:
             schema: { $ref: "#/components/schemas/PickCreation" }
       responses:
+        "409": { description: Reutilizar Idempotency-Key com outro payload retorna 409. }
         "201": { description: Pick criado, content: { application/json: { schema: { $ref: "#/components/schemas/Pick" } } } }
         "400": { description: Corpo, categoria, alvo ou elegibilidade inválido }
         "401": { description: Não autenticado }
@@ -2755,11 +2760,14 @@ paths:
     post:
       tags: [Comments]
       summary: Comentar em um Pick
+      parameters:
+        - $ref: "#/components/parameters/optionalIdempotencyKey"
       requestBody:
         required: true
         content:
           application/json: { schema: { $ref: "#/components/schemas/CommentCreation" } }
       responses:
+        "409": { description: Reutilizar Idempotency-Key com outro payload retorna 409. }
         "201": { description: Comentário criado, content: { application/json: { schema: { $ref: "#/components/schemas/Comment" } } } }
         "400": { description: Parent comment belongs to another target }
         "401": { description: Não autenticado }
@@ -3109,6 +3117,7 @@ paths:
       tags: [Comments]
       summary: Comentar em um conteúdo
       parameters:
+        - $ref: "#/components/parameters/optionalIdempotencyKey"
         - $ref: "#/components/parameters/contentId"
       requestBody:
         required: true
@@ -3122,6 +3131,7 @@ paths:
                 parentCommentId: { type: string, format: uuid, nullable: true }
                 containsSpoiler: { type: boolean, default: false }
       responses:
+        "409": { description: Reutilizar Idempotency-Key com outro payload retorna 409. }
         "201":
           description: Criado
           content:
@@ -4416,6 +4426,7 @@ paths:
         partir dali deslocam +1 (400 se maior que a próxima posição livre). customPosterUrl só é
         aceito quando content é informado — 400 se vier junto com childListId.
       parameters:
+        - $ref: "#/components/parameters/optionalIdempotencyKey"
         - $ref: "#/components/parameters/listId"
       requestBody:
         required: true
@@ -4448,7 +4459,7 @@ paths:
             encontrado, ou o tmdbId/seriesTmdbId de content não corresponde a nenhum título real
             no TMDB (só verificado na primeira vez que essa referência é criada — ver
             POST /contents/reference).
-        "409": { description: "Esse content (ou childListId) já está nessa lista, ou a posição foi ocupada por uma inserção concorrente" }
+        "409": { description: "Conteúdo ou lista filha duplicada, posição ocupada por uma inserção concorrente ou Idempotency-Key reutilizada com outro payload" }
         "502":
           description: >
             TMDB indisponível ao verificar a existência do tmdbId/seriesTmdbId de content — só na
@@ -4497,6 +4508,7 @@ paths:
         igual a POST /users/me/lists/bulk — não é possível inserir childListId em massa; para itens de
         lista aninhada, use POST /lists/{listId}/items. items exige entre 1 e 100 entradas.
       parameters:
+        - $ref: "#/components/parameters/optionalIdempotencyKey"
         - $ref: "#/components/parameters/listId"
       requestBody:
         required: true
@@ -4522,7 +4534,7 @@ paths:
             tmdbId/seriesTmdbId de algum item não corresponde a nenhum título real no TMDB (só
             verificado na primeira vez que essa referência é criada — ver POST /contents/reference);
             reverte a inserção inteira, igual a qualquer outra falha do bulk.
-        "409": { description: "Dois itens do payload apontam para o mesmo conteúdo, ou algum já está na lista" }
+        "409": { description: "Conteúdo duplicado no payload ou na lista, ou Idempotency-Key reutilizada com outro payload" }
         "502":
           description: >
             TMDB indisponível ao verificar a existência de algum tmdbId/seriesTmdbId — só na
@@ -4559,6 +4571,7 @@ paths:
         o id/createdAt do item, ao contrário de remover e recriar. customPosterUrl só é aceito quando
         o item é de content — 400 se o item alvo for de lista aninhada.
       parameters:
+        - $ref: "#/components/parameters/preferMinimalRepresentation"
         - $ref: "#/components/parameters/listId"
         - name: itemId
           in: path
@@ -4575,6 +4588,11 @@ paths:
                 description: { type: string, maxLength: 400 }
                 customPosterUrl: { type: string, format: uri-reference, maxLength: 2048, pattern: '^/(?!/)(?!.*//)(?!.*\/$)(?!.*(?:^|/)\.{1,2}(?:/|$))(?!.*[?#\\\s\x00-\x1F\x7F-\x9F]).+$', nullable: true }
       responses:
+        "204":
+          description: Atualizado quando Prefer solicita return=minimal.
+          headers:
+            Preference-Applied:
+              schema: { type: string, enum: [return=minimal] }
         "200":
           description: Atualizado
           content:
@@ -4636,6 +4654,7 @@ paths:
       tags: [Comments]
       summary: Comentar em uma lista
       parameters:
+        - $ref: "#/components/parameters/optionalIdempotencyKey"
         - $ref: "#/components/parameters/listId"
       requestBody:
         required: true
@@ -4649,6 +4668,7 @@ paths:
                 parentCommentId: { type: string, format: uuid, nullable: true }
                 containsSpoiler: { type: boolean, default: false }
       responses:
+        "409": { description: Reutilizar Idempotency-Key com outro payload retorna 409. }
         "201":
           description: Criado
           content:
@@ -5079,6 +5099,8 @@ paths:
         remove a entrada correspondente da watchlist/dropped: MOVIE remove o filme, EPISODE remove a
         série-pai quando ela existe. A remoção é atômica, idempotente e não é desfeita ao apagar o
         evento. Conclusões de SEASON/SERIES são derivadas, não viram DiaryEntry persistida.
+      parameters:
+        - $ref: "#/components/parameters/optionalIdempotencyKey"
       requestBody:
         required: true
         content:
@@ -5108,7 +5130,8 @@ paths:
           description: >
             O episódio logado tem uma flag de finale que conflita com outro Content já existente
             (ver isSeasonFinale/isSeriesFinale em ContentRefCreation), ou esse watch já foi
-            registrado por uma requisição concorrente idêntica.
+            registrado por uma requisição concorrente idêntica. Reutilizar Idempotency-Key
+            com outro payload também retorna 409.
         "429": { description: Muitas chamadas vindas desse usuário. Tente novamente após o período configurado. }
         "502":
           description: >
@@ -5248,6 +5271,7 @@ paths:
       tags: [Diary]
       summary: Editar um registro do diário
       parameters:
+        - $ref: "#/components/parameters/preferMinimalRepresentation"
         - $ref: "#/components/parameters/diaryEntryId"
       requestBody:
         required: true
@@ -5255,6 +5279,11 @@ paths:
           application/json:
             schema: { $ref: "#/components/schemas/DiaryEntryUpdate" }
       responses:
+        "204":
+          description: Atualizado quando Prefer solicita return=minimal.
+          headers:
+            Preference-Applied:
+              schema: { type: string, enum: [return=minimal] }
         "200":
           description: Atualizado
           content:
@@ -5379,6 +5408,7 @@ paths:
       tags: [Comments]
       summary: Comentar em um registro do diário
       parameters:
+        - $ref: "#/components/parameters/optionalIdempotencyKey"
         - $ref: "#/components/parameters/diaryEntryId"
       requestBody:
         required: true
@@ -5392,6 +5422,7 @@ paths:
                 parentCommentId: { type: string, format: uuid, nullable: true }
                 containsSpoiler: { type: boolean, default: false }
       responses:
+        "409": { description: Reutilizar Idempotency-Key com outro payload retorna 409. }
         "201":
           description: Criado
           content:
@@ -5415,12 +5446,15 @@ paths:
         conhecido; bloqueio apenas do creator do template não libera um Pick de outro autor. Outros alvos
         privados/inacessíveis retornam 404.
         Não há endpoint de histórico do reporter nem enforcement automático.
+      parameters:
+        - $ref: "#/components/parameters/optionalIdempotencyKey"
       requestBody:
         required: true
         content:
           application/json:
             schema: { $ref: "#/components/schemas/ReportCreationDTO" }
       responses:
+        "409": { description: Reutilizar Idempotency-Key com outro payload retorna 409. }
         "201":
           description: Denúncia recebida ou repetição idempotente
           content:
@@ -6966,6 +7000,18 @@ components:
           schema: { $ref: "#/components/schemas/ImportApiError" }
 
   parameters:
+    optionalIdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      description: >
+        Recomendado para repetir a mesma solicitação. A chave e o payload iguais devolvem a
+        resposta anterior. Reutilizar a chave com um payload diferente retorna 409.
+      schema: { type: string, minLength: 1, maxLength: 128 }
+    preferMinimalRepresentation:
+      name: Prefer
+      in: header
+      description: Use return=minimal para concluir a atualização com 204 e sem corpo.
+      schema: { type: string, example: return=minimal }
     diaryTheaterOnly:
       name: theaterOnly
       in: query

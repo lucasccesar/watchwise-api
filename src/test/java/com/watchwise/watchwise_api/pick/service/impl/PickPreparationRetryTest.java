@@ -50,7 +50,8 @@ class PickPreparationRetryTest {
         service = new PickServiceImpl(picks, mock(PickSelectionRepository.class), templates,
                 mock(PicksTemplateCategoryRepository.class), mock(UserRepository.class), mock(FollowerRepository.class),
                 mock(PickTargetService.class), new PageRequestFactory(), responses, mock(PickPreviewAssembler.class),
-                mock(UserBlockAccessService.class), new com.watchwise.watchwise_api.common.transaction.NewTransactionExecutor());
+                mock(UserBlockAccessService.class), new com.watchwise.watchwise_api.common.transaction.NewTransactionExecutor(),
+                mock(com.watchwise.watchwise_api.common.idempotency.IdempotentPublication.class));
         when(responses.prepare(pickId)).thenReturn(new PickResponseAssembler.PreparedResponse(Map.of(), Map.of()));
         when(picks.findOwnedTemplateId(pickId, actorId)).thenReturn(Optional.of(templateId));
         when(templates.findCreatorIdentityById(templateId))

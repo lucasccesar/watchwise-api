@@ -17,6 +17,8 @@ public interface PickService {
 
     PickResponseDTO createPick(UUID userId, UUID templateId, PickCreationDTO dto);
 
+    PickResponseDTO createPick(UUID userId, UUID templateId, PickCreationDTO dto, String idempotencyKey);
+
     Page<PickPreviewDTO> getMyPicks(UUID userId, UUID templateId, Integer page, Integer size);
 
     Page<PickViewCardDTO> getMyPicksView(UUID viewerId, Integer page, Integer size);

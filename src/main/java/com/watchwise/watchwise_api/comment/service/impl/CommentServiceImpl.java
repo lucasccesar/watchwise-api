@@ -330,6 +330,26 @@ public class CommentServiceImpl implements CommentService {
         return commentMapper.commentToResponseDto(savedComment, likedByEditor);
     }
 
+    @Override
+    @Transactional
+    public void assertCommentCreationReplayAllowed(UUID userId, UUID commentId) {
+        Comment comment = findOwnedComment(userId, commentId);
+        UUID owner = null;
+        if (comment.getList() != null) {
+            assertListIsVisibleTo(userId, comment.getList());
+            owner = comment.getList().getUser().getId();
+        } else if (comment.getDiaryEntry() != null) {
+            assertDiaryEntryIsVisibleTo(userId, comment.getDiaryEntry());
+            owner = comment.getDiaryEntry().getUser().getId();
+        } else if (comment.getPick() != null) {
+            assertPickIsVisibleTo(userId, comment.getPick());
+            owner = comment.getPick().getUser().getId();
+        } else if (comment.getPicksTemplate() != null && comment.getPicksTemplate().getCreator() != null) {
+            owner = comment.getPicksTemplate().getCreator().getId();
+        }
+        assertInteractionsAllowed(userId, owner, comment.getParentComment());
+    }
+
     private Comment findOwnedComment(UUID userId, UUID commentId) {
         Comment comment = commentRepository.findById(commentId)
                 .orElseThrow(() -> new NotFoundException("Comment not found"));

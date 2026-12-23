@@ -842,6 +842,17 @@ public class UserListItemServiceImpl implements UserListItemService {
         userListItemRepository.settleParkedPositions(listId, POSITION_PARK_OFFSET, -1);
     }
 
+    @Override
+    @Transactional(readOnly = true)
+    public void assertAdditionReplayAllowed(UUID userId, UUID listId, UUID childListId) {
+        findOwnedList(userId, listId);
+        if (childListId != null) {
+            UserList child = userListRepository.findById(childListId)
+                    .orElseThrow(() -> new NotFoundException("List not found"));
+            assertListIsVisibleTo(userId, child);
+        }
+    }
+
     private UserList findOwnedList(UUID userId, UUID listId) {
         UserList userList = userListRepository.findById(listId)
                 .orElseThrow(() -> new NotFoundException("List not found"));
