@@ -115,7 +115,7 @@ class SettingsViewServiceImplTest {
                 "pendingFollowRequests", "blockedUsersCount", "blockedUsers");
         assertFields(SettingsContentPreferencesDTO.class, "preferredLanguage", "preferredRegion");
         assertFields(SettingsAccountDTO.class, "email");
-        assertFields(SettingsUserPreviewDTO.class, "id", "username", "name", "profilePicture");
+        assertFields(SettingsUserPreviewDTO.class, "id", "username", "name", "profilePicture", "createdAt");
     }
 
     @Test

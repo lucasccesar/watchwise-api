@@ -18,6 +18,7 @@ public interface CommentMapper {
     @Mapping(source = "comment.pick.id", target = "pickId")
     @Mapping(source = "comment.picksTemplate.id", target = "picksTemplateId")
     @Mapping(source = "comment.parentComment.id", target = "parentCommentId")
+    @Mapping(target = "withViewerFollowStatus", ignore = true)
     CommentResponseDTO commentToResponseDto(Comment comment, boolean likedByMe);
 
 }

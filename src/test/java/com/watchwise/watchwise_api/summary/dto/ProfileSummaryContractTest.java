@@ -15,7 +15,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 class ProfileSummaryContractTest {
 
     @Test
-    void profileDiaryPreviewExposesLikeStateWithoutReviewTextOrComments() {
+    void profileDiaryPreviewExposesLikeStateAndOptionalReviewText() {
         ContentRefDTO content = content(ContentType.MOVIE);
 
         ProfileDiaryPreviewDTO preview = new ProfileDiaryPreviewDTO(
@@ -23,10 +23,12 @@ class ProfileSummaryContractTest {
 
         assertThat(preview.source()).isEqualTo(ProfileDiaryPreviewSource.DIARY_ENTRY);
         assertThat(preview.activityDate()).isEqualTo(preview.watchedDate());
+        assertThat(preview.comment()).isNull();
+        assertThat(preview.withComment("Review text").comment()).isEqualTo("Review text");
         assertThat(List.of(ProfileDiaryPreviewDTO.class.getRecordComponents()))
                 .extracting(component -> component.getName())
-                .contains("likesCount", "likedByMe")
-                .doesNotContain("comment", "commentsCount");
+                .contains("likesCount", "likedByMe", "comment")
+                .doesNotContain("commentsCount");
     }
 
     @Test

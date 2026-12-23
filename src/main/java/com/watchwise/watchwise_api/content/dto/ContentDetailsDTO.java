@@ -1,5 +1,6 @@
 package com.watchwise.watchwise_api.content.dto;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.watchwise.watchwise_api.content.entity.ContentType;
 
@@ -41,10 +42,10 @@ public record ContentDetailsDTO(
         String parentTitle,
         Integer parentReleaseYear,
         Double tmdbVoteAverage,
-        String tmdbId,
-        String seriesTmdbId,
-        Integer seasonNumber,
-        Integer episodeNumber) {
+        @JsonInclude(JsonInclude.Include.NON_NULL) String tmdbId,
+        @JsonInclude(JsonInclude.Include.NON_NULL) String seriesTmdbId,
+        @JsonInclude(JsonInclude.Include.NON_NULL) Integer seasonNumber,
+        @JsonInclude(JsonInclude.Include.NON_NULL) Integer episodeNumber) {
 
     public ContentDetailsDTO(
             UUID contentId,

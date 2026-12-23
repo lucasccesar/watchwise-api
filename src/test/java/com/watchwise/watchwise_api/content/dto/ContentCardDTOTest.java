@@ -55,7 +55,7 @@ class ContentCardDTOTest {
                 "contentId", "type", "tmdbId", "seriesTmdbId", "seasonNumber", "episodeNumber",
                 "title", "posterPath", "backdropPath", "customPosterUrl", "releaseDate", "releaseYear", "runtimeMinutes",
                 "tmdbVoteAverage", "totalRuntimeMinutes", "numberOfSeasons", "numberOfEpisodes", "genres",
-                "stats", "viewerState", "previewStatus");
+                "stats", "viewerState", "previewStatus", "stillPath");
         assertThat(json.get("contentId").asString()).isEqualTo("bd072932-47a6-4ef2-9752-475c228107d4");
         assertThat(json.get("type").asString()).isEqualTo("MOVIE");
         assertThat(json.get("tmdbId").asString()).isEqualTo("550");
@@ -70,6 +70,7 @@ class ContentCardDTOTest {
         assertThat(json.get("seasonNumber").isNull()).isTrue();
         assertThat(json.get("episodeNumber").isNull()).isTrue();
         assertThat(json.get("backdropPath").isNull()).isTrue();
+        assertThat(json.get("stillPath").isNull()).isTrue();
         assertThat(json.get("customPosterUrl").isNull()).isTrue();
         assertThat(json.get("totalRuntimeMinutes").isNull()).isTrue();
         assertThat(json.get("numberOfSeasons").isNull()).isTrue();

@@ -27,7 +27,7 @@ class ContentPageDTOTest {
                 null, ContentType.EPISODE, null, "1399", 1, 2, "Pilot", null,
                 LocalDate.of(2026, 1, 2), 50, null, null);
         ContentPageDTO page = new ContentPageDTO(
-                minimalDetails(contentId),
+                minimalDetails(contentId).withTmdbCoordinates("550", null, null, null),
                 new ContentPageMetadataDTO("en", "PG-13", "https://watchwise.test", "https://tmdb.test/550",
                         "https://imdb.test/tt0133093", null),
                 new ContentPageStatsDTO(contentId, 8.5, 2, null, 12, 3),
@@ -52,7 +52,7 @@ class ContentPageDTOTest {
                 "watchStatus", "myRating", "myReview", "lastWatchedDate", "lastWatchNumber", "watchedInTheater",
                 "playsCount", "latestDiaryEntryId", "inWatchlist", "watchlistEntryId", "dropped", "droppedEntryId",
                 "lists", "watchedEpisodeCount", "releasedEpisodeCount", "currentRatingVersion", "reviewsCount",
-                "reviewIds");
+                "reviewIds", "seriesProgress", "myReviewId", "myReviewComment");
         assertThat(fieldNames(json.get("navigation"))).containsExactlyInAnyOrder(
                 "seriesTmdbId", "seasonNumber", "episodeNumber", "seasonEpisodeCount", "previousEpisode", "nextEpisode");
         assertThat(fieldNames(json.get("sections"))).containsExactlyInAnyOrder(
@@ -68,6 +68,8 @@ class ContentPageDTOTest {
         assertThat(json.get("stats").get("tmdbVoteAverage").isNull()).isTrue();
         assertThat(json.get("viewerState").get("lists")).isEmpty();
         assertThat(json.get("viewerState").get("reviewIds")).isEmpty();
+        assertThat(json.get("viewerState").get("myReviewId").isNull()).isTrue();
+        assertThat(json.get("details").get("tmdbId").asString()).isEqualTo("550");
         assertThat(json.get("sections").get("episodes")).isEmpty();
         assertThat(json.get("sections").get("recentEpisodes")).isEmpty();
     }
