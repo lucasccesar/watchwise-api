@@ -26,14 +26,14 @@ class CookieUtilTest {
     }
 
     @Test
-    @DisplayName("[buildRefreshTokenCookie] Should Build Cookie Scoped To Refresh Path Prefixed With Context Path - When Called")
-    void shouldBuildCookieScopedToRefreshPathPrefixedWithContextPathWhenCalled() {
+    @DisplayName("[buildRefreshTokenCookie] Should Scope The HttpOnly Cookie To Auth Under The API Context")
+    void shouldScopeRefreshCookieToAuthUnderContextPath() {
         ResponseCookie cookie = cookieUtil.buildRefreshTokenCookie("refresh-token-value");
 
         assertThat(cookie.getName()).isEqualTo(CookieUtil.REFRESH_TOKEN_COOKIE);
         assertThat(cookie.getValue()).isEqualTo("refresh-token-value");
         assertThat(cookie.isHttpOnly()).isTrue();
-        assertThat(cookie.getPath()).isEqualTo("/api/v1/auth/refresh");
+        assertThat(cookie.getPath()).isEqualTo("/api/v1/auth");
         assertThat(cookie.getMaxAge()).isEqualTo(Duration.ofDays(7));
     }
 
@@ -64,13 +64,13 @@ class CookieUtilTest {
     }
 
     @Test
-    @DisplayName("[buildRefreshTokenCookie] Should Build Cookie Scoped To Bare Refresh Path - When Context Path Is Blank")
-    void shouldBuildCookieScopedToBareRefreshPathWhenContextPathIsBlank() {
+    @DisplayName("[buildRefreshTokenCookie] Should Scope The Cookie To Auth Without A Context Path")
+    void shouldScopeRefreshCookieToAuthWithoutContextPath() {
         CookieUtil noContextPathCookieUtil = new CookieUtil(60, 7, true, "");
 
         ResponseCookie cookie = noContextPathCookieUtil.buildRefreshTokenCookie("refresh-token-value");
 
-        assertThat(cookie.getPath()).isEqualTo("/auth/refresh");
+        assertThat(cookie.getPath()).isEqualTo("/auth");
     }
 
     @Test

@@ -592,8 +592,9 @@ paths:
       responses:
         "200":
           description: >
-            Login realizado. Cookies HttpOnly de access token e refresh
-            token, e o cookie CSRF (XSRF-TOKEN), são emitidos na resposta.
+            Login realizado. Os cookies HttpOnly access_token e refresh_token são emitidos
+            com Path=/ e Path=/api/v1/auth, respectivamente. O cookie XSRF-TOKEN
+            é emitido com Path=/ e SameSite=Lax, e com Secure em HTTPS.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/UserResponseDTO" }
@@ -613,28 +614,23 @@ paths:
       tags: [Auth]
       summary: Encerrar a sessão atual
       description: >
-        O cliente segue um redirect 307 na mesma origem. Isso permite que
-        o navegador envie o cookie HttpOnly de renovação ao destino.
+        Retorna 204 diretamente e revoga a sessão atual quando recebe a credencial
+        de renovação ou um access token válido vinculado à sessão.
+        Limpa access_token, refresh_token e XSRF-TOKEN. XSRF-TOKEN expira com
+        Path=/, SameSite=Lax e Max-Age=0.
       security: []
       responses:
-        "307":
-          description: Repetir o POST no destino indicado em Location
-          headers:
-            Location:
-              schema:
-                type: string
-                example: /api/v1/auth/refresh/logout
-        "204":
-          description: Sessão encerrada quando a credencial de renovação já acompanhava a requisição
+        "204": { description: Cookies limpos e sessão encerrada quando identificada }
+        "503": { description: Encerramento indisponível. O cliente pode repetir a solicitação }
 
   /auth/refresh/logout:
     post:
       tags: [Auth]
       summary: Confirmar encerramento da sessão atual
+      deprecated: true
       description: >
-        Revoga a sessão correspondente à credencial de renovação, incluindo
-        a credencial sucessora em caso de renovação concorrente, e limpa os
-        cookies. A operação é idempotente e preserva as demais sessões.
+        Use POST /auth/logout. O alias aceita o cookie de renovação com o caminho legado
+        e encerra somente a sessão correspondente.
       security: []
       responses:
         "204":
@@ -651,6 +647,7 @@ paths:
         dispositivo atual) e limpa os cookies de access token, refresh
         token e CSRF do dispositivo que fez a chamada. Exige o cookie CSRF
         (XSRF-TOKEN) ecoado no header X-XSRF-TOKEN.
+        O cookie XSRF-TOKEN expira com Path=/, SameSite=Lax e Max-Age=0.
       responses:
         "204":
           description: Sessão encerrada em todos os dispositivos; cookies de access, refresh e CSRF limpos
@@ -668,7 +665,8 @@ paths:
         (o token usado é revogado e um novo par de cookies é emitido). A política rememberMe
         assinada no refresh token é preservada; tokens antigos sem essa claim são tratados como
         sessão de navegador.
-        Não recebe corpo de requisição — a autenticação é feita via cookie.
+        Não recebe corpo de requisição. O cookie HttpOnly refresh_token é migrado
+        de Path=/api/v1/auth/refresh para Path=/api/v1/auth na renovação.
       security: []
       responses:
         "204":

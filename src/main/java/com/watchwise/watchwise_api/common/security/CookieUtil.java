@@ -41,7 +41,7 @@ public class CookieUtil {
         this.refreshTokenExpirationDays = refreshTokenExpirationDays;
         this.rememberMeRefreshTokenExpirationDays = rememberMeRefreshTokenExpirationDays;
         this.secureCookies = secureCookies;
-        this.refreshTokenPath = contextPath + "/auth/refresh";
+        this.refreshTokenPath = contextPath + "/auth";
         this.csrfTokenPath = "/";
         this.registrationProofPath = contextPath + "/auth";
     }
@@ -126,12 +126,16 @@ public class CookieUtil {
 
     public ResponseCookie clearCookie(String name, String path) {
         return ResponseCookie.from(name, "")
-                .httpOnly(true)
+                .httpOnly(!CSRF_TOKEN_COOKIE.equals(name))
                 .secure(secureCookies)
                 .path(path)
                 .sameSite("Lax")
                 .maxAge(0)
                 .build();
+    }
+
+    public void expireLegacyRefreshCookie(HttpServletResponse response) {
+        addCookie(response, clearCookie(REFRESH_TOKEN_COOKIE, refreshTokenPath + "/refresh"));
     }
 
     public void addCookie(HttpServletResponse response, ResponseCookie cookie) {

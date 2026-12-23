@@ -56,6 +56,7 @@ import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.cookie;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -940,21 +941,41 @@ class AuthControllerIntegrationTest {
         Cookie access = first.getResponse().getCookie(CookieUtil.ACCESS_TOKEN_COOKIE);
         var before = activeSessionCount();
 
-        MvcResult response = mockMvc.perform(post("/auth/logout").cookie(access)).andReturn();
-        if (response.getResponse().getStatus() == 307) {
-            assertThat(response.getResponse().getHeader("Location")).isEqualTo("/auth/refresh/logout");
-            assertThat("/api/v1/auth/refresh/logout").startsWith(refresh.getPath() + "/");
-            mockMvc.perform(post("/auth/refresh/logout").cookie(access, refresh))
-                    .andExpect(status().isNoContent())
-                    .andExpect(cookie().maxAge(CookieUtil.REFRESH_TOKEN_COOKIE, 0));
-        } else {
-            assertThat(response.getResponse().getStatus()).isEqualTo(204);
-        }
+        mockMvc.perform(post("/auth/logout").cookie(access))
+                .andExpect(status().isNoContent())
+                .andExpect(header().doesNotExist("Location"));
         assertThat(activeSessionCount()).as("confirmed logout must revoke its own persisted renewal").isEqualTo(before - 1);
         mockMvc.perform(post("/auth/refresh").cookie(refresh)).andExpect(status().isUnauthorized());
         mockMvc.perform(get("/users/me/session").cookie(access)).andExpect(status().isUnauthorized());
         mockMvc.perform(post("/auth/refresh").cookie(sibling.getResponse().getCookie(CookieUtil.REFRESH_TOKEN_COOKIE)))
                 .andExpect(status().isNoContent());
+    }
+
+    @Test
+    void shouldIssueHttpsXsrfCookieAtRootAndClearItOnDirectLogout() throws Exception {
+        String email = "rootxsrf@example.test";
+        registerAndRememberProof("rootxsrf", email);
+        confirmRegisteredEmail(email);
+        MvcResult login = mockMvc.perform(loginRequest("rootxsrf").secure(true))
+                .andExpect(status().isOk())
+                .andExpect(cookie().httpOnly(CookieUtil.ACCESS_TOKEN_COOKIE, true))
+                .andExpect(cookie().httpOnly(CookieUtil.REFRESH_TOKEN_COOKIE, true))
+                .andReturn();
+
+        assertThat(login.getResponse().getCookies())
+                .anySatisfy(xsrf -> {
+                    assertThat(xsrf.getName()).isEqualTo(CookieUtil.CSRF_TOKEN_COOKIE);
+                    assertThat(xsrf.getValue()).isNotBlank();
+                    assertThat(xsrf.getPath()).isEqualTo("/");
+                    assertThat(xsrf.getAttribute("SameSite")).isEqualTo("Lax");
+                    assertThat(xsrf.getSecure()).isTrue();
+                    assertThat(xsrf.isHttpOnly()).isFalse();
+                });
+        MvcResult logout = mockMvc.perform(post("/auth/logout").secure(true))
+                .andExpect(status().isNoContent())
+                .andExpect(header().doesNotExist("Location"))
+                .andReturn();
+        assertCsrfCookieCleared(logout);
     }
 
     @Test
@@ -1190,10 +1211,14 @@ class AuthControllerIntegrationTest {
     }
 
     private void assertCsrfCookieCleared(MvcResult result) {
-        assertThat(result.getResponse().getHeaders("Set-Cookie"))
-                .anySatisfy(header -> assertThat(header)
-                        .startsWith(CookieUtil.CSRF_TOKEN_COOKIE + "=")
-                        .contains("Max-Age=0"));
+        assertThat(result.getResponse().getCookies())
+                .anySatisfy(xsrf -> {
+                    assertThat(xsrf.getName()).isEqualTo(CookieUtil.CSRF_TOKEN_COOKIE);
+                    assertThat(xsrf.getValue()).isEmpty();
+                    assertThat(xsrf.getPath()).isEqualTo("/");
+                    assertThat(xsrf.getMaxAge()).isZero();
+                    assertThat(xsrf.getAttribute("SameSite")).isEqualTo("Lax");
+                });
     }
 
     private void confirmRegisteredEmail(String email) throws Exception {

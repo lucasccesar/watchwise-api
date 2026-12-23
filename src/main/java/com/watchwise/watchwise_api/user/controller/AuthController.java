@@ -37,6 +37,7 @@ import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.web.csrf.CsrfAuthenticationStrategy;
 import org.springframework.security.web.csrf.CsrfToken;
+import org.springframework.util.StringUtils;
 import org.springframework.web.bind.annotation.CookieValue;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -44,7 +45,6 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
-import java.net.URI;
 import java.time.Duration;
 import java.util.Optional;
 import java.util.UUID;
@@ -252,45 +252,38 @@ public class AuthController {
 
         cookieUtil.addCookie(response, cookieUtil.buildAccessTokenCookie(tokens.accessToken(), tokens.rememberMe()));
         cookieUtil.addCookie(response, cookieUtil.buildRefreshTokenCookie(tokens.refreshToken(), tokens.rememberMe()));
+        cookieUtil.expireLegacyRefreshCookie(response);
 
         return ResponseEntity.noContent().build();
     }
 
-    @PostMapping("/logout")
-    public ResponseEntity<Void> beginLogout(
-            @CookieValue(name = CookieUtil.REFRESH_TOKEN_COOKIE, required = false) String refreshToken,
-            HttpServletRequest request, HttpServletResponse response) {
-        if (refreshToken != null && !refreshToken.isBlank()) {
-            return logout(refreshToken, response);
-        }
-        return ResponseEntity.status(HttpStatus.TEMPORARY_REDIRECT)
-                .location(URI.create(request.getContextPath() + "/auth/refresh/logout"))
-                .build();
-    }
-
-    @PostMapping("/refresh/logout")
+    @PostMapping({"/logout", "/refresh/logout"})
     public ResponseEntity<Void> logout(
             @CookieValue(name = CookieUtil.REFRESH_TOKEN_COOKIE, required = false) String refreshToken,
+            @CookieValue(name = CookieUtil.ACCESS_TOKEN_COOKIE, required = false) String accessToken,
             HttpServletResponse response
     ) {
-        refreshTokenService.revokeRefreshToken(refreshToken);
-
-        cookieUtil.addCookie(response, cookieUtil.clearCookie(CookieUtil.ACCESS_TOKEN_COOKIE, "/"));
-        cookieUtil.addCookie(response, cookieUtil.clearCookie(CookieUtil.REFRESH_TOKEN_COOKIE, cookieUtil.getRefreshTokenPath()));
-        cookieUtil.addCookie(response, cookieUtil.clearCookie(CookieUtil.CSRF_TOKEN_COOKIE, cookieUtil.getCsrfTokenPath()));
-
+        if (StringUtils.hasText(refreshToken)) {
+            refreshTokenService.revokeRefreshToken(refreshToken);
+        } else if (isAuthenticated()) {
+            refreshTokenService.revokeAccessSession(accessToken);
+        }
+        clearSessionCookies(response);
         return ResponseEntity.noContent().build();
     }
 
     @PostMapping("/logout-all")
     public ResponseEntity<Void> logoutAll(HttpServletResponse response) {
         refreshTokenService.invalidateAllSessions(getCurrentUserId());
+        clearSessionCookies(response);
+        return ResponseEntity.noContent().build();
+    }
 
+    private void clearSessionCookies(HttpServletResponse response) {
         cookieUtil.addCookie(response, cookieUtil.clearCookie(CookieUtil.ACCESS_TOKEN_COOKIE, "/"));
         cookieUtil.addCookie(response, cookieUtil.clearCookie(CookieUtil.REFRESH_TOKEN_COOKIE, cookieUtil.getRefreshTokenPath()));
         cookieUtil.addCookie(response, cookieUtil.clearCookie(CookieUtil.CSRF_TOKEN_COOKIE, cookieUtil.getCsrfTokenPath()));
-
-        return ResponseEntity.noContent().build();
+        cookieUtil.expireLegacyRefreshCookie(response);
     }
 
     private String buildLockoutKey(String identifier) {
@@ -327,5 +320,6 @@ public class AuthController {
         String access = jwtService.generateToken(userId, authVersion, TokenType.ACCESS, false, sessionId);
         cookieUtil.addCookie(response, cookieUtil.buildAccessTokenCookie(access, rememberMe));
         cookieUtil.addCookie(response, cookieUtil.buildRefreshTokenCookie(refresh, rememberMe));
+        cookieUtil.expireLegacyRefreshCookie(response);
     }
 }

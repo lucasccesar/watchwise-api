@@ -16,6 +16,8 @@ public interface RefreshTokenService {
 
     void revokeRefreshToken(String rawRefreshToken);
 
+    void revokeAccessSession(String rawAccessToken);
+
     void invalidateAllSessions(UUID userId);
 
     void revokeAllRefreshTokens(UUID userId);

@@ -126,13 +126,30 @@ public class RefreshTokenServiceImpl implements RefreshTokenService {
         refreshTokenRepository.closeSession(sessionId);
     }
 
+    @Override
+    @Transactional
+    public void revokeAccessSession(String rawAccessToken) {
+        if (!StringUtils.hasText(rawAccessToken) || !jwtService.isTokenValid(rawAccessToken, TokenType.ACCESS)) {
+            return;
+        }
+        UUID sessionId = jwtService.extractSessionId(rawAccessToken);
+        if (sessionId != null) {
+            lockSession(sessionId);
+            refreshTokenRepository.closeSession(sessionId);
+        }
+    }
+
     private UUID lockSession(String token, UUID tokenId) {
         UUID sessionId = jwtService.extractSessionId(token);
         if (sessionId == null) {
             sessionId = tokenId;
         }
-        advisoryLock.lock("refresh-session:" + sessionId);
+        lockSession(sessionId);
         return sessionId;
+    }
+
+    private void lockSession(UUID sessionId) {
+        advisoryLock.lock("refresh-session:" + sessionId);
     }
 
     @Override

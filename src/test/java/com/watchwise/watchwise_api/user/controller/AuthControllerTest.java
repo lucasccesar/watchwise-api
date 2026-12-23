@@ -644,7 +644,7 @@ class AuthControllerTest {
         when(cookieUtil.getCsrfTokenPath()).thenReturn("/");
         when(cookieUtil.clearCookie(any(), any())).thenReturn(clearedCookie);
 
-        ResponseEntity<Void> result = authController.logout("some-refresh-token", response);
+        ResponseEntity<Void> result = authController.logout("some-refresh-token", null, response);
 
         assertThat(result.getStatusCode()).isEqualTo(HttpStatus.NO_CONTENT);
         verify(cookieUtil).clearCookie(CookieUtil.ACCESS_TOKEN_COOKIE, "/");
@@ -656,7 +656,7 @@ class AuthControllerTest {
     @Test
     @DisplayName("[logout] Should Revoke Refresh Token - When Called")
     void shouldRevokeRefreshTokenWhenCalled() {
-        authController.logout("some-refresh-token", response);
+        authController.logout("some-refresh-token", null, response);
 
         verify(refreshTokenService).revokeRefreshToken("some-refresh-token");
     }
