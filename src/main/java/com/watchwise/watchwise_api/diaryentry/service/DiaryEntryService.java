@@ -92,4 +92,8 @@ public interface DiaryEntryService {
 
     void deleteAllDiaryEntriesForSeries(UUID userId, String seriesTmdbId);
 
+    void deleteDiaryEntriesForSeason(UUID userId, String seriesTmdbId, int seasonNumber);
+
+    void deleteDiaryEntries(UUID userId, List<UUID> ids);
+
 }

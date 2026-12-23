@@ -4870,6 +4870,32 @@ paths:
             chamada extra pra derivar runtimeMinutes de um EPISODE novo.
 
   /diary/bulk:
+    delete:
+      tags: [Diary]
+      summary: Remover registros do diário em lote
+      description: >
+        Exige autenticação e CSRF. Remove os registros em uma transação. Se qualquer ID não existir
+        no diário do usuário autenticado, retorna 404 sem remover nenhum registro.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [ids]
+              properties:
+                ids:
+                  type: array
+                  minItems: 1
+                  maxItems: 100
+                  items: { type: string, format: uuid }
+      responses:
+        "204": { description: Registros removidos }
+        "400": { description: Corpo ou ID inválido }
+        "401": { description: Não autenticado }
+        "403": { description: Cookie ou header CSRF ausente ou inválido }
+        "404": { description: Pelo menos um ID não foi encontrado no diário do usuário }
+        "429": { description: Limite de ações atingido }
     post:
       tags: [Diary]
       summary: Registrar que assistiu a uma temporada ou série inteira
@@ -5028,6 +5054,30 @@ paths:
         "401": { description: Não autenticado }
         "403": { description: Cookie CSRF ausente ou inválido }
         "429": { description: Muitas chamadas vindas desse usuário. Tente novamente após o período configurado. }
+
+  /diary/series/{seriesTmdbId}/seasons/{seasonNumber}:
+    delete:
+      tags: [Diary]
+      summary: Apagar o histórico de diário de uma temporada
+      description: >
+        Remove os episódios e as evidências importadas da temporada para o usuário autenticado,
+        incluindo todas as passadas. Preserva as opiniões independentes de série e temporada.
+        Exige CSRF e retorna 204 também quando a temporada já está vazia.
+      parameters:
+        - name: seriesTmdbId
+          in: path
+          required: true
+          schema: { type: string, minLength: 1, maxLength: 20 }
+        - name: seasonNumber
+          in: path
+          required: true
+          schema: { type: integer, format: int32, minimum: 0 }
+      responses:
+        "204": { description: Histórico removido ou já vazio }
+        "400": { description: Identificador da série ou número da temporada inválido }
+        "401": { description: Não autenticado }
+        "403": { description: Cookie ou header CSRF ausente ou inválido }
+        "429": { description: Limite de ações atingido }
 
   /diary/{diaryEntryId}/like:
     post:

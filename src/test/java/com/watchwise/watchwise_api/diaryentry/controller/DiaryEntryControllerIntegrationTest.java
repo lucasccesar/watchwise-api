@@ -2322,6 +2322,73 @@ class DiaryEntryControllerIntegrationTest {
     // ---------- DELETE /diary/series/{seriesTmdbId} ----------
 
     @Test
+    void shouldDeleteOnlyTheOwnersRequestedSeasonAcrossAllPasses() throws Exception {
+        RegisteredUser owner = registerUser("wipeseasonowner");
+        RegisteredUser other = registerUser("wipeseasonother");
+        User ownerEntity = userRepository.findById(owner.id()).orElseThrow();
+        User otherEntity = userRepository.findById(other.id()).orElseThrow();
+        Content special = persistEpisode("63001", 0, 1, null, null);
+        Content mainEpisode = persistEpisode("63001", 1, 1, null, null);
+        DiaryEntry firstPass = persistEntry(ownerEntity, special, 5, 1);
+        DiaryEntry secondPass = persistEntry(ownerEntity, special, 8, 2);
+        DiaryEntry otherSeason = persistEntry(ownerEntity, mainEpisode);
+        DiaryEntry foreign = persistEntry(otherEntity, special);
+
+        String route = "/diary/series/63001/seasons/0";
+        mockMvc.perform(delete(route).cookie(owner.accessToken())).andExpect(status().isForbidden());
+        mockMvc.perform(delete(route).cookie(owner.csrfToken())
+                        .header("X-XSRF-TOKEN", owner.csrfToken().getValue()))
+                .andExpect(status().isUnauthorized());
+        mockMvc.perform(delete("/diary/series/63001/seasons/-1")
+                        .cookie(owner.accessToken(), owner.csrfToken())
+                        .header("X-XSRF-TOKEN", owner.csrfToken().getValue()))
+                .andExpect(status().isBadRequest());
+        for (int attempt = 0; attempt < 2; attempt++) {
+            mockMvc.perform(delete(route).cookie(owner.accessToken(), owner.csrfToken())
+                            .header("X-XSRF-TOKEN", owner.csrfToken().getValue()))
+                    .andExpect(status().isNoContent());
+        }
+        assertThat(diaryEntryRepository.findAllById(List.of(firstPass.getId(), secondPass.getId()))).isEmpty();
+        assertThat(diaryEntryRepository.findAllById(List.of(otherSeason.getId(), foreign.getId()))).hasSize(2);
+    }
+
+    @Test
+    void shouldRejectMixedOwnershipAtomicallyAndDeleteAnOwnedBatch() throws Exception {
+        RegisteredUser owner = registerUser("wipediaryowner");
+        RegisteredUser other = registerUser("wipediaryother");
+        User ownerEntity = userRepository.findById(owner.id()).orElseThrow();
+        User otherEntity = userRepository.findById(other.id()).orElseThrow();
+        Content movie = persistContent("550", ContentType.MOVIE);
+        DiaryEntry first = persistEntry(ownerEntity, movie, 5, 1);
+        DiaryEntry second = persistEntry(ownerEntity, movie, 8, 2);
+        DiaryEntry foreign = persistEntry(otherEntity, movie);
+
+        mockMvc.perform(delete("/diary/bulk").cookie(owner.accessToken())
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"ids\":[]}"))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(delete("/diary/bulk").cookie(owner.csrfToken())
+                        .header("X-XSRF-TOKEN", owner.csrfToken().getValue())
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"ids\":[]}"))
+                .andExpect(status().isUnauthorized());
+        mockMvc.perform(bulkDeleteRequest(owner, "{\"ids\":[\"not-a-uuid\"]}")).andExpect(status().isBadRequest());
+        mockMvc.perform(bulkDeleteRequest(owner, "{\"ids\":[]}")).andExpect(status().isBadRequest());
+        mockMvc.perform(bulkDeleteRequest(owner, "{\"ids\":[\"%s\",\"%s\"]}".formatted(first.getId(), foreign.getId())))
+                .andExpect(status().isNotFound());
+        assertThat(diaryEntryRepository.findAllById(List.of(first.getId(), second.getId(), foreign.getId()))).hasSize(3);
+
+        mockMvc.perform(bulkDeleteRequest(owner, "{\"ids\":[\"%s\",\"%s\"]}".formatted(first.getId(), second.getId())))
+                .andExpect(status().isNoContent());
+        assertThat(diaryEntryRepository.findAllById(List.of(first.getId(), second.getId()))).isEmpty();
+        assertThat(diaryEntryRepository.findById(foreign.getId())).isPresent();
+    }
+
+    private MockHttpServletRequestBuilder bulkDeleteRequest(RegisteredUser owner, String body) {
+        return delete("/diary/bulk").cookie(owner.accessToken(), owner.csrfToken())
+                .header("X-XSRF-TOKEN", owner.csrfToken().getValue())
+                .contentType(MediaType.APPLICATION_JSON).content(body);
+    }
+
+    @Test
     @DisplayName("[deleteAllDiaryEntriesForSeries] Should Remove Every Entry Across All Watch Numbers - When Called")
     void shouldRemoveEveryEntryAcrossAllWatchNumbersWhenDeletingAllForSeries() throws Exception {
         RegisteredUser user = registerUser("wipeallseries");

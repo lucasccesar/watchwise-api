@@ -7,6 +7,7 @@ import com.watchwise.watchwise_api.common.exception.NotFoundException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import java.util.Collection;
 import java.util.UUID;
 
 @Service
@@ -105,6 +106,21 @@ public class ImportLedgerImpl implements ImportLedger {
    UPDATE external_import_links SET state='TOMBSTONE', updated_at=CURRENT_TIMESTAMP
    WHERE user_id=? AND target_type=? AND target_id=?
    """, ownerId, targetType, targetId);
+ }
+
+ @Override @Transactional
+ public void markDeletedByTargets(UUID ownerId, String targetType, Collection<UUID> targetIds) {
+  if (targetIds.isEmpty()) return;
+  jdbc.update(connection -> {
+   var statement = connection.prepareStatement("""
+    UPDATE external_import_links SET state='TOMBSTONE', updated_at=CURRENT_TIMESTAMP
+    WHERE user_id=? AND target_type=? AND target_id=ANY(?)
+    """);
+   statement.setObject(1, ownerId);
+   statement.setString(2, targetType);
+   statement.setArray(3, connection.createArrayOf("uuid", targetIds.toArray()));
+   return statement;
+  });
  }
 
  @Override @Transactional

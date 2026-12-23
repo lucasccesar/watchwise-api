@@ -132,6 +132,9 @@ public interface DiaryEntryRepository extends JpaRepository<DiaryEntry, UUID>, D
     @Query("SELECT d FROM DiaryEntry d JOIN FETCH d.content JOIN FETCH d.user WHERE d.id IN :ids")
     List<DiaryEntry> findByIdInWithContentAndUser(@Param("ids") Collection<UUID> ids);
 
+    @Query("SELECT d FROM DiaryEntry d JOIN FETCH d.content WHERE d.user.id = :userId AND d.id IN :ids")
+    List<DiaryEntry> findOwnedEntriesWithContent(@Param("userId") UUID userId, @Param("ids") Collection<UUID> ids);
+
     interface ContentReviewKey {
         UUID getReviewId();
         String getSource();

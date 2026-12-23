@@ -7,6 +7,7 @@ import com.watchwise.watchwise_api.common.security.RequestThrottler;
 import com.watchwise.watchwise_api.content.entity.ContentType;
 import com.watchwise.watchwise_api.diaryentry.dto.ContentReviewResponseDTO;
 import com.watchwise.watchwise_api.diaryentry.dto.DiaryReviewFilter;
+import com.watchwise.watchwise_api.diaryentry.dto.DiaryBulkDeleteDTO;
 import com.watchwise.watchwise_api.diaryentry.dto.DiaryEntryBulkCreationDTO;
 import com.watchwise.watchwise_api.diaryentry.dto.DiaryEntryCreationDTO;
 import com.watchwise.watchwise_api.diaryentry.dto.DiaryEntryCreationResultDTO;
@@ -294,6 +295,21 @@ public class DiaryEntryController {
         requestThrottler.checkAllowed(diaryBulkActionKey(), diaryBulkActionMaxRequests, Duration.ofMinutes(diaryBulkActionWindowMinutes));
 
         diaryEntryService.deleteAllDiaryEntriesForSeries(getCurrentUserId(), seriesTmdbId);
+        return ResponseEntity.noContent().build();
+    }
+
+    @DeleteMapping("/diary/series/{seriesTmdbId}/seasons/{seasonNumber}")
+    public ResponseEntity<Void> deleteDiaryEntriesForSeason(
+            @PathVariable String seriesTmdbId, @PathVariable int seasonNumber) {
+        requestThrottler.checkAllowed(diaryBulkActionKey(), diaryBulkActionMaxRequests, Duration.ofMinutes(diaryBulkActionWindowMinutes));
+        diaryEntryService.deleteDiaryEntriesForSeason(getCurrentUserId(), seriesTmdbId, seasonNumber);
+        return ResponseEntity.noContent().build();
+    }
+
+    @DeleteMapping("/diary/bulk")
+    public ResponseEntity<Void> deleteDiaryEntries(@Valid @RequestBody DiaryBulkDeleteDTO request) {
+        requestThrottler.checkAllowed(diaryBulkActionKey(), diaryBulkActionMaxRequests, Duration.ofMinutes(diaryBulkActionWindowMinutes));
+        diaryEntryService.deleteDiaryEntries(getCurrentUserId(), request.ids());
         return ResponseEntity.noContent().build();
     }
 

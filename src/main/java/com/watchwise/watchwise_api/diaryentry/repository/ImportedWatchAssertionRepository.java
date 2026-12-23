@@ -26,6 +26,18 @@ public interface ImportedWatchAssertionRepository extends JpaRepository<Imported
             @Param("userId") UUID userId,
             @Param("seriesTmdbId") String seriesTmdbId);
 
+    @Query("""
+            SELECT assertion FROM ImportedWatchAssertion assertion
+            WHERE assertion.user.id = :userId AND assertion.content.seriesTmdbId = :seriesTmdbId
+              AND assertion.content.seasonNumber = :seasonNumber
+              AND assertion.content.type IN (
+                  com.watchwise.watchwise_api.content.entity.ContentType.SEASON,
+                  com.watchwise.watchwise_api.content.entity.ContentType.EPISODE)
+            """)
+    java.util.List<ImportedWatchAssertion> findByUserIdAndSeason(
+            @Param("userId") UUID userId, @Param("seriesTmdbId") String seriesTmdbId,
+            @Param("seasonNumber") int seasonNumber);
+
     boolean existsByUserIdAndContentId(UUID userId, UUID contentId);
 
     @Query(value = """

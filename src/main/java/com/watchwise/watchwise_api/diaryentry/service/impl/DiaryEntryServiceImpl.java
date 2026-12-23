@@ -1947,21 +1947,57 @@ public class DiaryEntryServiceImpl implements DiaryEntryService {
         List<ImportedWatchAssertion> assertions = importedWatchAssertionRepository
                 .findByUserIdAndSeriesTmdbId(userId, seriesTmdbId);
 
-        if (allEntries.isEmpty() && assertions.isEmpty()) {
-            return;
-        }
+        deleteWatchHistory(userId, seriesTmdbId, allEntries, assertions);
+    }
 
-        if (!allEntries.isEmpty()) {
-            diaryEntryRepository.deleteAll(allEntries);
-            diaryEntryRepository.flush();
-            allEntries.forEach(entry -> importLedger.markDeletedByTarget(userId, "DIARY_ENTRY", entry.getId()));
+    @Override
+    @Transactional
+    public void deleteDiaryEntriesForSeason(UUID userId, String seriesTmdbId, int seasonNumber) {
+        if (seriesTmdbId.isBlank() || seriesTmdbId.length() > 20 || seasonNumber < 0) {
+            throw new BadRequestException("A non-blank seriesTmdbId and a non-negative seasonNumber are required");
+        }
+        String tmdbId = seriesTmdbId.trim();
+        userContentMutationLock.lock(userId);
+        List<DiaryEntry> entries = diaryEntryRepository.findEpisodeEntriesByUserIdAndSeriesTmdbIdAndSeasonNumber(
+                userId, tmdbId, seasonNumber);
+        List<ImportedWatchAssertion> assertions = importedWatchAssertionRepository.findByUserIdAndSeason(
+                userId, tmdbId, seasonNumber);
+        deleteWatchHistory(userId, tmdbId, entries, assertions);
+    }
+
+    @Override
+    @Transactional
+    public void deleteDiaryEntries(UUID userId, List<UUID> ids) {
+        Set<UUID> requestedIds = Set.copyOf(ids);
+        userContentMutationLock.lock(userId);
+        List<DiaryEntry> entries = diaryEntryRepository.findOwnedEntriesWithContent(userId, requestedIds);
+        if (entries.size() != requestedIds.size()) {
+            throw new NotFoundException("Diary entry not found");
+        }
+        deleteDiaryEvents(userId, entries);
+        entries.stream().map(DiaryEntry::getContent).filter(content -> content.getType() == ContentType.EPISODE)
+                .map(Content::getSeriesTmdbId).filter(Objects::nonNull).distinct().sorted()
+                .forEach(seriesTmdbId -> diaryProjectionInvalidator.markSeriesChanged(userId, seriesTmdbId));
+    }
+
+    private void deleteWatchHistory(UUID userId, String seriesTmdbId,
+            List<DiaryEntry> entries, List<ImportedWatchAssertion> assertions) {
+        deleteDiaryEvents(userId, entries);
+        if (!assertions.isEmpty()) {
+            List<UUID> ids = assertions.stream().map(ImportedWatchAssertion::getId).toList();
+            importedWatchAssertionRepository.deleteAllByIdInBatch(ids);
+            importLedger.markDeletedByTargets(userId, "IMPORTED_WATCH_ASSERTION", ids);
+        }
+        if (!entries.isEmpty() || !assertions.isEmpty()) {
             diaryProjectionInvalidator.markSeriesChanged(userId, seriesTmdbId);
         }
-        if (!assertions.isEmpty()) {
-            importedWatchAssertionRepository.deleteAll(assertions);
-            importedWatchAssertionRepository.flush();
-            assertions.forEach(assertion -> importLedger.markDeletedByTarget(
-                    userId, "IMPORTED_WATCH_ASSERTION", assertion.getId()));
+    }
+
+    private void deleteDiaryEvents(UUID userId, List<DiaryEntry> entries) {
+        if (!entries.isEmpty()) {
+            List<UUID> ids = entries.stream().map(DiaryEntry::getId).toList();
+            diaryEntryRepository.deleteAllByIdInBatch(ids);
+            importLedger.markDeletedByTargets(userId, "DIARY_ENTRY", ids);
         }
     }
 
