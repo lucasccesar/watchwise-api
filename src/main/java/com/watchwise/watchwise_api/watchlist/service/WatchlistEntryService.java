@@ -50,6 +50,8 @@ public interface WatchlistEntryService {
 
     void removeEntry(UUID userId, ContentType type, UUID watchlistEntryId);
 
+    void removeEntryByTmdbId(UUID userId, ContentType type, String tmdbId);
+
     void removeEntryIfPresent(UUID userId, ContentType type, UUID contentId);
 
     WatchlistEntryResponseDTO moveEntry(UUID userId, ContentType type, UUID watchlistEntryId, WatchlistEntryReorderDTO watchlistEntryReorderDTO);

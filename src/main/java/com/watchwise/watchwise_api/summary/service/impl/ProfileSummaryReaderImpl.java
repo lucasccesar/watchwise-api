@@ -30,6 +30,8 @@ import com.watchwise.watchwise_api.summary.service.ProfileSummaryDataReader;
 import com.watchwise.watchwise_api.summary.service.ProfileSummaryReader;
 import com.watchwise.watchwise_api.user.entity.User;
 import com.watchwise.watchwise_api.user.repository.UserRepository;
+import com.watchwise.watchwise_api.watchlist.entity.WatchlistEntry;
+import com.watchwise.watchwise_api.watchlist.repository.WatchlistEntryRepository;
 import lombok.RequiredArgsConstructor;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
@@ -57,6 +59,7 @@ public class ProfileSummaryReaderImpl implements ProfileSummaryReader {
     private final ProfileSummaryDataReader dataReader;
     private final ProfileDisplayMetadataResolver displayMetadataResolver;
     private final ContentCardAssembler contentCardAssembler;
+    private final WatchlistEntryRepository watchlistEntryRepository;
 
     @Autowired
     private DiaryCompletionService diaryCompletionService;
@@ -73,7 +76,7 @@ public class ProfileSummaryReaderImpl implements ProfileSummaryReader {
         }
 
         ProfileSummaryDataReader.Snapshot snapshot = dataReader.read(viewerId, userId, type);
-        snapshot = enrichVisualCards(userId, target, snapshot);
+        snapshot = enrichVisualCards(viewerId, userId, target, snapshot);
         ProfileHighlightsDTO highlights = resolveHighlights(userId, snapshot);
         RatingsSummaryDTO ratingsSummary = buildRatingsSummary(snapshot.ratingsDistribution());
 
@@ -83,7 +86,7 @@ public class ProfileSummaryReaderImpl implements ProfileSummaryReader {
     }
 
     private ProfileSummaryDataReader.Snapshot enrichVisualCards(
-            UUID ownerId, User owner, ProfileSummaryDataReader.Snapshot snapshot) {
+            UUID viewerId, UUID ownerId, User owner, ProfileSummaryDataReader.Snapshot snapshot) {
         List<ContentRefDTO> contentRefs = Stream.of(
                         snapshot.recentEpisodes().stream().map(ProfileDiaryPreviewDTO::content),
                         snapshot.recentReviews().stream().map(ProfileDiaryPreviewDTO::content),
@@ -112,7 +115,7 @@ public class ProfileSummaryReaderImpl implements ProfileSummaryReader {
                 new ContentCardContext(owner.getPreferredLanguage(), owner.getPreferredRegion(), ownerId, null),
                 PROFILE_CARD_FIELDS);
         Map<ContentCoordinate, ContentCardDTO> cards = assembledCards == null
-                ? Map.of()
+                ? new LinkedHashMap<>()
                 : new LinkedHashMap<>(assembledCards);
         if (!snapshot.seriesRatings().isEmpty()) {
             Map<ContentCoordinate, UUID> ratingContentIdsByCoordinate = Stream.of(
@@ -135,6 +138,14 @@ public class ProfileSummaryReaderImpl implements ProfileSummaryReader {
             });
         }
 
+        List<UUID> watchlistContentIds = contentRefs.stream()
+                .filter(content -> ALLOWED_TYPES.contains(content.type()))
+                .map(ContentRefDTO::id).filter(Objects::nonNull).distinct().toList();
+        if (viewerId != null && !watchlistContentIds.isEmpty()) {
+            watchlistEntryRepository.findByUserIdAndContentIdInWithContent(viewerId, watchlistContentIds)
+                    .forEach(entry -> addWatchlistMembership(cards, entry));
+        }
+
         return new ProfileSummaryDataReader.Snapshot(
                 snapshot.watchTime(), snapshot.genreCounts(), snapshot.ratingsDistribution(),
                 addCardsToPreviews(snapshot.recentEpisodes(), cards),
@@ -143,6 +154,16 @@ public class ProfileSummaryReaderImpl implements ProfileSummaryReader {
                 snapshot.rewatch(), snapshot.longestWatch(),
                 snapshot.top5().stream().map(item -> item.withCard(cardFor(item.content(), cards))).toList(),
                 snapshot.seriesRatings(), snapshot.episodeRatings());
+    }
+
+    private void addWatchlistMembership(Map<ContentCoordinate, ContentCardDTO> cards, WatchlistEntry entry) {
+        cards.computeIfPresent(ContentCoordinate.from(entry.getContent()), (coordinate, card) -> {
+            ContentCardViewerStateDTO state = card.viewerState();
+            if (state == null) {
+                state = new ContentCardViewerStateDTO(null, null, null, null, null, null, null, null, null, null);
+            }
+            return card.withViewerState(state.withWatchlistEntryId(entry.getId()));
+        });
     }
 
     private ContentCoordinate seriesCoordinateForReview(ContentRefDTO content) {

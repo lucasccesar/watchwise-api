@@ -63,6 +63,14 @@ public interface WatchlistEntryRepository extends JpaRepository<WatchlistEntry, 
     Optional<WatchlistEntry> findByUserIdAndTypeAndContentId(UUID userId, ContentType type, UUID contentId);
 
     @Query("""
+            SELECT w FROM WatchlistEntry w
+            WHERE w.user.id = :userId AND w.type = :type AND w.content.type = :type
+              AND w.content.tmdbId = :tmdbId
+            """)
+    Optional<WatchlistEntry> findByUserIdAndTypeAndTmdbId(
+            @Param("userId") UUID userId, @Param("type") ContentType type, @Param("tmdbId") String tmdbId);
+
+    @Query("""
             SELECT w FROM WatchlistEntry w JOIN FETCH w.content
             WHERE w.user.id = :userId AND w.content.id IN :contentIds
             AND w.type = w.content.type

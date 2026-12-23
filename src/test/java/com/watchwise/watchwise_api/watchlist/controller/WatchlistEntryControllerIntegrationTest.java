@@ -985,6 +985,32 @@ class WatchlistEntryControllerIntegrationTest {
     // ---------- DELETE /users/me/watchlist/{type}/{watchlistEntryId} ----------
 
     @Test
+    void shouldDeleteByTmdbIdForTheCurrentOwnerAndClosePositionsOnlyOnce() throws Exception {
+        RegisteredUser owner = registerUser("watchlisttmdbowner");
+        RegisteredUser other = registerUser("watchlisttmdbother");
+        User ownerEntity = userRepository.findById(owner.id()).orElseThrow();
+        User otherEntity = userRepository.findById(other.id()).orElseThrow();
+        Content movie = persistContent("550", ContentType.MOVIE);
+        Content series = persistContent("550", ContentType.SERIES);
+        WatchlistEntry removed = persistEntry(ownerEntity, movie, ContentType.MOVIE, 1);
+        WatchlistEntry sameIdDifferentType = persistEntry(ownerEntity, series, ContentType.SERIES, 2);
+        WatchlistEntry foreign = persistEntry(otherEntity, movie, ContentType.MOVIE, 1);
+
+        String path = "/users/me/watchlist/MOVIE/by-tmdb/550";
+        mockMvc.perform(delete(path).cookie(owner.accessToken())).andExpect(status().isForbidden());
+        mockMvc.perform(delete(path).cookie(owner.csrfToken()).header("X-XSRF-TOKEN", owner.csrfToken().getValue()))
+                .andExpect(status().isUnauthorized());
+        for (int attempt = 0; attempt < 2; attempt++) {
+            mockMvc.perform(delete(path).cookie(owner.accessToken(), owner.csrfToken())
+                            .header("X-XSRF-TOKEN", owner.csrfToken().getValue()))
+                    .andExpect(status().isNoContent());
+        }
+        assertThat(watchlistEntryRepository.findById(removed.getId())).isEmpty();
+        assertThat(watchlistEntryRepository.findById(sameIdDifferentType.getId()).orElseThrow().getPosition()).isEqualTo(1);
+        assertThat(watchlistEntryRepository.findById(foreign.getId())).isPresent();
+    }
+
+    @Test
     @DisplayName("[removeEntry] Should Return NoContent And Close The Gap - When Entry Exists")
     void shouldReturnNoContentAndCloseTheGapWhenEntryExists() throws Exception {
         RegisteredUser user = registerUser("removewatchlistok");

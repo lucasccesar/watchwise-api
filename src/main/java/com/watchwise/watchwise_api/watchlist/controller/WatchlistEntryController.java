@@ -94,6 +94,12 @@ public class WatchlistEntryController {
         return ResponseEntity.noContent().build();
     }
 
+    @DeleteMapping("/me/watchlist/{type}/by-tmdb/{tmdbId}")
+    public ResponseEntity<Void> removeEntryByTmdbId(@PathVariable MovieOrSeriesType type, @PathVariable String tmdbId) {
+        watchlistEntryService.removeEntryByTmdbId(getCurrentUserId(), type.toContentType(), tmdbId);
+        return ResponseEntity.noContent().build();
+    }
+
     private String watchlistActionKey() {
         return "watchlist-action|" + getCurrentUserId();
     }

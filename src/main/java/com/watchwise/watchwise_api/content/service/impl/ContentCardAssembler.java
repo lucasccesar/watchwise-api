@@ -510,7 +510,8 @@ public class ContentCardAssembler {
             return null;
         }
         boolean includeViewerState = requestedFields.contains(ContentCardFieldSet.VIEWER_STATE);
-        boolean includeWatchlistMembership = requestedFields.contains(ContentCardFieldSet.WATCHLIST_MEMBERSHIP);
+        boolean includeWatchlistMembership = includeViewerState
+                || requestedFields.contains(ContentCardFieldSet.WATCHLIST_MEMBERSHIP);
         boolean includeWatchlistProgress = requestedFields.contains(ContentCardFieldSet.WATCHLIST_PROGRESS);
         return new ContentCardViewerStateDTO(
                 includeViewerState || includeWatchlistProgress ? state.watchStatus() : null,
@@ -526,7 +527,8 @@ public class ContentCardAssembler {
                 includeViewerState || includeWatchlistProgress ? state.releasedEpisodeCount() : null,
                 includeViewerState ? state.currentRatingVersion() : null,
                 includeViewerState ? state.reviewsCount() : null,
-                includeViewerState ? state.reviewIds() : List.of());
+                includeViewerState ? state.reviewIds() : List.of(),
+                includeWatchlistMembership || includeWatchlistProgress ? state.watchlistEntryId() : null);
     }
 
     private String metadataValue(TmdbCardMetadata metadata, Function<TmdbCardMetadata, String> getter) {

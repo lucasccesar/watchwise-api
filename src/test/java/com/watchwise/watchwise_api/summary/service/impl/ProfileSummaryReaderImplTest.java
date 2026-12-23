@@ -36,6 +36,7 @@ import com.watchwise.watchwise_api.summary.service.ProfileDisplayMetadataResolve
 import com.watchwise.watchwise_api.summary.service.ProfileSummaryDataReader;
 import com.watchwise.watchwise_api.user.entity.User;
 import com.watchwise.watchwise_api.user.repository.UserRepository;
+import com.watchwise.watchwise_api.watchlist.repository.WatchlistEntryRepository;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -76,6 +77,9 @@ class ProfileSummaryReaderImplTest {
     @Mock
     private ContentCardAssembler contentCardAssembler;
 
+    @Mock
+    private WatchlistEntryRepository watchlistEntryRepository;
+
     private ProfileSummaryReaderImpl reader;
     private UUID viewerId;
     private UUID userId;
@@ -87,7 +91,8 @@ class ProfileSummaryReaderImplTest {
     @BeforeEach
     void setUp() {
         reader = new ProfileSummaryReaderImpl(
-                userRepository, followerRepository, dataReader, displayMetadataResolver, contentCardAssembler);
+                userRepository, followerRepository, dataReader, displayMetadataResolver, contentCardAssembler,
+                watchlistEntryRepository);
         viewerId = UUID.randomUUID();
         userId = UUID.randomUUID();
         target = User.builder().id(userId).isProfilePublic(true).build();

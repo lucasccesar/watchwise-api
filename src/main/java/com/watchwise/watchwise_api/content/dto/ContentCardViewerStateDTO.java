@@ -18,10 +18,27 @@ public record ContentCardViewerStateDTO(
         Integer releasedEpisodeCount,
         Long currentRatingVersion,
         Integer reviewsCount,
-        List<UUID> reviewIds) {
+        List<UUID> reviewIds,
+        UUID watchlistEntryId) {
 
     public ContentCardViewerStateDTO {
         reviewIds = reviewIds == null ? null : List.copyOf(reviewIds);
+    }
+
+    public ContentCardViewerStateDTO(WatchStatus watchStatus, Integer myRating, String myReview,
+            LocalDate lastWatchedDate, Integer lastWatchNumber, Boolean watchedInTheater,
+            Integer playsCount, Boolean inWatchlist, Boolean dropped,
+            Integer watchedEpisodeCount, Integer releasedEpisodeCount,
+            Long currentRatingVersion, Integer reviewsCount, List<UUID> reviewIds) {
+        this(watchStatus, myRating, myReview, lastWatchedDate, lastWatchNumber, watchedInTheater,
+                playsCount, inWatchlist, dropped, watchedEpisodeCount, releasedEpisodeCount,
+                currentRatingVersion, reviewsCount, reviewIds, null);
+    }
+
+    public ContentCardViewerStateDTO withWatchlistEntryId(UUID entryId) {
+        return new ContentCardViewerStateDTO(watchStatus, myRating, myReview, lastWatchedDate, lastWatchNumber,
+                watchedInTheater, playsCount, entryId != null, dropped, watchedEpisodeCount, releasedEpisodeCount,
+                currentRatingVersion, reviewsCount, reviewIds, entryId);
     }
 
     public ContentCardViewerStateDTO(WatchStatus watchStatus, Integer myRating,

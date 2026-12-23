@@ -102,7 +102,7 @@ public class PersonCreditViewAssembler {
         ContentCardViewerStateDTO viewerState = new ContentCardViewerStateDTO(state.watchStatus(), state.myRating(),
                 state.myReview(), state.lastWatchedDate(), state.lastWatchNumber(), state.watchedInTheater(), state.playsCount(),
                 state.inWatchlist(), state.dropped(), state.watchedEpisodeCount(), state.releasedEpisodeCount(),
-                state.currentRatingVersion(), state.reviewsCount(), state.reviewIds());
+                state.currentRatingVersion(), state.reviewsCount(), state.reviewIds(), state.watchlistEntryId());
         String posterUrl = TmdbImagePathBuilder.posterPath(credit.posterPath());
         ContentPreviewStatus previewStatus = isBlank(credit.title()) || posterUrl == null || credit.releaseDate() == null
                 ? ContentPreviewStatus.PARTIAL : ContentPreviewStatus.AVAILABLE;

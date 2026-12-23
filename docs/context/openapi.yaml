@@ -1607,6 +1607,25 @@ paths:
             TMDB indisponível ao verificar a existência do tmdbId — só na primeira vez que
             essa referência é criada (ver POST /contents/reference).
 
+  /users/me/watchlist/{type}/by-tmdb/{tmdbId}:
+    delete:
+      tags: [Watchlist]
+      summary: Remover um título da watchlist pelo ID do TMDB
+      description: >
+        Remove a entrada do próprio usuário para o tipo e ID indicados e compacta as posições.
+        Exige CSRF e retorna 204 também quando a entrada já está ausente.
+      parameters:
+        - $ref: "#/components/parameters/watchlistType"
+        - name: tmdbId
+          in: path
+          required: true
+          schema: { type: string, minLength: 1, maxLength: 20 }
+      responses:
+        "204": { description: Entrada removida ou já ausente }
+        "400": { description: Tipo ou tmdbId inválido }
+        "401": { description: Não autenticado }
+        "403": { description: Cookie ou header CSRF ausente ou inválido }
+
   /users/me/watchlist/{type}/{watchlistEntryId}:
     patch:
       tags: [Watchlist]
@@ -8616,8 +8635,12 @@ components:
           description: >
             True when the viewer has a WatchlistEntry for this content; false when state was resolved
             and no entry exists; null when this state was not requested or is unavailable. It is selected
-            independently through WATCHLIST_MEMBERSHIP, or together with other watchlist fields through
-            WATCHLIST_PROGRESS.
+            through VIEWER_STATE, WATCHLIST_MEMBERSHIP or WATCHLIST_PROGRESS.
+        watchlistEntryId:
+          type: string
+          format: uuid
+          nullable: true
+          description: ID da entrada correspondente na watchlist do usuário autenticado, quando presente.
         dropped: { type: boolean, nullable: true }
         watchedEpisodeCount: { type: integer, nullable: true, description: Regular released episodes watched by the viewer. }
         releasedEpisodeCount: { type: integer, nullable: true, description: Distinct regular episodes released by today in a trusted calendar. }

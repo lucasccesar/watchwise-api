@@ -277,6 +277,8 @@ class ContentCardAssemblerTest {
                 Set.of(ContentCardFieldSet.WATCHLIST_MEMBERSHIP)).get(coordinate);
 
         assertThat(card.viewerState().inWatchlist()).isTrue();
+        assertThat(new tools.jackson.databind.ObjectMapper().valueToTree(card)
+                .path("viewerState").path("watchlistEntryId").asString()).isEqualTo(state.watchlistEntryId().toString());
         assertThat(card.viewerState().watchStatus()).isNull();
         assertThat(card.viewerState().watchedEpisodeCount()).isNull();
         verify(contentViewerStateService).resolve(VIEWER_ID, List.of(coordinate), Map.of(), false);

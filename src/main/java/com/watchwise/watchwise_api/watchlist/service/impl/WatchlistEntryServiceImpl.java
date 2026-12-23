@@ -778,6 +778,19 @@ public class WatchlistEntryServiceImpl implements WatchlistEntryService {
 
     @Override
     @Transactional
+    public void removeEntryByTmdbId(UUID userId, ContentType type, String tmdbId) {
+        validateType(type);
+        String id = tmdbId.trim();
+        if (id.isBlank() || id.length() > 20) {
+            throw new BadRequestException("tmdbId must contain between 1 and 20 characters");
+        }
+        advisoryLock.lock(lockIdentity(userId));
+        watchlistEntryRepository.findByUserIdAndTypeAndTmdbId(userId, type, id)
+                .ifPresent(this::deleteAndCloseGap);
+    }
+
+    @Override
+    @Transactional
     public void removeEntryIfPresent(UUID userId, ContentType type, UUID contentId) {
         validateType(type);
         advisoryLock.lock(lockIdentity(userId));
