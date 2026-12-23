@@ -1,5 +1,6 @@
 package com.watchwise.watchwise_api.trending.controller;
 
+import com.watchwise.watchwise_api.common.http.PrivateReadCache;
 import com.watchwise.watchwise_api.common.exception.BadRequestException;
 import com.watchwise.watchwise_api.common.security.RequestThrottler;
 import com.watchwise.watchwise_api.content.entity.MovieOrSeriesType;
@@ -34,6 +35,7 @@ public class TrendingController {
     private long trendingWindowMinutes;
 
     @GetMapping("/trending")
+    @PrivateReadCache
     public ResponseEntity<TrendingResponseDTO> getTrending(
             @RequestParam String timeWindow,
             @RequestParam(defaultValue = "12") int size
@@ -51,6 +53,7 @@ public class TrendingController {
     }
 
     @GetMapping("/trending/{type}")
+    @PrivateReadCache
     public ResponseEntity<TrendingResponseDTO> getTrendingSection(
             @PathVariable String type,
             @RequestParam String timeWindow,

@@ -1,5 +1,6 @@
 package com.watchwise.watchwise_api.calendar.controller;
 
+import com.watchwise.watchwise_api.common.http.PrivateReadCache;
 import com.watchwise.watchwise_api.calendar.dto.CalendarResponseDTO;
 import com.watchwise.watchwise_api.calendar.service.CalendarService;
 import com.watchwise.watchwise_api.common.exception.BadRequestException;
@@ -25,7 +26,8 @@ public class CalendarController {
 
     private final CalendarService calendarService;
 
-    @GetMapping("/users/me/calendar")
+    @GetMapping({"/users/me/calendar", "/calendar/releases"})
+    @PrivateReadCache
     public ResponseEntity<CalendarResponseDTO> getMonth(@RequestParam String month) {
         YearMonth requestedMonth = parseMonth(month);
         CalendarResponseDTO response = calendarService.getMonth(getCurrentUserId(), requestedMonth);

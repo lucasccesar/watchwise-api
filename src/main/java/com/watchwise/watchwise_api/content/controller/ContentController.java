@@ -1,5 +1,6 @@
 package com.watchwise.watchwise_api.content.controller;
 
+import com.watchwise.watchwise_api.common.http.PrivateReadCache;
 import com.watchwise.watchwise_api.common.security.RequestThrottler;
 import com.watchwise.watchwise_api.content.dto.ContentDetailsDTO;
 import com.watchwise.watchwise_api.content.dto.ContentPageDTO;
@@ -64,6 +65,7 @@ public class ContentController {
     }
 
     @GetMapping("/{contentId}/details")
+    @PrivateReadCache
     public ResponseEntity<ContentDetailsDTO> getDetails(
             @PathVariable UUID contentId,
             @RequestParam(required = false) UUID posterUserId) {

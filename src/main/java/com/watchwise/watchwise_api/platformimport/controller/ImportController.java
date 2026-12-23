@@ -1,5 +1,6 @@
 package com.watchwise.watchwise_api.platformimport.controller;
 
+import com.watchwise.watchwise_api.common.http.PrivateReadCache;
 import com.watchwise.watchwise_api.common.exception.UnauthorizedException;
 import com.watchwise.watchwise_api.platformimport.dto.ImportCommitDTO;
 import com.watchwise.watchwise_api.platformimport.dto.ImportJobDTO;
@@ -57,6 +58,7 @@ public class ImportController {
     }
 
     @GetMapping("/{importId}")
+    @PrivateReadCache(maxAgeSeconds = 0)
     public ImportJobDTO getImport(@PathVariable UUID importId) {
         return importJobService.get(ownerId(), importId);
     }

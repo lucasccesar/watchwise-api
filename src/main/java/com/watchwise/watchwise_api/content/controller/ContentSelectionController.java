@@ -1,5 +1,6 @@
 package com.watchwise.watchwise_api.content.controller;
 
+import com.watchwise.watchwise_api.common.http.PrivateReadCache;
 import com.watchwise.watchwise_api.common.security.RequestThrottler;
 import com.watchwise.watchwise_api.content.dto.ContentImageDTO;
 import com.watchwise.watchwise_api.content.dto.ContentEpisodeSelectionDTO;
@@ -35,6 +36,7 @@ public class ContentSelectionController {
     private long searchWindowMinutes;
 
     @GetMapping("/contents/selection/series/{seriesTmdbId}/seasons")
+    @PrivateReadCache(maxAgeSeconds = 300)
     public ResponseEntity<List<ContentSeasonSelectionDTO>> listSeasons(
             @PathVariable String seriesTmdbId,
             @RequestParam(defaultValue = "false") boolean includeSpecials) {
@@ -44,6 +46,7 @@ public class ContentSelectionController {
     }
 
     @GetMapping("/contents/selection/series/{seriesTmdbId}/seasons/{seasonNumber}/episodes")
+    @PrivateReadCache(maxAgeSeconds = 300)
     public ResponseEntity<List<ContentEpisodeSelectionDTO>> listEpisodes(
             @PathVariable String seriesTmdbId,
             @PathVariable int seasonNumber,
@@ -55,6 +58,7 @@ public class ContentSelectionController {
     }
 
     @GetMapping("/contents/selection/{type}/{tmdbId}/posters")
+    @PrivateReadCache(maxAgeSeconds = 300)
     public ResponseEntity<List<ContentImageDTO>> listPosters(
             @PathVariable MovieOrSeriesType type,
             @PathVariable String tmdbId,
@@ -68,6 +72,7 @@ public class ContentSelectionController {
     }
 
     @GetMapping("/contents/selection/{type}/{tmdbId}/backdrops")
+    @PrivateReadCache(maxAgeSeconds = 300)
     public ResponseEntity<List<ContentImageDTO>> listBackdrops(
             @PathVariable MovieOrSeriesType type,
             @PathVariable String tmdbId,

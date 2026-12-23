@@ -149,12 +149,24 @@ paths:
       tags: [Imports]
       summary: Consultar estado de um job de importação
       description: Retorna apenas metadados do job pertencente ao usuário autenticado; não abre nem lê o arquivo armazenado.
+      parameters:
+        - $ref: "#/components/parameters/ifNoneMatch"
       responses:
         "200":
+          headers:
+            Cache-Control: { $ref: "#/components/headers/PrivatePollingCache" }
+            ETag: { $ref: "#/components/headers/RepresentationETag" }
+            Vary: { $ref: "#/components/headers/VaryCookie" }
           description: Estado e digest da versão atual da prévia.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/ImportJobDTO" }
+        "304":
+          description: A representação continua válida. Sem corpo.
+          headers:
+            Cache-Control: { $ref: "#/components/headers/PrivatePollingCache" }
+            ETag: { $ref: "#/components/headers/RepresentationETag" }
+            Vary: { $ref: "#/components/headers/VaryCookie" }
         "400": { $ref: "#/components/responses/ImportApiError" }
         "401": { $ref: "#/components/responses/ImportApiError" }
         "404": { $ref: "#/components/responses/ImportApiError" }
@@ -2075,8 +2087,7 @@ paths:
         Retorna os filmes e episódios de séries que estão na watchlist ou em acompanhamento,
         agrupando temporadas/séries quando o calendário possui evidência completa. `month` usa o
         formato `YYYY-MM`; a região é a preferredRegion do usuário autenticado. Os eventos vêm de
-        snapshots compartilhados por conteúdo, região e idioma; a resposta do usuário não é cacheada
-        como envelope. Snapshot ausente ou vencido pode ser carregado/refrescado e uma indisponibilidade
+        snapshots compartilhados por conteúdo, região e idioma; o envelope é montado para o usuário. Snapshot ausente ou vencido pode ser carregado/refrescado e uma indisponibilidade
         só falha a leitura quando não há snapshot utilizável. Datas ausentes no TMDB não geram evento.
         `releaseContext.releaseTime` e `network` são opcionais, nunca são fabricados e podem ser nulos
         por falta de fonte ou por conflito entre os itens que formam um evento agrupado. Não existe
@@ -2084,6 +2095,7 @@ paths:
         exposto em EPISODE. A resposta pode conter eventos já lançados e futuros; o cliente decide
         ocultar/fazer fade por releaseStatus e watchStatus.
       parameters:
+        - $ref: "#/components/parameters/ifNoneMatch"
         - name: month
           in: query
           required: true
@@ -2091,10 +2103,62 @@ paths:
           schema: { type: string, pattern: '^[0-9]{4}-(0[1-9]|1[0-2])$' }
       responses:
         "200":
+          headers:
+            Cache-Control: { $ref: "#/components/headers/PrivateCatalogCache" }
+            ETag: { $ref: "#/components/headers/RepresentationETag" }
+            Vary: { $ref: "#/components/headers/VaryCookie" }
           description: Calendário do mês.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/CalendarResponse" }
+        "304":
+          description: A representação continua válida. Sem corpo.
+          headers:
+            Cache-Control: { $ref: "#/components/headers/PrivateCatalogCache" }
+            ETag: { $ref: "#/components/headers/RepresentationETag" }
+            Vary: { $ref: "#/components/headers/VaryCookie" }
+        "400": { description: Parâmetro month ausente ou inválido. Retorna ApiError. }
+        "401": { description: Autenticação ausente. Retorna ApiError. }
+        "502": { description: TMDB indisponível sem snapshot válido. Retorna ApiError. }
+
+  /calendar/releases:
+    get:
+      tags: [Users]
+      summary: Calendário mensal de lançamentos relevantes
+      description: >
+        Retorna os filmes e episódios de séries que estão na watchlist ou em acompanhamento,
+        agrupando temporadas/séries quando o calendário possui evidência completa. `month` usa o
+        formato `YYYY-MM`; a região é a preferredRegion do usuário autenticado. Os eventos vêm de
+        snapshots compartilhados por conteúdo, região e idioma; o envelope é montado para o usuário. Snapshot ausente ou vencido pode ser carregado/refrescado e uma indisponibilidade
+        só falha a leitura quando não há snapshot utilizável. Datas ausentes no TMDB não geram evento.
+        `releaseContext.releaseTime` e `network` são opcionais, nunca são fabricados e podem ser nulos
+        por falta de fonte ou por conflito entre os itens que formam um evento agrupado. Não existe
+        parâmetro `granularity`: `eventType` identifica se o retorno está agrupado em SERIES/SEASON ou
+        exposto em EPISODE. A resposta pode conter eventos já lançados e futuros; o cliente decide
+        ocultar/fazer fade por releaseStatus e watchStatus.
+      parameters:
+        - $ref: "#/components/parameters/ifNoneMatch"
+        - name: month
+          in: query
+          required: true
+          description: Mês solicitado no formato uuuu-MM.
+          schema: { type: string, pattern: '^[0-9]{4}-(0[1-9]|1[0-2])$' }
+      responses:
+        "200":
+          headers:
+            Cache-Control: { $ref: "#/components/headers/PrivateCatalogCache" }
+            ETag: { $ref: "#/components/headers/RepresentationETag" }
+            Vary: { $ref: "#/components/headers/VaryCookie" }
+          description: Calendário do mês.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CalendarResponse" }
+        "304":
+          description: A representação continua válida. Sem corpo.
+          headers:
+            Cache-Control: { $ref: "#/components/headers/PrivateCatalogCache" }
+            ETag: { $ref: "#/components/headers/RepresentationETag" }
+            Vary: { $ref: "#/components/headers/VaryCookie" }
         "400": { description: Parâmetro month ausente ou inválido. Retorna ApiError. }
         "401": { description: Autenticação ausente. Retorna ApiError. }
         "502": { description: TMDB indisponível sem snapshot válido. Retorna ApiError. }
@@ -2875,6 +2939,7 @@ paths:
         0 (Specials) e assume false. posterUrl contém o caminho de imagem do TMDB, como
         /arquivo.jpg, ou null quando não há caminho disponível. A rota é limitada por usuário e pode retornar 429.
       parameters:
+        - $ref: "#/components/parameters/ifNoneMatch"
         - name: seriesTmdbId
           in: path
           required: true
@@ -2884,12 +2949,22 @@ paths:
           schema: { type: boolean, default: false }
       responses:
         "200":
+          headers:
+            Cache-Control: { $ref: "#/components/headers/PrivateSelectionCache" }
+            ETag: { $ref: "#/components/headers/RepresentationETag" }
+            Vary: { $ref: "#/components/headers/VaryCookie" }
           description: Temporadas
           content:
             application/json:
               schema:
                 type: array
                 items: { $ref: "#/components/schemas/ContentSeasonSelectionDTO" }
+        "304":
+          description: A representação continua válida. Sem corpo.
+          headers:
+            Cache-Control: { $ref: "#/components/headers/PrivateSelectionCache" }
+            ETag: { $ref: "#/components/headers/RepresentationETag" }
+            Vary: { $ref: "#/components/headers/VaryCookie" }
         "400": { description: seriesTmdbId inválido }
         "401": { description: Não autenticado }
         "404": { description: Série ou recurso não encontrado no TMDB }
@@ -2906,6 +2981,7 @@ paths:
         stillUrl contém o caminho de imagem do TMDB, como /arquivo.jpg, ou null quando não há
         caminho disponível. A rota é limitada por usuário e pode retornar 429.
       parameters:
+        - $ref: "#/components/parameters/ifNoneMatch"
         - name: seriesTmdbId
           in: path
           required: true
@@ -2919,12 +2995,22 @@ paths:
           schema: { type: boolean, default: true }
       responses:
         "200":
+          headers:
+            Cache-Control: { $ref: "#/components/headers/PrivateSelectionCache" }
+            ETag: { $ref: "#/components/headers/RepresentationETag" }
+            Vary: { $ref: "#/components/headers/VaryCookie" }
           description: Episódios
           content:
             application/json:
               schema:
                 type: array
                 items: { $ref: "#/components/schemas/ContentEpisodeSelectionDTO" }
+        "304":
+          description: A representação continua válida. Sem corpo.
+          headers:
+            Cache-Control: { $ref: "#/components/headers/PrivateSelectionCache" }
+            ETag: { $ref: "#/components/headers/RepresentationETag" }
+            Vary: { $ref: "#/components/headers/VaryCookie" }
         "400": { description: Coordenada da série ou temporada inválida }
         "401": { description: Não autenticado }
         "404": { description: Série ou temporada não encontrada no TMDB }
@@ -2943,6 +3029,7 @@ paths:
         separado por type, tmdbId e filtro de idioma, e não cria referências Content.
         A rota é limitada por usuário e pode retornar 429.
       parameters:
+        - $ref: "#/components/parameters/ifNoneMatch"
         - name: type
           in: path
           required: true
@@ -2958,12 +3045,22 @@ paths:
           schema: { type: string }
       responses:
         "200":
+          headers:
+            Cache-Control: { $ref: "#/components/headers/PrivateSelectionCache" }
+            ETag: { $ref: "#/components/headers/RepresentationETag" }
+            Vary: { $ref: "#/components/headers/VaryCookie" }
           description: Pôsteres
           content:
             application/json:
               schema:
                 type: array
                 items: { $ref: "#/components/schemas/ContentImageDTO" }
+        "304":
+          description: A representação continua válida. Sem corpo.
+          headers:
+            Cache-Control: { $ref: "#/components/headers/PrivateSelectionCache" }
+            ETag: { $ref: "#/components/headers/RepresentationETag" }
+            Vary: { $ref: "#/components/headers/VaryCookie" }
         "400": { description: Tipo ou tmdbId inválido }
         "401": { description: Não autenticado }
         "404": { description: Conteúdo não encontrado no TMDB }
@@ -2982,6 +3079,7 @@ paths:
         separado por type, tmdbId e filtro de idioma, e não cria referências Content.
         A rota é limitada por usuário e pode retornar 429.
       parameters:
+        - $ref: "#/components/parameters/ifNoneMatch"
         - name: type
           in: path
           required: true
@@ -2997,12 +3095,22 @@ paths:
           schema: { type: string }
       responses:
         "200":
+          headers:
+            Cache-Control: { $ref: "#/components/headers/PrivateSelectionCache" }
+            ETag: { $ref: "#/components/headers/RepresentationETag" }
+            Vary: { $ref: "#/components/headers/VaryCookie" }
           description: Backdrops
           content:
             application/json:
               schema:
                 type: array
                 items: { $ref: "#/components/schemas/ContentImageDTO" }
+        "304":
+          description: A representação continua válida. Sem corpo.
+          headers:
+            Cache-Control: { $ref: "#/components/headers/PrivateSelectionCache" }
+            ETag: { $ref: "#/components/headers/RepresentationETag" }
+            Vary: { $ref: "#/components/headers/VaryCookie" }
         "400": { description: Tipo ou tmdbId inválido }
         "401": { description: Não autenticado }
         "404": { description: Conteúdo não encontrado no TMDB }
@@ -3197,6 +3305,7 @@ paths:
         SERIES do mesmo seriesTmdbId (mesma resposta cacheada), igual à regra que Content.genres/
         countries já usa. Nenhuma chamada ao TMDB é feita pelo cliente.
       parameters:
+        - $ref: "#/components/parameters/ifNoneMatch"
         - $ref: "#/components/parameters/contentId"
         - name: posterUserId
           in: query
@@ -3209,10 +3318,20 @@ paths:
           schema: { type: string, format: uuid }
       responses:
         "200":
+          headers:
+            Cache-Control: { $ref: "#/components/headers/PrivateCatalogCache" }
+            ETag: { $ref: "#/components/headers/RepresentationETag" }
+            Vary: { $ref: "#/components/headers/VaryCookie" }
           description: OK
           content:
             application/json:
               schema: { $ref: "#/components/schemas/ContentDetailsDTO" }
+        "304":
+          description: A representação continua válida. Sem corpo.
+          headers:
+            Cache-Control: { $ref: "#/components/headers/PrivateCatalogCache" }
+            ETag: { $ref: "#/components/headers/RepresentationETag" }
+            Vary: { $ref: "#/components/headers/VaryCookie" }
         "401": { description: Não autenticado }
         "403": { description: Perfil do posterUserId privado e nao visivel ao viewer }
         "404": { description: Content, posterUserId ou usuário autenticado não encontrado }
@@ -5759,6 +5878,7 @@ paths:
       security:
         - cookieAuth: []
       parameters:
+        - $ref: "#/components/parameters/ifNoneMatch"
         - name: q
           in: query
           required: true
@@ -5791,10 +5911,20 @@ paths:
           schema: { type: integer, minimum: 1, maximum: 20, default: 18 }
       responses:
         "200":
+          headers:
+            Cache-Control: { $ref: "#/components/headers/PrivateCatalogCache" }
+            ETag: { $ref: "#/components/headers/RepresentationETag" }
+            Vary: { $ref: "#/components/headers/VaryCookie" }
           description: Read model visual paginado da tela Search.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/SearchView" }
+        "304":
+          description: A representação continua válida. Sem corpo.
+          headers:
+            Cache-Control: { $ref: "#/components/headers/PrivateCatalogCache" }
+            ETag: { $ref: "#/components/headers/RepresentationETag" }
+            Vary: { $ref: "#/components/headers/VaryCookie" }
         "400":
           description: q, scope, page, size ou combinação inválida de scope com origin/itemType; o erro ocorre antes da consulta externa.
           content:
@@ -5831,6 +5961,7 @@ paths:
         e nunca entram nesse cache compartilhado. `viewerState.inWatchlist` indica se o conteúdo está
         na Watchlist do viewer autenticado. Use `/trending/{type}` para continuar uma seção.
       parameters:
+        - $ref: "#/components/parameters/ifNoneMatch"
         - name: timeWindow
           in: query
           required: true
@@ -5841,10 +5972,20 @@ paths:
           schema: { type: integer, enum: [12, 21], default: 12 }
       responses:
         "200":
+          headers:
+            Cache-Control: { $ref: "#/components/headers/PrivateCatalogCache" }
+            ETag: { $ref: "#/components/headers/RepresentationETag" }
+            Vary: { $ref: "#/components/headers/VaryCookie" }
           description: Filmes e series em alta, separados por secao.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/TrendingResponse" }
+        "304":
+          description: A representação continua válida. Sem corpo.
+          headers:
+            Cache-Control: { $ref: "#/components/headers/PrivateCatalogCache" }
+            ETag: { $ref: "#/components/headers/RepresentationETag" }
+            Vary: { $ref: "#/components/headers/VaryCookie" }
         "400":
           description: timeWindow ausente ou invalido, ou size fora de 12 e 21.
           content:
@@ -5877,6 +6018,7 @@ paths:
         e idioma reutiliza o cache compartilhado; viewerState, incluindo `inWatchlist`, e
         `communityAverageScore` são resolvidos depois e não são armazenados no cache de Trending.
       parameters:
+        - $ref: "#/components/parameters/ifNoneMatch"
         - name: type
           in: path
           required: true
@@ -5895,10 +6037,20 @@ paths:
           schema: { type: integer, enum: [12, 21], default: 12 }
       responses:
         "200":
+          headers:
+            Cache-Control: { $ref: "#/components/headers/PrivateCatalogCache" }
+            ETag: { $ref: "#/components/headers/RepresentationETag" }
+            Vary: { $ref: "#/components/headers/VaryCookie" }
           description: Uma seção de Trending com metadados de continuação.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/TrendingResponse" }
+        "304":
+          description: A representação continua válida. Sem corpo.
+          headers:
+            Cache-Control: { $ref: "#/components/headers/PrivateCatalogCache" }
+            ETag: { $ref: "#/components/headers/RepresentationETag" }
+            Vary: { $ref: "#/components/headers/VaryCookie" }
         "400": { description: "type/timeWindow/page/size inválido" }
         "401": { description: Não autenticado }
         "429": { description: Limite de requisições do usuário excedido }
@@ -6999,7 +7151,28 @@ components:
         application/json:
           schema: { $ref: "#/components/schemas/ImportApiError" }
 
+  headers:
+    PrivateCatalogCache:
+      description: Cache privado para leituras de catálogo.
+      schema: { type: string, example: 'max-age=60, private' }
+    PrivateSelectionCache:
+      description: Cache privado para metadados de seleção.
+      schema: { type: string, example: 'max-age=300, private' }
+    PrivatePollingCache:
+      description: Permite armazenamento privado com revalidação a cada consulta.
+      schema: { type: string, example: 'no-cache, private' }
+    RepresentationETag:
+      description: Validador fraco da representação retornada.
+      schema: { type: string }
+    VaryCookie:
+      description: Inclui Cookie para distinguir sessões.
+      schema: { type: string, example: Cookie }
   parameters:
+    ifNoneMatch:
+      name: If-None-Match
+      in: header
+      description: ETags de uma resposta anterior. Um validador correspondente devolve 304.
+      schema: { type: string }
     optionalIdempotencyKey:
       name: Idempotency-Key
       in: header

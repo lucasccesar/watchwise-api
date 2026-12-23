@@ -115,6 +115,31 @@ class TrendingControllerIntegrationTest {
     }
 
     @Test
+    void shouldReturnPrivateValidatorsForTrendingAndAnEmptyConditionalResponse() throws Exception {
+        RegisteredUser viewer = registerUser("trendingetag");
+        when(trendingService.getTrending(viewer.id(), TrendingTimeWindow.DAY, 21))
+                .thenReturn(new TrendingResponseDTO(List.of(), List.of()));
+
+        var first = mockMvc.perform(get("/trending").param("timeWindow", "day").param("size", "21")
+                        .cookie(viewer.accessToken()))
+                .andExpect(status().isOk())
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.header()
+                        .string("Cache-Control", org.hamcrest.Matchers.allOf(
+                                org.hamcrest.Matchers.containsString("private"), org.hamcrest.Matchers.containsString("max-age=60"))))
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.header().exists("ETag"))
+                .andReturn();
+        String etag = first.getResponse().getHeader("ETag");
+        var cached = mockMvc.perform(get("/trending").param("timeWindow", "day").param("size", "21")
+                        .cookie(viewer.accessToken()).header("If-None-Match", "\"stale\", " + etag))
+                .andExpect(status().isNotModified())
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.header().string("ETag", etag))
+                .andReturn();
+        assertThat(cached.getResponse().getContentAsString()).isEmpty();
+        assertThat(cached.getResponse().getHeaders("Vary")).anyMatch(value -> value.contains("Cookie"));
+        mockMvc.perform(get("/trending").header("If-None-Match", etag)).andExpect(status().isUnauthorized());
+    }
+
+    @Test
     @DisplayName("[GET /trending] Should Return Trending Sections - When Request Is Authenticated")
     void shouldReturnTrendingSectionsWhenRequestIsAuthenticated() throws Exception {
         RegisteredUser user = registerUser("trendingvalid");

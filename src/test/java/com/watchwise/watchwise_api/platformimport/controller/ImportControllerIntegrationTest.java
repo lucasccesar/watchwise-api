@@ -253,6 +253,36 @@ class ImportControllerIntegrationTest {
     }
 
     @Test
+    void shouldRevalidatePollingOnlyAfterCheckingOwnershipAndChangeTheTagWhenProgressMoves() throws Exception {
+        RegisteredUser owner = createUser();
+        RegisteredUser other = createUser();
+        UUID jobId = uploadAndReturnJobId(owner, new byte[]{'[', ']'});
+        var first = mockMvc.perform(get("/imports/{importId}", jobId).cookie(owner.accessToken()))
+                .andExpect(status().isOk())
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.header().exists("ETag"))
+                .andReturn();
+        String etag = first.getResponse().getHeader("ETag");
+        assertThat(first.getResponse().getHeader("Cache-Control")).contains("private", "no-cache");
+        var cached = mockMvc.perform(get("/imports/{importId}", jobId).cookie(owner.accessToken())
+                        .header("If-None-Match", etag))
+                .andExpect(status().isNotModified()).andReturn();
+        assertThat(cached.getResponse().getContentAsString()).isEmpty();
+        assertThat(cached.getResponse().getHeader("ETag")).isEqualTo(etag);
+        mockMvc.perform(get("/imports/{importId}", jobId).cookie(other.accessToken()).header("If-None-Match", etag))
+                .andExpect(status().isNotFound())
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.header().doesNotExist("ETag"));
+
+        ImportJob job = importJobRepository.findById(jobId).orElseThrow();
+        job.setState(ImportJobState.IMPORTING);
+        job.replaceApplyProgress(5, 2, 1);
+        importJobRepository.saveAndFlush(job);
+        var changed = mockMvc.perform(get("/imports/{importId}", jobId).cookie(owner.accessToken())
+                        .header("If-None-Match", etag))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.state").value("IMPORTING")).andReturn();
+        assertThat(changed.getResponse().getHeader("ETag")).isNotNull().isNotEqualTo(etag);
+    }
+
+    @Test
     @DisplayName("[getImport] Should Return 404 ApiError - When Job Belongs To Another User")
     void shouldReturn404ApiErrorWhenJobBelongsToAnotherUser() throws Exception {
         RegisteredUser owner = createUser();

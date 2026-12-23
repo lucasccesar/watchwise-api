@@ -1,5 +1,6 @@
 package com.watchwise.watchwise_api.search.controller;
 
+import com.watchwise.watchwise_api.common.http.PrivateReadCache;
 import com.watchwise.watchwise_api.common.exception.BadRequestException;
 import com.watchwise.watchwise_api.common.security.RequestThrottler;
 import com.watchwise.watchwise_api.search.dto.SearchRequestDTO;
@@ -64,6 +65,7 @@ public class SearchController {
     }
 
     @GetMapping("/search/view")
+    @PrivateReadCache
     public ResponseEntity<SearchViewDTO> searchView(
             @Valid @ModelAttribute SearchViewRequestDTO request
     ) {
