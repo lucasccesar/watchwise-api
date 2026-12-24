@@ -2,6 +2,7 @@ package com.watchwise.watchwise_api.common.cache;
 
 import com.github.benmanes.caffeine.cache.Cache;
 import com.watchwise.watchwise_api.common.tmdb.TmdbCacheConfig;
+import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.context.annotation.AnnotationConfigApplicationContext;
 import org.springframework.core.env.MapPropertySource;
@@ -15,10 +16,11 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 class CacheInventoryIntegrationTest {
     @Test
-    void weightedModeRegistersAllTmdbCachesAndTheImageCacheWithinOneBudget() {
+    @DisplayName("[cacheInventory] Should Register All Caches Within One Budget - When Weighted Mode Is Active")
+    void shouldRegisterAllCachesWithinOneBudgetWhenWeightedModeIsActive() {
         try (var context = context(CacheMemoryProperties.Mode.WEIGHTED, 1_000_000L)) {
             Map<String, Cache> caches = context.getBeansOfType(Cache.class);
-            assertThat(caches).hasSize(21);
+            assertThat(caches).hasSize(22).containsKey("tmdbMovieScheduleDetailsCache");
             assertThat(caches.keySet()).containsExactlyInAnyOrderElementsOf(
                     CacheBudgetAllocator.metadataCacheNames());
 
@@ -26,7 +28,7 @@ class CacheInventoryIntegrationTest {
                     (String key, String value) -> value.length());
 
             var snapshots = context.getBean(CacheDiagnostics.class).snapshot();
-            assertThat(snapshots).hasSize(22);
+            assertThat(snapshots).hasSize(23);
             assertThat(snapshots).extracting(CacheSnapshot::name)
                     .contains(CacheBudgetAllocator.MEDIA_CACHE)
                     .containsAll(CacheBudgetAllocator.metadataCacheNames());
@@ -37,18 +39,19 @@ class CacheInventoryIntegrationTest {
             assertThat(snapshots.stream().mapToLong(snapshot -> snapshot.maximumWeight().orElseThrow()).sum())
                     .isLessThanOrEqualTo(1_000_000L);
             assertThat(snapshots.stream().mapToLong(snapshot -> snapshot.maximumWeight().orElseThrow()).sum())
-                    .isEqualTo(999_994L);
+                    .isEqualTo(999_980L);
         }
     }
 
     @Test
-    void disabledModeRegistersAllCachesWithoutRequiringABudget() {
+    @DisplayName("[cacheInventory] Should Register All Caches Without A Budget - When Cache Mode Is Disabled")
+    void shouldRegisterAllCachesWithoutABudgetWhenCacheModeIsDisabled() {
         try (var context = context(CacheMemoryProperties.Mode.DISABLED, null)) {
             context.getBean(BudgetedCacheFactory.class).media(Duration.ofMinutes(10), 50L * 1024 * 1024,
                     (String key, String value) -> value.length());
 
             var snapshots = context.getBean(CacheDiagnostics.class).snapshot();
-            assertThat(snapshots).hasSize(22);
+            assertThat(snapshots).hasSize(23);
             assertThat(snapshots).allSatisfy(snapshot -> {
                 assertThat(snapshot.mode()).isEqualTo(CacheMemoryProperties.Mode.DISABLED);
                 assertThat(snapshot.entries()).isZero();

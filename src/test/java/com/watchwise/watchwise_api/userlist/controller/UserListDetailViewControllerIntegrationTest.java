@@ -1,5 +1,11 @@
 package com.watchwise.watchwise_api.userlist.controller;
 
+import com.watchwise.watchwise_api.calendar.entity.CalendarScheduleCompleteness;
+import com.watchwise.watchwise_api.calendar.entity.CalendarScheduleSnapshot;
+import com.watchwise.watchwise_api.calendar.repository.CalendarScheduleCompletenessRepository;
+import com.watchwise.watchwise_api.calendar.repository.CalendarScheduleSnapshotRepository;
+import com.watchwise.watchwise_api.content.service.ContentCardContext;
+import com.watchwise.watchwise_api.content.service.impl.ContentCardAssembler;
 import com.watchwise_test.WatchwiseIntegrationTestApplication;
 import com.watchwise.watchwise_api.auth.repository.RefreshTokenRepository;
 import com.watchwise.watchwise_api.common.security.CookieUtil;
@@ -35,6 +41,8 @@ import com.watchwise.watchwise_api.userlist.repository.UserListItemRepository;
 import com.watchwise.watchwise_api.userlist.repository.UserListRepository;
 import com.watchwise.watchwise_api.userlist.service.UserListDetailViewService;
 import jakarta.servlet.http.Cookie;
+import java.time.ZoneOffset;
+import java.util.concurrent.atomic.AtomicBoolean;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -45,9 +53,11 @@ import org.springframework.http.MediaType;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.testcontainers.containers.PostgreSQLContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
@@ -62,8 +72,11 @@ import java.util.UUID;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.contains;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyCollection;
+import static org.mockito.ArgumentMatchers.anySet;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -121,6 +134,8 @@ class UserListDetailViewControllerIntegrationTest {
     @Autowired UserListItemRepository items;
     @Autowired ContentRepository contents;
     @Autowired DiaryEntryRepository diaryEntries;
+    @Autowired CalendarScheduleCompletenessRepository calendarScheduleCompletenessRepository;
+    @Autowired CalendarScheduleSnapshotRepository calendarScheduleSnapshotRepository;
     @Autowired FollowerRepository followers;
     @Autowired CommentRepository comments;
     @Autowired LikeRepository likes;
@@ -130,9 +145,12 @@ class UserListDetailViewControllerIntegrationTest {
 
     @MockitoBean TmdbClient tmdbClient;
     @MockitoBean ContentScheduleReader scheduleReader;
+    @MockitoSpyBean ContentCardAssembler contentCardAssembler;
 
     @BeforeEach
     void cleanDatabase() {
+        calendarScheduleSnapshotRepository.deleteAllInBatch();
+        calendarScheduleCompletenessRepository.deleteAllInBatch();
         likes.deleteAll();
         comments.deleteAll();
         items.deleteAll();
@@ -148,6 +166,8 @@ class UserListDetailViewControllerIntegrationTest {
         when(scheduleReader.readSeason(anyString(), any(), anyString(), anyString()))
                 .thenReturn(new ContentScheduleLookup.Unavailable());
         when(scheduleReader.readSeries(anyString(), anyString(), anyString()))
+                .thenReturn(new ContentScheduleLookup.Unavailable());
+        when(scheduleReader.readSeriesSummary(anyString(), anyString()))
                 .thenReturn(new ContentScheduleLookup.Unavailable());
         when(tmdbClient.getCardMetadata(any(TmdbCardMetadataKey.class), anyString()))
                 .thenReturn(new TmdbLookupResult.Unavailable<>());
@@ -592,6 +612,119 @@ class UserListDetailViewControllerIntegrationTest {
                 .andExpect(jsonPath("$.content[3].previewCards").isEmpty())
                 .andExpect(jsonPath("$.content[3].nestedListPreviews[*].id",
                         contains(small.getId().toString())));
+    }
+
+    @Test
+    @DisplayName("[getUserListDetailView] Should Query TMDB Only For Page Items And Compute Full Watched Percentage - When A Movie List Exceeds One Page")
+    void shouldQueryTmdbOnlyForPageItemsAndComputeFullWatchedPercentageWhenAMovieListExceedsOnePage() throws Exception {
+        RegisteredUser owner = register("detailmoviepageonly");
+        User ownerEntity = users.findById(owner.id()).orElseThrow();
+        UserList list = persistList(ownerEntity, "Large movie list", UserListVisibility.PUBLIC);
+        for (int position = 1; position <= 60; position++) {
+            Content movie = persistContentItem(list, ContentType.MOVIE, position, "movie-" + position);
+            if (position == 1 || position == 45 || position == 60) {
+                persistDiaryEntry(ownerEntity, movie);
+            }
+        }
+        when(tmdbClient.getCardMetadata(any(TmdbCardMetadataKey.class), anyString()))
+                .thenReturn(new TmdbLookupResult.Found<>(new TmdbCardMetadata("Movie", "/poster.jpg", "2024-01-01", 100)));
+
+        mockMvc.perform(detailView(owner, list.getId())
+                        .param("page", "1").param("size", "30")
+                        .param("sortBy", "position").param("sortDirection", "asc"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.items.content.length()").value(30))
+                .andExpect(jsonPath("$.items.totalElements").value(60))
+                .andExpect(jsonPath("$.watchedPercentage").value(5.0));
+
+        for (int position = 1; position <= 30; position++) {
+            verify(scheduleReader).readMovie(eq("movie-" + position), anyString(), anyString());
+        }
+        for (int position = 31; position <= 60; position++) {
+            verify(scheduleReader, never()).readMovie(eq("movie-" + position), anyString(), anyString());
+        }
+    }
+
+    @Test
+    @DisplayName("[getUserListDetailView] Should Reuse Persisted Series Progress And Skip Off Page Unstarted Series - When Fresh Calendar Snapshots Exist")
+    void shouldReusePersistedSeriesProgressAndSkipOffPageUnstartedSeriesWhenFreshCalendarSnapshotsExist() throws Exception {
+        RegisteredUser owner = register("detailseriespersisted");
+        User ownerEntity = users.findById(owner.id()).orElseThrow();
+        UserList list = persistList(ownerEntity, "Series list", UserListVisibility.PUBLIC);
+        persistContentItem(list, ContentType.SERIES, 1, "series-persisted");
+        persistContentItem(list, ContentType.SERIES, 2, "series-offpage");
+        Content ep1 = persistEpisode("series-persisted", 1, 1);
+        persistDiaryEntry(ownerEntity, ep1);
+
+        LocalDateTime now = LocalDateTime.now(ZoneOffset.UTC);
+        calendarScheduleCompletenessRepository.save(CalendarScheduleCompleteness.builder()
+                .groupType(CalendarScheduleCompleteness.GroupType.SEASON)
+                .seriesTmdbId("series-persisted").seasonNumber(1)
+                .region(ownerEntity.getPreferredRegion()).language(ownerEntity.getPreferredLanguage())
+                .expectedEpisodeCount(2).complete(true).lastCheckedAt(now).scopeVersion(1L).build());
+        calendarScheduleCompletenessRepository.save(CalendarScheduleCompleteness.builder()
+                .groupType(CalendarScheduleCompleteness.GroupType.SERIES)
+                .seriesTmdbId("series-persisted")
+                .region(ownerEntity.getPreferredRegion()).language(ownerEntity.getPreferredLanguage())
+                .expectedEpisodeCount(2).complete(true).lastCheckedAt(now).scopeVersion(1L).build());
+        for (int ep = 1; ep <= 2; ep++) {
+            calendarScheduleSnapshotRepository.save(CalendarScheduleSnapshot.builder()
+                    .eventType(CalendarScheduleSnapshot.EventType.EPISODE)
+                    .seriesTmdbId("series-persisted").seasonNumber(1).episodeNumber(ep)
+                    .region(ownerEntity.getPreferredRegion()).language(ownerEntity.getPreferredLanguage())
+                    .releaseDate(LocalDate.now(ZoneOffset.UTC).minusDays(3 - ep))
+                    .title("Ep " + ep).lastCheckedAt(now).nextCheckAt(now.plusHours(12))
+                    .presentInLastTmdbSnapshot(true).build());
+        }
+        when(scheduleReader.readSeriesSummary(eq("series-persisted"), anyString()))
+                .thenReturn(new ContentScheduleLookup.Found(new ContentSchedule(
+                        ContentScheduleKey.series("series-persisted"), LocalDate.of(2020, 1, 1), "Ended",
+                        List.of(), false, false)));
+        when(tmdbClient.getCardMetadata(any(TmdbCardMetadataKey.class), anyString()))
+                .thenReturn(new TmdbLookupResult.Found<>(new TmdbCardMetadata("Persisted Show", "/p.jpg", "2020-01-01", 50)));
+
+        mockMvc.perform(detailView(owner, list.getId()).param("page", "1").param("size", "1"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.items.content.length()").value(1))
+                .andExpect(jsonPath("$.items.content[0].contentState.watchStatus").value("PARTIALLY_WATCHED"))
+                .andExpect(jsonPath("$.items.content[0].contentState.watchedEpisodeCount").value(1))
+                .andExpect(jsonPath("$.items.content[0].contentState.releasedEpisodeCount").value(2))
+                .andExpect(jsonPath("$.items.content[0].contentState.releaseStatus").value("RELEASED"))
+                .andExpect(jsonPath("$.items.content[0].contentState.productionStatus").value("FINISHED"));
+
+        verify(scheduleReader).readSeriesSummary(eq("series-persisted"), anyString());
+        verify(scheduleReader, never()).readSeries(eq("series-persisted"), anyString(), anyString());
+        verify(scheduleReader, never()).readSeries(eq("series-offpage"), anyString(), anyString());
+        verify(scheduleReader, never()).readSeriesSummary(eq("series-offpage"), anyString());
+    }
+
+    @Test
+    @DisplayName("[getUserListDetailView] Should Execute External TMDB Lookups Without An Active Database Transaction - When Loading A Visual List Page")
+    void shouldExecuteExternalTmdbLookupsWithoutAnActiveDatabaseTransactionWhenLoadingAVisualListPage() throws Exception {
+        RegisteredUser owner = register("detailnotx");
+        UserList list = persistList(users.findById(owner.id()).orElseThrow(), "No TX", UserListVisibility.PUBLIC);
+        persistContentItem(list, ContentType.MOVIE, 1, "movie-notx");
+        AtomicBoolean scheduleHadActiveTx = new AtomicBoolean(true);
+        AtomicBoolean cardHadActiveTx = new AtomicBoolean(true);
+        doAnswer(invocation -> {
+            assertThat(TransactionSynchronizationManager.isActualTransactionActive()).isFalse();
+            return invocation.callRealMethod();
+        }).when(contentCardAssembler).assemble(anyCollection(), any(ContentCardContext.class), anySet());
+        when(scheduleReader.readMovie(eq("movie-notx"), anyString(), anyString())).thenAnswer(invocation -> {
+            scheduleHadActiveTx.set(
+                    TransactionSynchronizationManager.isActualTransactionActive());
+            return new ContentScheduleLookup.Unavailable();
+        });
+        when(tmdbClient.getCardMetadata(any(TmdbCardMetadataKey.class), anyString())).thenAnswer(invocation -> {
+            cardHadActiveTx.set(
+                    TransactionSynchronizationManager.isActualTransactionActive());
+            return new TmdbLookupResult.Found<>(new TmdbCardMetadata("No TX", "/p.jpg", "2024-01-01", 100));
+        });
+
+        mockMvc.perform(detailView(owner, list.getId())).andExpect(status().isOk());
+
+        assertThat(scheduleHadActiveTx).isFalse();
+        assertThat(cardHadActiveTx).isFalse();
     }
 
     private MockHttpServletRequestBuilder detailView(RegisteredUser viewer, UUID listId) {
