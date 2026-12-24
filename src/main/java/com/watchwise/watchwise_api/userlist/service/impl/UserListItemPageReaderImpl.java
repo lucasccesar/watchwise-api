@@ -7,6 +7,7 @@ import com.watchwise.watchwise_api.common.exception.NotFoundException;
 import com.watchwise.watchwise_api.common.pagination.PageRequestFactory;
 import com.watchwise.watchwise_api.common.tmdb.TmdbClient;
 import com.watchwise.watchwise_api.content.dto.ContentRefDTO;
+import com.watchwise.watchwise_api.content.dto.ContentStateDTO;
 import com.watchwise.watchwise_api.content.dto.WatchStatus;
 import com.watchwise.watchwise_api.content.entity.Content;
 import com.watchwise.watchwise_api.content.entity.ContentType;
@@ -28,10 +29,11 @@ import com.watchwise.watchwise_api.userlist.dto.UserListItemScope;
 import com.watchwise.watchwise_api.userlist.entity.UserList;
 import com.watchwise.watchwise_api.userlist.entity.UserListVisibility;
 import com.watchwise.watchwise_api.userlist.repository.UserListRepository;
+import com.watchwise.watchwise_api.userlist.service.UserListContentStateResult;
 import com.watchwise.watchwise_api.userlist.service.UserListItemPageReader;
 import com.watchwise.watchwise_api.userlist.service.UserListItemService;
 import com.watchwise.watchwise_api.userblock.service.UserBlockAccessService;
-import com.watchwise.watchwise_api.userlist.service.UserListItemsWithState;
+import com.watchwise.watchwise_api.userlist.service.UserListItemSnapshot;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
@@ -128,8 +130,8 @@ public class UserListItemPageReaderImpl implements UserListItemPageReader {
             throw new BadRequestException("Page number must be greater than 0");
         }
 
-        UserListItemsWithState itemsWithState = userListItemService.getItemsWithState(request.viewerId(), request.listId());
-        List<UserListItemResponseDTO> allItems = itemsWithState.items();
+        UserListItemSnapshot snapshot = userListItemService.loadItemSnapshot(request.viewerId(), request.listId());
+        List<UserListItemResponseDTO> allItems = snapshot.items();
         UserListItemScope itemScope = userListItemService.getItemScope(request.listId());
         if (request.watchStatus() != null && itemScope == UserListItemScope.LIST) {
             throw new BadRequestException("watchStatus is only available for content lists");
@@ -140,9 +142,21 @@ public class UserListItemPageReaderImpl implements UserListItemPageReader {
                         .filter(item -> item.content() != null || item.childList() != null)
                         .toList()
                 : allItems;
+        List<UserListItemResponseDTO> filtered = filterByTypeAndGenre(visibleItems, request);
+
+        double watchedPercentage = 0.0;
+        if (request.watchStatus() != null) {
+            UserListContentStateResult statusResult = userListItemService.resolveWatchStatusesForFilter(
+                    request.viewerId(), snapshot, itemIds(filtered), request.watchStatus());
+            watchedPercentage = statusResult.watchedPercentageByListId().getOrDefault(request.listId(), 0.0);
+            filtered = filtered.stream()
+                    .map(item -> attachContentState(item, statusResult.stateByItemId()))
+                    .filter(item -> resolvedWatchStatus(item) == request.watchStatus())
+                    .toList();
+        }
+
         UUID ownerId = userList.getUser().getId();
         boolean enrichRatingsOnPage = request.mode() == UserListItemPageMode.VISUAL && !isRatingSort(request.sortBy());
-        List<UserListItemResponseDTO> filtered = filterItems(visibleItems, request);
         if (!enrichRatingsOnPage) {
             filtered = enrichRatingAverages(filtered, ownerId, canViewOwnerRatings);
         }
@@ -156,6 +170,19 @@ public class UserListItemPageReaderImpl implements UserListItemPageReader {
                 ? 0
                 : (int) Math.ceil((double) filtered.size() / pageRequest.getPageSize());
         List<UserListItemResponseDTO> pageItems = sorted.subList(fromIndex, toIndex);
+
+        Set<UUID> pageItemIds = itemIds(pageItems);
+        if (request.watchStatus() == null || !pageItemIds.isEmpty()) {
+            UserListContentStateResult pageState = userListItemService.resolvePageState(
+                    request.viewerId(), snapshot, pageItemIds, request.watchStatus() == null);
+            if (request.watchStatus() == null) {
+                watchedPercentage = pageState.watchedPercentageByListId().getOrDefault(request.listId(), 0.0);
+            }
+            pageItems = pageItems.stream()
+                    .map(item -> attachContentState(item, pageState.stateByItemId()))
+                    .toList();
+        }
+
         if (enrichRatingsOnPage) {
             pageItems = enrichRatingAverages(pageItems, ownerId, canViewOwnerRatings);
         }
@@ -168,7 +195,7 @@ public class UserListItemPageReaderImpl implements UserListItemPageReader {
         return new UserListItemPage(
                 userList,
                 pageItems,
-                itemsWithState.watchedPercentage(),
+                watchedPercentage,
                 userList.getLikesCount(),
                 likedByMe,
                 pageRequest.getPageNumber() + 1,
@@ -207,7 +234,7 @@ public class UserListItemPageReaderImpl implements UserListItemPageReader {
                 content.seasonNumber(), content.episodeNumber());
     }
 
-    private List<UserListItemResponseDTO> filterItems(
+    private List<UserListItemResponseDTO> filterByTypeAndGenre(
             List<UserListItemResponseDTO> items, UserListItemPageRequest request) {
         List<UserListItemResponseDTO> filtered = items.stream()
                 .filter(item -> request.type() == null
@@ -219,14 +246,23 @@ public class UserListItemPageReaderImpl implements UserListItemPageReader {
                     .filter(item -> matchesGenre(item, request.genre(), seriesGenres))
                     .toList();
         }
-
-        if (request.watchStatus() != null) {
-            filtered = filtered.stream()
-                    .filter(item -> resolvedWatchStatus(item) == request.watchStatus())
-                    .toList();
-        }
-
         return filtered;
+    }
+
+    private Set<UUID> itemIds(List<UserListItemResponseDTO> items) {
+        return items.stream()
+                .map(UserListItemResponseDTO::id)
+                .filter(Objects::nonNull)
+                .collect(Collectors.toSet());
+    }
+
+    private UserListItemResponseDTO attachContentState(
+            UserListItemResponseDTO item, Map<UUID, ContentStateDTO> stateByItemId) {
+        if (item.content() == null || item.id() == null) {
+            return item;
+        }
+        ContentStateDTO state = stateByItemId.get(item.id());
+        return state == null ? item : item.withContentState(state);
     }
 
     private List<UserListItemResponseDTO> sortItems(

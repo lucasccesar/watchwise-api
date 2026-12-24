@@ -50,12 +50,15 @@ import com.watchwise.watchwise_api.userlist.entity.UserListVisibility;
 import com.watchwise.watchwise_api.userlist.mapper.UserListMapper;
 import com.watchwise.watchwise_api.userlist.repository.UserListRepository;
 import com.watchwise.watchwise_api.userlist.repository.UserListItemRepository;
+import com.watchwise.watchwise_api.userlist.service.UserListContentStateResult;
 import com.watchwise.watchwise_api.userlist.service.UserListItemService;
+import com.watchwise.watchwise_api.userlist.service.UserListItemSnapshot;
 import com.watchwise.watchwise_api.userlist.service.impl.UserListItemPageReaderImpl;
 import com.watchwise.watchwise_api.userlist.service.UserListItemsWithState;
 import com.watchwise.watchwise_api.seriesprogress.service.SeriesProgressReader;
 import com.watchwise.watchwise_api.seriesprogress.service.SeriesProgressReadResult;
 import jakarta.persistence.EntityManager;
+import java.util.stream.Collectors;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -90,6 +93,7 @@ import static org.mockito.ArgumentMatchers.anyDouble;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.anySet;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.*;
@@ -860,8 +864,7 @@ class UserListServiceImplTest {
         List<UserListItemResponseDTO> items = List.of(buildItemResponseDto(buildContentRef("100", ContentType.MOVIE)));
         UserListDetailedResponseDTO dto = buildDetailedResponseDto(list, items);
         when(userListRepository.findByIdWithUser(list.getId())).thenReturn(Optional.of(list));
-        when(userListItemService.getItemsWithState(lucasId, list.getId()))
-                .thenReturn(new UserListItemsWithState(items, 0.0));
+        stubListItems(lucasId, list.getId(), items, 0.0);
         when(userListItemService.getItemScope(list.getId())).thenReturn(UserListItemScope.MOVIE_OR_SERIES);
         when(userListMapper.userListToDetailedResponseDto(eq(list), eq(items), eq(0.0), eq(false), eq(1L), eq(0L), eq(0L),
                 eq(UserListItemScope.MOVIE_OR_SERIES), anyInt(), anyInt(), anyLong(), anyInt(), anyBoolean())).thenReturn(dto);
@@ -880,8 +883,7 @@ class UserListServiceImplTest {
         UserListItemResponseDTO movie = buildItemResponseDtoWithContent(ContentType.MOVIE, null, null, 2);
         List<UserListItemResponseDTO> allItems = List.of(inaccessiblePlaceholder, movie);
         when(userListRepository.findByIdWithUser(list.getId())).thenReturn(Optional.of(list));
-        when(userListItemService.getItemsWithState(lucasId, list.getId()))
-                .thenReturn(new UserListItemsWithState(allItems, 0.0));
+        stubListItems(lucasId, list.getId(), allItems, 0.0);
         when(userListItemService.getItemScope(list.getId())).thenReturn(UserListItemScope.LIST);
         when(userListMapper.userListToDetailedResponseDto(eq(list), anyList(), anyDouble(), anyBoolean(), eq(2L),
                 anyLong(), anyLong(), eq(UserListItemScope.LIST), anyInt(), anyInt(), anyLong(), anyInt(), anyBoolean()))
@@ -909,8 +911,7 @@ class UserListServiceImplTest {
         UserListItemResponseDTO unwatchedSeries = new UserListItemResponseDTO(
                 unwatchedSeriesBase.id(), unwatchedSeriesBase.content(), null, 2, null, null, null, null, unwatched);
         when(userListRepository.findByIdWithUser(list.getId())).thenReturn(Optional.of(list));
-        when(userListItemService.getItemsWithState(lucasId, list.getId()))
-                .thenReturn(new UserListItemsWithState(List.of(watchedMovie, unwatchedSeries), 50.0));
+        stubListItems(lucasId, list.getId(), List.of(watchedMovie, unwatchedSeries), 50.0);
         when(userListItemService.getItemScope(list.getId())).thenReturn(UserListItemScope.MOVIE_OR_SERIES);
         when(userListMapper.userListToDetailedResponseDto(eq(list), anyList(), anyDouble(), anyBoolean(), anyLong(), anyLong(), anyLong(), any(),
                 anyInt(), anyInt(), anyLong(), anyInt(), anyBoolean()))
@@ -931,8 +932,7 @@ class UserListServiceImplTest {
         UserListItemResponseDTO movieItem = buildItemResponseDtoWithContent(ContentType.MOVIE, null, null, 1);
         UserListItemResponseDTO seriesItem = buildItemResponseDtoWithContent(ContentType.SERIES, null, null, 2);
         when(userListRepository.findByIdWithUser(list.getId())).thenReturn(Optional.of(list));
-        when(userListItemService.getItemsWithState(lucasId, list.getId()))
-                .thenReturn(new UserListItemsWithState(List.of(movieItem, seriesItem), 0.0));
+        stubListItems(lucasId, list.getId(), List.of(movieItem, seriesItem), 0.0);
         when(userListMapper.userListToDetailedResponseDto(eq(list), anyList(), anyDouble(), anyBoolean(), eq(2L), anyLong(), anyLong(), any(),
                 anyInt(), anyInt(), anyLong(), anyInt(), anyBoolean()))
                 .thenAnswer(invocation -> buildDetailedResponseDto(list, invocation.getArgument(1)));
@@ -949,8 +949,7 @@ class UserListServiceImplTest {
         UserListItemResponseDTO dramaItem = buildItemResponseDtoWithContent(ContentType.MOVIE, null, List.of("Drama"), 1);
         UserListItemResponseDTO comedyItem = buildItemResponseDtoWithContent(ContentType.MOVIE, null, List.of("Comedy"), 2);
         when(userListRepository.findByIdWithUser(list.getId())).thenReturn(Optional.of(list));
-        when(userListItemService.getItemsWithState(lucasId, list.getId()))
-                .thenReturn(new UserListItemsWithState(List.of(dramaItem, comedyItem), 0.0));
+        stubListItems(lucasId, list.getId(), List.of(dramaItem, comedyItem), 0.0);
         when(userListMapper.userListToDetailedResponseDto(eq(list), anyList(), anyDouble(), anyBoolean(), eq(2L), anyLong(), anyLong(), any(),
                 anyInt(), anyInt(), anyLong(), anyInt(), anyBoolean()))
                 .thenAnswer(invocation -> buildDetailedResponseDto(list, invocation.getArgument(1)));
@@ -968,8 +967,7 @@ class UserListServiceImplTest {
                 .mapToObj(position -> buildItemResponseDtoWithContent(ContentType.EPISODE, null, List.of("Drama"), position))
                 .toList();
         when(userListRepository.findByIdWithUser(list.getId())).thenReturn(Optional.of(list));
-        when(userListItemService.getItemsWithState(lucasId, list.getId()))
-                .thenReturn(new UserListItemsWithState(allItems, 0.0));
+        stubListItems(lucasId, list.getId(), allItems, 0.0);
         when(userListItemService.getItemScope(list.getId())).thenReturn(UserListItemScope.EPISODE);
 
         when(userListMapper.userListToDetailedResponseDto(eq(list), anyList(), anyDouble(), anyBoolean(),
@@ -1008,8 +1006,7 @@ class UserListServiceImplTest {
                 .mapToObj(position -> buildItemResponseDtoWithContent(ContentType.MOVIE, null, List.of("Drama"), position))
                 .toList();
         when(userListRepository.findByIdWithUser(list.getId())).thenReturn(Optional.of(list));
-        when(userListItemService.getItemsWithState(lucasId, list.getId()))
-                .thenReturn(new UserListItemsWithState(allItems, 0.0));
+        stubListItems(lucasId, list.getId(), allItems, 0.0);
         when(userListItemService.getItemScope(list.getId())).thenReturn(UserListItemScope.MOVIE_OR_SERIES);
 
         when(userListMapper.userListToDetailedResponseDto(eq(list), anyList(), anyDouble(), anyBoolean(),
@@ -1048,8 +1045,7 @@ class UserListServiceImplTest {
                 .mapToObj(position -> buildItemResponseDtoWithContent(ContentType.MOVIE, null, List.of("Drama"), position))
                 .toList();
         when(userListRepository.findByIdWithUser(list.getId())).thenReturn(Optional.of(list));
-        when(userListItemService.getItemsWithState(lucasId, list.getId()))
-                .thenReturn(new UserListItemsWithState(allItems, 0.0));
+        stubListItems(lucasId, list.getId(), allItems, 0.0);
         when(userListItemService.getItemScope(list.getId())).thenReturn(UserListItemScope.MOVIE_OR_SERIES);
 
         when(userListMapper.userListToDetailedResponseDto(eq(list), anyList(), anyDouble(), anyBoolean(),
@@ -1108,8 +1104,7 @@ class UserListServiceImplTest {
         List<UserListItemResponseDTO> allItems = new ArrayList<>(nonMatchingItems);
         allItems.addAll(matchingItems);
         when(userListRepository.findByIdWithUser(list.getId())).thenReturn(Optional.of(list));
-        when(userListItemService.getItemsWithState(lucasId, list.getId()))
-                .thenReturn(new UserListItemsWithState(allItems, 0.0));
+        stubListItems(lucasId, list.getId(), allItems, 0.0);
         when(userListItemService.getItemScope(list.getId())).thenReturn(UserListItemScope.MIXED);
 
         when(userListMapper.userListToDetailedResponseDto(eq(list), anyList(), anyDouble(), anyBoolean(),
@@ -1147,8 +1142,7 @@ class UserListServiceImplTest {
         UserListItemResponseDTO shortItem = buildItemResponseDtoWithContent(ContentType.MOVIE, 90, null, 1);
         UserListItemResponseDTO longItem = buildItemResponseDtoWithContent(ContentType.MOVIE, 180, null, 2);
         when(userListRepository.findByIdWithUser(list.getId())).thenReturn(Optional.of(list));
-        when(userListItemService.getItemsWithState(lucasId, list.getId()))
-                .thenReturn(new UserListItemsWithState(List.of(shortItem, longItem), 0.0));
+        stubListItems(lucasId, list.getId(), List.of(shortItem, longItem), 0.0);
         when(userListMapper.userListToDetailedResponseDto(eq(list), anyList(), anyDouble(), anyBoolean(), eq(2L), anyLong(), anyLong(), any(),
                 anyInt(), anyInt(), anyLong(), anyInt(), anyBoolean()))
                 .thenAnswer(invocation -> buildDetailedResponseDto(list, invocation.getArgument(1)));
@@ -1165,8 +1159,7 @@ class UserListServiceImplTest {
         UserListItemResponseDTO seriesItem = buildItemResponseDtoWithContent(ContentType.SERIES, 48, null, 1);
         UserListItemResponseDTO movieItem = buildItemResponseDtoWithContent(ContentType.MOVIE, 120, null, 2);
         when(userListRepository.findByIdWithUser(list.getId())).thenReturn(Optional.of(list));
-        when(userListItemService.getItemsWithState(lucasId, list.getId()))
-                .thenReturn(new UserListItemsWithState(List.of(seriesItem, movieItem), 0.0));
+        stubListItems(lucasId, list.getId(), List.of(seriesItem, movieItem), 0.0);
         when(userListMapper.userListToDetailedResponseDto(eq(list), anyList(), anyDouble(), anyBoolean(), eq(2L), anyLong(), anyLong(), any(),
                 anyInt(), anyInt(), anyLong(), anyInt(), anyBoolean()))
                 .thenAnswer(invocation -> buildDetailedResponseDto(list, invocation.getArgument(1)));
@@ -1184,8 +1177,7 @@ class UserListServiceImplTest {
         UserListItemResponseDTO seriesWithoutAverage = buildItemResponseDtoWithContent(ContentType.SERIES, null, null, 1);
         UserListItemResponseDTO shortMovie = buildItemResponseDtoWithContent(ContentType.MOVIE, 1, null, 2);
         when(userListRepository.findByIdWithUser(list.getId())).thenReturn(Optional.of(list));
-        when(userListItemService.getItemsWithState(lucasId, list.getId()))
-                .thenReturn(new UserListItemsWithState(List.of(shortMovie, seriesWithoutAverage), 0.0));
+        stubListItems(lucasId, list.getId(), List.of(shortMovie, seriesWithoutAverage), 0.0);
         when(userListMapper.userListToDetailedResponseDto(eq(list), anyList(), anyDouble(), anyBoolean(), eq(2L), anyLong(), anyLong(), any(),
                 anyInt(), anyInt(), anyLong(), anyInt(), anyBoolean()))
                 .thenAnswer(invocation -> buildDetailedResponseDto(list, invocation.getArgument(1)));
@@ -1233,8 +1225,7 @@ class UserListServiceImplTest {
         UserListItemResponseDTO nested = buildNestedListItem(5);
         List<UserListItemResponseDTO> items = List.of(series, season, episode, movie, nested);
         when(userListRepository.findByIdWithUser(list.getId())).thenReturn(Optional.of(list));
-        when(userListItemService.getItemsWithState(lucasId, list.getId()))
-                .thenReturn(new UserListItemsWithState(items, 0.0));
+        stubListItems(lucasId, list.getId(), items, 0.0);
         when(userListMapper.userListToDetailedResponseDto(eq(list), anyList(), anyDouble(), anyBoolean(), eq(5L), anyLong(), anyLong(), any(),
                 anyInt(), anyInt(), anyLong(), anyInt(), anyBoolean()))
                 .thenAnswer(invocation -> buildDetailedResponseDto(list, invocation.getArgument(1)));
@@ -1279,8 +1270,7 @@ class UserListServiceImplTest {
         UserListItemResponseDTO unratedSeason = buildRatingItem(ContentType.SEASON, null, "100", 2, null, 5);
         List<UserListItemResponseDTO> items = List.of(series, season, firstEpisode, secondEpisode, unratedSeason);
         when(userListRepository.findByIdWithUser(list.getId())).thenReturn(Optional.of(list));
-        when(userListItemService.getItemsWithState(lucasId, list.getId()))
-                .thenReturn(new UserListItemsWithState(items, 0.0));
+        stubListItems(lucasId, list.getId(), items, 0.0);
         when(userListMapper.userListToDetailedResponseDto(eq(list), anyList(), anyDouble(), anyBoolean(), eq(5L), anyLong(), anyLong(), any(),
                 anyInt(), anyInt(), anyLong(), anyInt(), anyBoolean()))
                 .thenAnswer(invocation -> buildDetailedResponseDto(list, invocation.getArgument(1)));
@@ -1309,8 +1299,7 @@ class UserListServiceImplTest {
         UserListItemResponseDTO unratedMovie = buildRatingItem(ContentType.MOVIE, "300", null, null, null, 3);
         List<UserListItemResponseDTO> items = List.of(unratedMovie, highPublic, lowPublic);
         when(userListRepository.findByIdWithUser(list.getId())).thenReturn(Optional.of(list));
-        when(userListItemService.getItemsWithState(lucasId, list.getId()))
-                .thenReturn(new UserListItemsWithState(items, 0.0));
+        stubListItems(lucasId, list.getId(), items, 0.0);
         when(userListMapper.userListToDetailedResponseDto(eq(list), anyList(), anyDouble(), anyBoolean(), eq(3L), anyLong(), anyLong(), any(),
                 anyInt(), anyInt(), anyLong(), anyInt(), anyBoolean()))
                 .thenAnswer(invocation -> buildDetailedResponseDto(list, invocation.getArgument(1)));
@@ -1345,8 +1334,7 @@ class UserListServiceImplTest {
         UserListItemResponseDTO unrated = buildRatingItem(ContentType.MOVIE, "300", null, null, null, 3);
         List<UserListItemResponseDTO> items = List.of(unrated, highRated, lowRated);
         when(userListRepository.findByIdWithUser(list.getId())).thenReturn(Optional.of(list));
-        when(userListItemService.getItemsWithState(lucasId, list.getId()))
-                .thenReturn(new UserListItemsWithState(items, 0.0));
+        stubListItems(lucasId, list.getId(), items, 0.0);
         when(userListMapper.userListToDetailedResponseDto(eq(list), anyList(), anyDouble(), anyBoolean(), eq(3L), anyLong(), anyLong(), any(),
                 anyInt(), anyInt(), anyLong(), anyInt(), anyBoolean()))
                 .thenAnswer(invocation -> buildDetailedResponseDto(list, invocation.getArgument(1)));
@@ -1394,8 +1382,7 @@ class UserListServiceImplTest {
         when(userListRepository.findByIdWithUser(list.getId())).thenReturn(Optional.of(list));
         when(followerRepository.existsByFollowerIdAndFollowedIdAndStatus(marinaId, lucasId, FollowStatus.ACCEPTED))
                 .thenReturn(false);
-        when(userListItemService.getItemsWithState(marinaId, list.getId()))
-                .thenReturn(new UserListItemsWithState(List.of(series), 0.0));
+        stubListItems(marinaId, list.getId(), List.of(series), 0.0);
         when(userListMapper.userListToDetailedResponseDto(eq(list), anyList(), anyDouble(), anyBoolean(), eq(1L), anyLong(), anyLong(), any(),
                 anyInt(), anyInt(), anyLong(), anyInt(), anyBoolean()))
                 .thenAnswer(invocation -> buildDetailedResponseDto(list, invocation.getArgument(1)));
@@ -1423,10 +1410,8 @@ class UserListServiceImplTest {
         when(userListRepository.findByIdWithUser(list.getId())).thenReturn(Optional.of(list));
         when(followerRepository.existsByFollowerIdAndFollowedIdAndStatus(marinaId, lucasId, FollowStatus.ACCEPTED))
                 .thenReturn(true);
-        when(userListItemService.getItemsWithState(lucasId, list.getId()))
-                .thenReturn(new UserListItemsWithState(items, 0.0));
-        when(userListItemService.getItemsWithState(marinaId, list.getId()))
-                .thenReturn(new UserListItemsWithState(items, 0.0));
+        stubListItems(lucasId, list.getId(), items, 0.0);
+        stubListItems(marinaId, list.getId(), items, 0.0);
         when(userListMapper.userListToDetailedResponseDto(eq(list), anyList(), anyDouble(), anyBoolean(), eq(2L), anyLong(), anyLong(), any(),
                 anyInt(), anyInt(), anyLong(), anyInt(), anyBoolean()))
                 .thenAnswer(invocation -> buildDetailedResponseDto(list, invocation.getArgument(1)));
@@ -1504,15 +1489,14 @@ class UserListServiceImplTest {
         UserList list = buildList(lucas, "My list", null, UserListVisibility.PUBLIC);
         List<UserListItemResponseDTO> items = List.of(buildItemResponseDto(buildContentRef("100", ContentType.MOVIE)));
         when(userListRepository.findByIdWithUser(list.getId())).thenReturn(Optional.of(list));
-        when(userListItemService.getItemsWithState(marinaId, list.getId()))
-                .thenReturn(new UserListItemsWithState(items, 50.0));
+        stubListItems(marinaId, list.getId(), items, 50.0);
         when(userListItemService.getItemScope(list.getId())).thenReturn(UserListItemScope.MOVIE_OR_SERIES);
         when(userListMapper.userListToDetailedResponseDto(eq(list), eq(items), eq(50.0), eq(false), eq(1L), eq(0L), eq(0L),
                 eq(UserListItemScope.MOVIE_OR_SERIES), anyInt(), anyInt(), anyLong(), anyInt(), anyBoolean())).thenReturn(buildDetailedResponseDto(list, items));
 
         userListService.getUserListById(marinaId, list.getId(), null, null, null, null, null, null);
 
-        verify(userListItemService).getItemsWithState(marinaId, list.getId());
+        verify(userListItemService).loadItemSnapshot(marinaId, list.getId());
         verify(userListItemService, never()).getWatchedPercentage(any(), any());
     }
 
@@ -1521,8 +1505,7 @@ class UserListServiceImplTest {
     void shouldReturnDetailedListWhenListIsPublicAndViewerIsADifferentUser() {
         UserList list = buildList(lucas, "My list", null, UserListVisibility.PUBLIC);
         when(userListRepository.findByIdWithUser(list.getId())).thenReturn(Optional.of(list));
-        when(userListItemService.getItemsWithState(marinaId, list.getId()))
-                .thenReturn(new UserListItemsWithState(List.of(), 0.0));
+        stubListItems(marinaId, list.getId(), List.of(), 0.0);
         when(userListMapper.userListToDetailedResponseDto(eq(list), anyList(), anyDouble(), anyBoolean(), anyLong(), anyLong(), anyLong(), any(),
                 anyInt(), anyInt(), anyLong(), anyInt(), anyBoolean())).thenReturn(buildDetailedResponseDto(list, List.of()));
 
@@ -1538,8 +1521,7 @@ class UserListServiceImplTest {
         UserList list = buildList(lucas, "My list", null, UserListVisibility.FOLLOWERS);
         when(userListRepository.findByIdWithUser(list.getId())).thenReturn(Optional.of(list));
         when(followerRepository.existsByFollowerIdAndFollowedIdAndStatus(marinaId, lucasId, FollowStatus.ACCEPTED)).thenReturn(true);
-        when(userListItemService.getItemsWithState(marinaId, list.getId()))
-                .thenReturn(new UserListItemsWithState(List.of(), 0.0));
+        stubListItems(marinaId, list.getId(), List.of(), 0.0);
         when(userListMapper.userListToDetailedResponseDto(eq(list), anyList(), anyDouble(), anyBoolean(), anyLong(), anyLong(), anyLong(), any(),
                 anyInt(), anyInt(), anyLong(), anyInt(), anyBoolean())).thenReturn(buildDetailedResponseDto(list, List.of()));
 
@@ -1592,8 +1574,7 @@ class UserListServiceImplTest {
         UserList list = buildList(lucas, "My list", null, UserListVisibility.PUBLIC);
         UserListItemResponseDTO movieItem = buildItemResponseDto(buildContentRef("550", ContentType.MOVIE));
         when(userListRepository.findByIdWithUser(list.getId())).thenReturn(Optional.of(list));
-        when(userListItemService.getItemsWithState(lucasId, list.getId()))
-                .thenReturn(new UserListItemsWithState(List.of(movieItem), 0.0));
+        stubListItems(lucasId, list.getId(), List.of(movieItem), 0.0);
         when(userListItemService.getItemScope(list.getId())).thenReturn(UserListItemScope.MOVIE_OR_SERIES);
         when(userListMapper.userListToDetailedResponseDto(eq(list), anyList(), anyDouble(), anyBoolean(), anyLong(), anyLong(), anyLong(),
                 eq(UserListItemScope.MOVIE_OR_SERIES), anyInt(), anyInt(), anyLong(), anyInt(), anyBoolean()))
@@ -2586,5 +2567,25 @@ class UserListServiceImplTest {
                 .createdAt(now)
                 .updatedAt(now)
                 .build();
+    }
+
+    private void stubListItems(UUID viewerId, UUID listId, List<UserListItemResponseDTO> items, double watchedPercentage) {
+        var snapshot = UserListItemSnapshot.ofItems(items.stream()
+                .map(item -> item.withContentState(null))
+                .toList());
+        when(userListItemService.loadItemSnapshot(viewerId, listId)).thenReturn(snapshot);
+        lenient().when(userListItemService.resolveWatchStatusesForFilter(
+                eq(viewerId), eq(snapshot), anySet(), any(WatchStatus.class)))
+                .thenAnswer(call -> listStates(listId, items, call.getArgument(2), watchedPercentage));
+        lenient().when(userListItemService.resolvePageState(eq(viewerId), eq(snapshot), anySet(), anyBoolean()))
+                .thenAnswer(call -> listStates(listId, items, call.getArgument(2), watchedPercentage));
+    }
+
+    private UserListContentStateResult listStates(
+            UUID listId, List<UserListItemResponseDTO> items, Set<UUID> ids, double watchedPercentage) {
+        Map<UUID, ContentStateDTO> states = items.stream()
+                .filter(item -> item.id() != null && ids.contains(item.id()) && item.contentState() != null)
+                .collect(Collectors.toMap(UserListItemResponseDTO::id, UserListItemResponseDTO::contentState));
+        return new UserListContentStateResult(states, Map.of(listId, watchedPercentage));
     }
 }

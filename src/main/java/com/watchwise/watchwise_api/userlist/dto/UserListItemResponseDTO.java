@@ -27,6 +27,12 @@ public record UserListItemResponseDTO(
                 episodeAverageRating, globalEpisodeAverageRating, contentAverageRating, tmdbVoteAverage);
     }
 
+    public UserListItemResponseDTO withContentState(ContentStateDTO contentState) {
+        return new UserListItemResponseDTO(
+                id, content, childList, position, description, createdAt, updatedAt, customPosterUrl, contentState,
+                episodeAverageRating, globalEpisodeAverageRating, contentAverageRating, tmdbVoteAverage);
+    }
+
     public UserListItemResponseDTO withRatingAverages(
             Double episodeAverageRating,
             Double globalEpisodeAverageRating,

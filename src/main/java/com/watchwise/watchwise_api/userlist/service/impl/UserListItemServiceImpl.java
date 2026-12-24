@@ -9,6 +9,7 @@ import com.watchwise.watchwise_api.common.transaction.UserListStructureLock;
 import com.watchwise.watchwise_api.content.dto.ContentRefCreationDTO;
 import com.watchwise.watchwise_api.content.dto.ContentRefDTO;
 import com.watchwise.watchwise_api.content.dto.ContentStateDTO;
+import com.watchwise.watchwise_api.content.dto.WatchStatus;
 import com.watchwise.watchwise_api.content.entity.Content;
 import com.watchwise.watchwise_api.content.entity.ContentType;
 import com.watchwise.watchwise_api.content.repository.ContentRepository;
@@ -33,11 +34,13 @@ import com.watchwise.watchwise_api.userlist.repository.UserListRepository;
 import com.watchwise.watchwise_api.userlist.service.UserListItemService;
 import com.watchwise.watchwise_api.userlist.service.UserListContentStateResult;
 import com.watchwise.watchwise_api.userlist.service.UserListContentStateService;
+import com.watchwise.watchwise_api.userlist.service.UserListItemSnapshot;
 import com.watchwise.watchwise_api.userlist.service.UserListItemsWithState;
 import com.watchwise.watchwise_api.userblock.service.UserBlockAccessService;
 import com.watchwise.watchwise_api.user.repository.UserRepository;
 import com.watchwise.watchwise_api.platformimport.service.ImportLedger;
 import jakarta.persistence.EntityManager;
+import java.util.Objects;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.dao.DataIntegrityViolationException;
@@ -98,18 +101,72 @@ public class UserListItemServiceImpl implements UserListItemService {
 
     @Override
     public UserListItemsWithState getItemsWithState(UUID viewerId, UUID listId) {
+        UserListItemSnapshot snapshot = loadItemSnapshot(viewerId, listId);
+        UserListContentStateResult stateResult = userListContentStateService.resolve(viewerId, snapshot.entities());
+        List<UserListItemResponseDTO> items = snapshot.items().stream()
+                .map(item -> item.id() == null
+                        ? item
+                        : item.withContentState(stateResult.stateByItemId().get(item.id())))
+                .toList();
+        return new UserListItemsWithState(
+                items, stateResult.watchedPercentageByListId().getOrDefault(listId, 0.0));
+    }
+
+    @Override
+    public UserListItemSnapshot loadItemSnapshot(UUID viewerId, UUID listId) {
         List<UserListItem> entities = userListItemRepository
                 .findByUserListIdWithContentAndChildListOrderByPositionAsc(listId);
-        UserListContentStateResult stateResult = userListContentStateService.resolve(viewerId, entities);
         Map<UUID, String> customPosterByContentId = loadPostersForOwner(entities);
         Set<UUID> visibleChildListIds = loadVisibleChildListIds(viewerId, entities);
         List<UserListItemResponseDTO> items = entities.stream()
                 .map(item -> toVisibilityScopedResponseDto(
-                        item, stateResult.stateByItemId(), customPosterByContentId, visibleChildListIds))
+                        item, Map.of(), customPosterByContentId, visibleChildListIds))
                 .toList();
-        return new UserListItemsWithState(
-                items,
-                stateResult.watchedPercentageByListId().getOrDefault(listId, 0.0));
+        return new UserListItemSnapshot(items, entities);
+    }
+
+    @Override
+    public UserListContentStateResult resolveWatchStatusesForFilter(
+            UUID viewerId,
+            UserListItemSnapshot snapshot,
+            Set<UUID> candidateItemIds,
+            WatchStatus requiredWatchStatusFilter) {
+        if (snapshot == null || snapshot.entities().isEmpty()) {
+            return new UserListContentStateResult(Map.of(), Map.of());
+        }
+        Set<UUID> candidates = candidateItemIds == null ? Set.of() : candidateItemIds;
+        List<UserListItem> relevantEntities = snapshot.entities();
+        if (requiredWatchStatusFilter == null || candidates.isEmpty()) {
+            return new UserListContentStateResult(
+                    Map.of(),
+                    userListContentStateService.resolveWatchedPercentages(viewerId, relevantEntities));
+        }
+        return userListContentStateService.resolve(
+                viewerId, relevantEntities, Set.of(), candidates, requiredWatchStatusFilter);
+    }
+
+    @Override
+    public UserListContentStateResult resolvePageState(
+            UUID viewerId,
+            UserListItemSnapshot snapshot,
+            Set<UUID> pageItemIds,
+            boolean includeWatchedPercentage) {
+        if (snapshot == null || snapshot.entities().isEmpty()) {
+            return new UserListContentStateResult(Map.of(), Map.of());
+        }
+        Set<UUID> requestedPageIds = pageItemIds == null ? Set.of() : pageItemIds;
+        if (!includeWatchedPercentage && requestedPageIds.isEmpty()) {
+            return new UserListContentStateResult(Map.of(), Map.of());
+        }
+        List<UserListItem> targetEntities = includeWatchedPercentage
+                ? snapshot.entities()
+                : snapshot.entities().stream()
+                        .filter(item -> item.getId() != null && requestedPageIds.contains(item.getId()))
+                        .toList();
+        if (targetEntities.isEmpty()) {
+            return new UserListContentStateResult(Map.of(), Map.of());
+        }
+        return userListContentStateService.resolve(viewerId, targetEntities, requestedPageIds, Set.of(), null);
     }
 
     private UserListItemResponseDTO toVisibilityScopedResponseDto(
@@ -159,7 +216,10 @@ public class UserListItemServiceImpl implements UserListItemService {
 
     @Override
     public double getWatchedPercentage(UUID listId, UUID viewerId) {
-        return getItemsWithState(viewerId, listId).watchedPercentage();
+        List<UserListItem> entities = userListItemRepository
+                .findByUserListIdWithContentAndChildListOrderByPositionAsc(listId);
+        return userListContentStateService.resolveWatchedPercentages(viewerId, entities)
+                .getOrDefault(listId, 0.0);
     }
 
     @Override
@@ -196,10 +256,9 @@ public class UserListItemServiceImpl implements UserListItemService {
         if (listIds.isEmpty()) {
             return Map.of();
         }
-
         List<UserListItem> allItems = userListItemRepository
                 .findAllContentItemsByUserListIdInOrderByPosition(listIds);
-        return userListContentStateService.resolve(viewerId, allItems).watchedPercentageByListId();
+        return userListContentStateService.resolveWatchedPercentages(viewerId, allItems);
     }
 
     @Override

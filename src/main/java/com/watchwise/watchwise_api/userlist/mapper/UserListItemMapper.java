@@ -14,6 +14,7 @@ import org.mapstruct.ReportingPolicy;
 public interface UserListItemMapper {
 
     @Mapping(target = "contentState", ignore = true)
+    @Mapping(target = "withContentState", ignore = true)
     @Mapping(target = "customPosterUrl", ignore = true)
     @Mapping(target = "withCustomPosterUrl", ignore = true)
     @Mapping(target = "episodeAverageRating", ignore = true)

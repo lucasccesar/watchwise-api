@@ -31,8 +31,9 @@ import com.watchwise.watchwise_api.userlist.dto.UserListItemScope;
 import com.watchwise.watchwise_api.userlist.entity.UserList;
 import com.watchwise.watchwise_api.userlist.entity.UserListVisibility;
 import com.watchwise.watchwise_api.userlist.repository.UserListRepository;
+import com.watchwise.watchwise_api.userlist.service.UserListContentStateResult;
 import com.watchwise.watchwise_api.userlist.service.UserListItemService;
-import com.watchwise.watchwise_api.userlist.service.UserListItemsWithState;
+import com.watchwise.watchwise_api.userlist.service.UserListItemSnapshot;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -60,7 +61,9 @@ import java.util.stream.IntStream;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyCollection;
+import static org.mockito.ArgumentMatchers.anySet;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
@@ -147,7 +150,9 @@ class UserListItemPageReaderImplTest {
         assertThat(result.commentsCount()).isEqualTo(4);
         assertThat(result.totalRuntimeMinutes()).isEqualTo(90);
         assertThat(result.rank()).isEqualTo(3);
-        verify(userListItemService).getItemsWithState(viewerId, listId);
+        verify(userListItemService).loadItemSnapshot(viewerId, listId);
+        verify(userListItemService).resolvePageState(
+                eq(viewerId), any(UserListItemSnapshot.class), eq(Set.of(items.get(30).id())), eq(true));
     }
 
     @Test
@@ -273,7 +278,7 @@ class UserListItemPageReaderImplTest {
         assertThatThrownBy(() -> reader.read(request(null, null, "episodeAvgRating", null, null, null, null)))
                 .isInstanceOf(ForbiddenException.class)
                 .hasMessage("The list owner's episode ratings are private");
-        verify(userListItemService, never()).getItemsWithState(any(), any());
+        verify(userListItemService, never()).loadItemSnapshot(any(), any());
     }
 
     @ParameterizedTest
@@ -419,7 +424,8 @@ class UserListItemPageReaderImplTest {
     }
 
     @Test
-    void shouldRejectPrivateListForThirdPartyAndAllowItsOwner() {
+    @DisplayName("[read] Should Reject Third Parties And Allow The Owner - When The List Is Private")
+    void shouldRejectThirdPartiesAndAllowTheOwnerWhenTheListIsPrivate() {
         list.setVisibility(UserListVisibility.PRIVATE);
         owner.setIsProfilePublic(false);
         when(userListRepository.findByIdWithUser(listId)).thenReturn(Optional.of(list));
@@ -428,8 +434,7 @@ class UserListItemPageReaderImplTest {
         verifyNoInteractions(userListItemService, diaryEntryRepository, contentRatingRepository);
 
         UserListItemResponseDTO entry = sortableItem(ContentType.SERIES, 1, 1, 50);
-        when(userListItemService.getItemsWithState(ownerId, listId))
-                .thenReturn(new UserListItemsWithState(List.of(entry), 0));
+        stubListItems(ownerId, List.of(entry), 0.0);
         UserListItemPage ownerPage = reader.read(new UserListItemPageRequest(
                 ownerId, listId, null, null, "position", "asc", null, 1, 1, UserListItemPageMode.VISUAL));
         assertThat(ownerPage.items()).containsExactly(entry);
@@ -533,10 +538,47 @@ class UserListItemPageReaderImplTest {
         return result;
     }
 
+    @Test
+    @DisplayName("[read] Should Narrow Watch Status Candidates By Type And Genre Before Resolving Statuses - When Combined Filters Are Used")
+    void shouldNarrowWatchStatusCandidatesByTypeAndGenreBeforeResolvingStatusesWhenCombinedFiltersAreUsed() {
+        UserListItemResponseDTO matchingMovie = item(ContentType.MOVIE, 1, List.of("Drama"), WatchStatus.WATCHED);
+        UserListItemResponseDTO wrongGenreMovie = item(ContentType.MOVIE, 2, List.of("Comedy"), WatchStatus.WATCHED);
+        UserListItemResponseDTO wrongTypeSeries = item(ContentType.SERIES, 3, List.of("Drama"), WatchStatus.WATCHED);
+        stubListRead(List.of(matchingMovie, wrongGenreMovie, wrongTypeSeries), 100.0);
+
+        UserListItemPage result = reader.read(request(
+                ContentType.MOVIE, "Drama", "position", "asc", WatchStatus.WATCHED, 1, 30));
+
+        assertThat(result.items()).containsExactly(matchingMovie);
+        verify(userListItemService).resolveWatchStatusesForFilter(
+                eq(viewerId), any(UserListItemSnapshot.class), eq(Set.of(matchingMovie.id())), eq(WatchStatus.WATCHED));
+        verify(userListItemService).resolvePageState(
+                eq(viewerId), any(UserListItemSnapshot.class), eq(Set.of(matchingMovie.id())), eq(false));
+    }
+
     private void stubListRead(List<UserListItemResponseDTO> items, double watchedPercentage) {
         when(userListRepository.findByIdWithUser(listId)).thenReturn(Optional.of(list));
-        when(userListItemService.getItemsWithState(viewerId, listId))
-                .thenReturn(new UserListItemsWithState(items, watchedPercentage));
+        stubListItems(viewerId, items, watchedPercentage);
+    }
+
+    private void stubListItems(UUID viewer, List<UserListItemResponseDTO> items, double percentage) {
+        var snapshot = UserListItemSnapshot.ofItems(items.stream()
+                .map(item -> item.withContentState(null))
+                .toList());
+        when(userListItemService.loadItemSnapshot(viewer, listId)).thenReturn(snapshot);
+        lenient().when(userListItemService.resolveWatchStatusesForFilter(
+                eq(viewer), eq(snapshot), anySet(), any(WatchStatus.class)))
+                .thenAnswer(call -> stateFor(items, call.getArgument(2), percentage));
+        lenient().when(userListItemService.resolvePageState(eq(viewer), eq(snapshot), anySet(), anyBoolean()))
+                .thenAnswer(call -> stateFor(items, call.getArgument(2), percentage));
+    }
+
+    private UserListContentStateResult stateFor(
+            List<UserListItemResponseDTO> items, Set<UUID> ids, double percentage) {
+        Map<UUID, ContentStateDTO> state = items.stream()
+                .filter(item -> ids.contains(item.id()) && item.contentState() != null)
+                .collect(Collectors.toMap(UserListItemResponseDTO::id, UserListItemResponseDTO::contentState));
+        return new UserListContentStateResult(state, Map.of(listId, percentage));
     }
 
     private UserListItemPageRequest request(ContentType type, String genre, String sortBy, String sortDirection,

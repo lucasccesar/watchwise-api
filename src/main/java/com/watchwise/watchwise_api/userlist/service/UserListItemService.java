@@ -2,6 +2,7 @@ package com.watchwise.watchwise_api.userlist.service;
 
 import com.watchwise.watchwise_api.content.dto.ContentRefDTO;
 import com.watchwise.watchwise_api.content.dto.ContentRefCreationDTO;
+import com.watchwise.watchwise_api.content.dto.WatchStatus;
 import com.watchwise.watchwise_api.userlist.dto.UserListItemBulkCreationDTO;
 import com.watchwise.watchwise_api.userlist.dto.UserListItemCreationDTO;
 import com.watchwise.watchwise_api.userlist.dto.UserListItemPatchDTO;
@@ -21,6 +22,20 @@ public interface UserListItemService {
     List<UserListItemResponseDTO> getItems(UUID viewerId, UUID listId);
 
     UserListItemsWithState getItemsWithState(UUID viewerId, UUID listId);
+
+    UserListItemSnapshot loadItemSnapshot(UUID viewerId, UUID listId);
+
+    UserListContentStateResult resolveWatchStatusesForFilter(
+            UUID viewerId,
+            UserListItemSnapshot snapshot,
+            Set<UUID> candidateItemIds,
+            WatchStatus requiredWatchStatusFilter);
+
+    UserListContentStateResult resolvePageState(
+            UUID viewerId,
+            UserListItemSnapshot snapshot,
+            Set<UUID> pageItemIds,
+            boolean includeWatchedPercentage);
 
     List<ContentRefDTO> getPreviewItems(UUID listId);
 

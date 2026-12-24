@@ -12,6 +12,8 @@ import com.watchwise.watchwise_api.common.transaction.UserListStructureLock;
 import com.watchwise.watchwise_api.content.dto.ContentRefCreationDTO;
 import com.watchwise.watchwise_api.content.dto.ContentRefDTO;
 import com.watchwise.watchwise_api.content.dto.ContentStateDTO;
+import com.watchwise.watchwise_api.content.dto.ReleaseStatus;
+import com.watchwise.watchwise_api.content.dto.WatchStatus;
 import com.watchwise.watchwise_api.content.entity.Content;
 import com.watchwise.watchwise_api.content.entity.ContentType;
 import com.watchwise.watchwise_api.content.repository.ContentRepository;
@@ -36,6 +38,7 @@ import com.watchwise.watchwise_api.userlist.repository.UserListItemRepository;
 import com.watchwise.watchwise_api.userlist.repository.UserListRepository;
 import com.watchwise.watchwise_api.userlist.service.UserListContentStateResult;
 import com.watchwise.watchwise_api.userlist.service.UserListContentStateService;
+import com.watchwise.watchwise_api.userlist.service.UserListItemSnapshot;
 import com.watchwise.watchwise_api.userlist.service.UserListItemsWithState;
 import jakarta.persistence.EntityManager;
 import org.junit.jupiter.api.BeforeEach;
@@ -512,6 +515,51 @@ class UserListItemServiceImplTest {
         verifyNoInteractions(userListItemRepository);
     }
 
+    @Test
+    @DisplayName("[resolvePageState] Should Pass Only Selected Page Item IDs To Content State Service - When Resolving A Page Snapshot")
+    void shouldPassOnlySelectedPageItemIdsToContentStateServiceWhenResolvingAPageSnapshot() {
+        UserListItem firstItem = buildContentItem(scifi, fightClub, 1);
+        UserListItem secondItem = buildContentItem(scifi, buildContent("101", ContentType.MOVIE), 2);
+        when(userListItemRepository.findByUserListIdWithContentAndChildListOrderByPositionAsc(listId))
+                .thenReturn(List.of(firstItem, secondItem));
+        when(userContentPosterService.findByUserAndContentIds(eq(lucasId), anyCollection()))
+                .thenReturn(Map.of());
+        UserListItemSnapshot snapshot = userListItemService.loadItemSnapshot(lucasId, listId);
+        ContentStateDTO pageState = new ContentStateDTO(WatchStatus.WATCHED, ReleaseStatus.RELEASED, null, null, null);
+        when(userListContentStateService.resolve(
+                lucasId, List.of(firstItem, secondItem), Set.of(firstItem.getId()), Set.of(), null))
+                .thenReturn(new UserListContentStateResult(Map.of(firstItem.getId(), pageState), Map.of(listId, 50.0)));
+
+        UserListContentStateResult result = userListItemService.resolvePageState(
+                lucasId, snapshot, Set.of(firstItem.getId()), true);
+
+        verify(userListItemRepository).findByUserListIdWithContentAndChildListOrderByPositionAsc(listId);
+
+        assertThat(snapshot.items()).extracting(UserListItemResponseDTO::contentState).containsOnlyNulls();
+        assertThat(result.stateByItemId()).containsEntry(firstItem.getId(), pageState);
+        assertThat(result.watchedPercentageByListId()).containsEntry(listId, 50.0);
+        verify(userListContentStateService).resolve(
+                lucasId, List.of(firstItem, secondItem), Set.of(firstItem.getId()), Set.of(), null);
+    }
+
+    @Test
+    @DisplayName("[resolvePageState] Should Scope Entities To Page Items Only - When Watched Percentage Is Already Resolved")
+    void shouldScopeEntitiesToPageItemsOnlyWhenWatchedPercentageIsAlreadyResolved() {
+        UserListItem firstItem = buildContentItem(scifi, fightClub, 1);
+        UserListItem secondItem = buildContentItem(scifi, buildContent("101", ContentType.MOVIE), 2);
+        when(userListItemRepository.findByUserListIdWithContentAndChildListOrderByPositionAsc(listId))
+                .thenReturn(List.of(firstItem, secondItem));
+        when(userContentPosterService.findByUserAndContentIds(eq(lucasId), anyCollection()))
+                .thenReturn(Map.of());
+        UserListItemSnapshot snapshot = userListItemService.loadItemSnapshot(lucasId, listId);
+        when(userListContentStateService.resolve(lucasId, List.of(firstItem), Set.of(firstItem.getId()), Set.of(), null))
+                .thenReturn(new UserListContentStateResult(Map.of(), Map.of()));
+
+        userListItemService.resolvePageState(lucasId, snapshot, Set.of(firstItem.getId()), false);
+
+        verify(userListContentStateService).resolve(lucasId, List.of(firstItem), Set.of(firstItem.getId()), Set.of(), null);
+    }
+
     // ---------- getWatchedPercentage / getWatchedPercentagesByListIds ----------
 
     @Test
@@ -523,22 +571,22 @@ class UserListItemServiceImplTest {
         double result = userListItemService.getWatchedPercentage(listId, lucasId);
 
         assertThat(result).isEqualTo(0.0);
-        verify(userListContentStateService).resolve(lucasId, List.of());
+        verify(userListContentStateService).resolveWatchedPercentages(lucasId, List.of());
     }
 
     @Test
-    @DisplayName("[getWatchedPercentage] Should Use Batched Content State - When List Has Content Items")
-    void shouldUseBatchedContentStateWhenListHasContentItems() {
+    @DisplayName("[getWatchedPercentage] Should Use The Lightweight Percentage Batch - When List Has Content Items")
+    void shouldUseTheLightweightPercentageBatchWhenListHasContentItems() {
         UserListItem item = buildContentItem(scifi, fightClub, 1);
         when(userListItemRepository.findByUserListIdWithContentAndChildListOrderByPositionAsc(listId))
                 .thenReturn(List.of(item));
-        when(userListContentStateService.resolve(lucasId, List.of(item)))
-                .thenReturn(new UserListContentStateResult(Map.of(), Map.of(listId, 25.0)));
+        when(userListContentStateService.resolveWatchedPercentages(lucasId, List.of(item)))
+                .thenReturn(Map.of(listId, 25.0));
 
         double result = userListItemService.getWatchedPercentage(listId, lucasId);
 
         assertThat(result).isEqualTo(25.0);
-        verify(userListContentStateService).resolve(lucasId, List.of(item));
+        verify(userListContentStateService).resolveWatchedPercentages(lucasId, List.of(item));
         verify(userListItemRepository, never()).countContentItemsByUserListIdIn(any());
     }
 
@@ -552,13 +600,13 @@ class UserListItemServiceImplTest {
                 buildContentItem(scifi, buildContent("4", ContentType.MOVIE), 4));
         when(userListItemRepository.findByUserListIdWithContentAndChildListOrderByPositionAsc(listId))
                 .thenReturn(items);
-        when(userListContentStateService.resolve(lucasId, items))
-                .thenReturn(new UserListContentStateResult(Map.of(), Map.of(listId, 25.0)));
+        when(userListContentStateService.resolveWatchedPercentages(lucasId, items))
+                .thenReturn(Map.of(listId, 25.0));
 
         double result = userListItemService.getWatchedPercentage(listId, lucasId);
 
         assertThat(result).isEqualTo(25.0);
-        verify(userListContentStateService).resolve(lucasId, items);
+        verify(userListContentStateService).resolveWatchedPercentages(lucasId, items);
     }
 
     @Test
@@ -569,13 +617,13 @@ class UserListItemServiceImplTest {
                 buildContentItem(scifi, buildContent("2", ContentType.MOVIE), 2));
         when(userListItemRepository.findByUserListIdWithContentAndChildListOrderByPositionAsc(listId))
                 .thenReturn(items);
-        when(userListContentStateService.resolve(lucasId, items))
-                .thenReturn(new UserListContentStateResult(Map.of(), Map.of(listId, 100.0)));
+        when(userListContentStateService.resolveWatchedPercentages(lucasId, items))
+                .thenReturn(Map.of(listId, 100.0));
 
         double result = userListItemService.getWatchedPercentage(listId, lucasId);
 
         assertThat(result).isEqualTo(100.0);
-        verify(userListContentStateService).resolve(lucasId, items);
+        verify(userListContentStateService).resolveWatchedPercentages(lucasId, items);
     }
 
     @Test
@@ -587,13 +635,13 @@ class UserListItemServiceImplTest {
                 buildContentItem(scifi, buildContent("3", ContentType.MOVIE), 3));
         when(userListItemRepository.findByUserListIdWithContentAndChildListOrderByPositionAsc(listId))
                 .thenReturn(items);
-        when(userListContentStateService.resolve(lucasId, items))
-                .thenReturn(new UserListContentStateResult(Map.of(), Map.of(listId, 0.0)));
+        when(userListContentStateService.resolveWatchedPercentages(lucasId, items))
+                .thenReturn(Map.of(listId, 0.0));
 
         double result = userListItemService.getWatchedPercentage(listId, lucasId);
 
         assertThat(result).isEqualTo(0.0);
-        verify(userListContentStateService).resolve(lucasId, items);
+        verify(userListContentStateService).resolveWatchedPercentages(lucasId, items);
     }
 
     @Test
@@ -609,14 +657,14 @@ class UserListItemServiceImplTest {
                 buildContentItem(buildUserList(otherListId, lucas, "Other", UserListVisibility.PUBLIC), buildContent("6", ContentType.MOVIE), 2));
         when(userListItemRepository.findAllContentItemsByUserListIdInOrderByPosition(List.of(listId, otherListId)))
                 .thenReturn(items);
-        when(userListContentStateService.resolve(lucasId, items))
-                .thenReturn(new UserListContentStateResult(Map.of(), Map.of(listId, 25.0, otherListId, 100.0)));
+        when(userListContentStateService.resolveWatchedPercentages(lucasId, items))
+                .thenReturn(Map.of(listId, 25.0, otherListId, 100.0));
 
         Map<UUID, Double> result = userListItemService.getWatchedPercentagesByListIds(List.of(listId, otherListId), lucasId);
 
         assertThat(result.get(listId)).isEqualTo(25.0);
         assertThat(result.get(otherListId)).isEqualTo(100.0);
-        verify(userListContentStateService).resolve(lucasId, items);
+        verify(userListContentStateService).resolveWatchedPercentages(lucasId, items);
     }
 
     @Test
