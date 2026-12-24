@@ -8,7 +8,9 @@ import com.watchwise.watchwise_api.common.tmdb.TmdbClient;
 import com.watchwise.watchwise_api.common.tmdb.TmdbEpisodeFullDetails;
 import com.watchwise.watchwise_api.common.tmdb.TmdbLookupResult;
 import com.watchwise.watchwise_api.common.tmdb.TmdbMovieFullDetails;
+import com.watchwise.watchwise_api.common.tmdb.TmdbMovieScheduleDetails;
 import com.watchwise.watchwise_api.common.tmdb.TmdbSeasonFullDetails;
+import com.watchwise.watchwise_api.common.tmdb.TmdbTvDisplayDetails;
 import com.watchwise.watchwise_api.common.tmdb.TmdbTvFullDetails;
 import com.watchwise.watchwise_api.content.entity.Content;
 import com.watchwise.watchwise_api.content.entity.ContentType;
@@ -274,6 +276,13 @@ class UserListControllerIntegrationTest {
                         null, null, null, null, null, null, List.of(), null, null)));
         lenient().when(tmdbClient.getCardMetadata(any(), any()))
                 .thenReturn(new TmdbLookupResult.Unavailable<>());
+        lenient().when(tmdbClient.getMovieScheduleDetails(any(), any()))
+                .thenReturn(new TmdbLookupResult.Found<>(new TmdbMovieScheduleDetails(null, null, null, null)));
+        lenient().when(tmdbClient.getTvDisplayDetails(any(), any()))
+                .thenReturn(new TmdbLookupResult.Found<>(new TmdbTvDisplayDetails(null, null, null, null, null)));
+        lenient().when(tmdbClient.getSeasonEpisodeDetails(any(), any(), any()))
+                .thenReturn(new TmdbLookupResult.Found<>(new TmdbSeasonFullDetails(
+                        null, null, null, null, null, null, List.of(), null, null)));
     }
 
     private record RegisteredUser(UUID id, Cookie accessToken, Cookie csrfToken) {
@@ -1013,9 +1022,9 @@ class UserListControllerIntegrationTest {
                 .andExpect(jsonPath("$.items[1].content.tmdbId").value("1399"))
                 .andExpect(jsonPath("$.items[2].content.tmdbId").value("550"));
 
-        verify(tmdbClient, times(1)).getTvFullDetails(eq("999"), any());
-        verify(tmdbClient, times(1)).getTvFullDetails(eq("1399"), any());
-        verify(tmdbClient, times(1)).getMovieFullDetails(eq("550"), any());
+        verify(tmdbClient, times(1)).getTvDisplayDetails(eq("999"), any());
+        verify(tmdbClient, times(1)).getTvDisplayDetails(eq("1399"), any());
+        verify(tmdbClient, times(1)).getMovieScheduleDetails(eq("550"), any());
     }
 
     @Test

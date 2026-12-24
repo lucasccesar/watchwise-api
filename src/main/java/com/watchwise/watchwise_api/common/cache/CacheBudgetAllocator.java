@@ -20,6 +20,7 @@ public final class CacheBudgetAllocator {
             "tmdbPersonAggregateCache",
             "tmdbPersonDetailsCache",
             "tmdbMovieReleaseDatesCache",
+            "tmdbMovieScheduleDetailsCache",
             "tmdbCalendarSeasonDetailsCache",
             "tmdbMovieSearchCache",
             "tmdbTvSearchCache",

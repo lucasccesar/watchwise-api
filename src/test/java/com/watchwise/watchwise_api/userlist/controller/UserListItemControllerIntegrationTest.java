@@ -11,7 +11,10 @@ import com.watchwise.watchwise_api.common.tmdb.TmdbEpisodeFullDetails;
 import com.watchwise.watchwise_api.common.tmdb.TmdbGenre;
 import com.watchwise.watchwise_api.common.tmdb.TmdbLookupResult;
 import com.watchwise.watchwise_api.common.tmdb.TmdbMovieFullDetails;
+import com.watchwise.watchwise_api.common.tmdb.TmdbMovieScheduleDetails;
 import com.watchwise.watchwise_api.common.tmdb.TmdbProductionCountry;
+import com.watchwise.watchwise_api.common.tmdb.TmdbSeasonFullDetails;
+import com.watchwise.watchwise_api.common.tmdb.TmdbTvDisplayDetails;
 import com.watchwise.watchwise_api.common.tmdb.TmdbTvFullDetails;
 import com.watchwise.watchwise_api.content.dto.ContentRefCreationDTO;
 import com.watchwise.watchwise_api.content.entity.Content;
@@ -167,6 +170,13 @@ class UserListItemControllerIntegrationTest {
         lenient().when(tmdbClient.getEpisodeFullDetails(any(), any(), any(), any()))
                 .thenReturn(new TmdbLookupResult.Found<>(new TmdbEpisodeFullDetails(
                         null, null, null, null, null, null, null, null, null)));
+        lenient().when(tmdbClient.getMovieScheduleDetails(any(), any()))
+                .thenReturn(new TmdbLookupResult.Found<>(new TmdbMovieScheduleDetails(null, null, null, null)));
+        lenient().when(tmdbClient.getTvDisplayDetails(any(), any()))
+                .thenReturn(new TmdbLookupResult.Found<>(new TmdbTvDisplayDetails(null, null, null, null, null)));
+        lenient().when(tmdbClient.getSeasonEpisodeDetails(any(), any(), any()))
+                .thenReturn(new TmdbLookupResult.Found<>(new TmdbSeasonFullDetails(
+                        null, null, null, null, null, null, List.of(), null, null)));
     }
 
     private record RegisteredUser(UUID id, Cookie accessToken, Cookie csrfToken) {

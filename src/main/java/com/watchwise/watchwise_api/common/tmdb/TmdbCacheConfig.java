@@ -113,6 +113,13 @@ public class TmdbCacheConfig {
     }
 
     @Bean
+    public Cache<String, TmdbLookupResult<TmdbMovieScheduleDetails>> tmdbMovieScheduleDetailsCache(
+            @Value("${app.tmdb.calendar-schedule-cache-ttl-hours}") long ttlHours,
+            @Value("${app.tmdb.calendar-schedule-cache-maximum-size}") long maximumSize) {
+        return cacheFactory.metadata("tmdbMovieScheduleDetailsCache", Duration.ofHours(ttlHours), maximumSize);
+    }
+
+    @Bean
     public Cache<String, TmdbLookupResult<TmdbSeasonFullDetails>> tmdbCalendarSeasonDetailsCache(
             @Value("${app.tmdb.calendar-schedule-cache-ttl-hours}") long ttlHours,
             @Value("${app.tmdb.calendar-schedule-cache-maximum-size}") long maximumSize) {

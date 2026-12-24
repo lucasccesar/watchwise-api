@@ -1,5 +1,6 @@
 package com.watchwise.watchwise_api.common.cache;
 
+import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 import java.util.Map;
@@ -9,30 +10,33 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class CacheBudgetAllocatorTest {
     @Test
-    void partitionsMetadataAndMediaWithoutMultiplyingTheTotal() {
+    @DisplayName("[allocate] Should Partition Metadata And Media - When The Total Budget Is Fixed")
+    void shouldPartitionMetadataAndMediaWhenTheTotalBudgetIsFixed() {
         var properties = new CacheMemoryProperties(CacheMemoryProperties.Mode.WEIGHTED,
                 1000L, 200L, Map.of());
 
         Map<String, Long> budgets = new CacheBudgetAllocator().allocate(properties);
 
-        assertThat(budgets).hasSize(22);
+        assertThat(budgets).hasSize(23);
         assertThat(budgets.get(CacheBudgetAllocator.MEDIA_CACHE)).isEqualTo(200L);
-        assertThat(budgets.get("tmdbMovieSearchCache")).isEqualTo(38L);
-        assertThat(budgets.get("tmdbTvContentRatingsCache")).isEqualTo(38L);
-        assertThat(budgets.values().stream().mapToLong(Long::longValue).sum()).isEqualTo(998L);
+        assertThat(budgets.get("tmdbMovieSearchCache")).isEqualTo(36L);
+        assertThat(budgets.get("tmdbTvContentRatingsCache")).isEqualTo(36L);
+        assertThat(budgets.get("tmdbMovieScheduleDetailsCache")).isEqualTo(36L);
+        assertThat(budgets.values().stream().mapToLong(Long::longValue).sum()).isEqualTo(992L);
     }
 
     @Test
-    void keepsDivisionRemainderUnallocatedAndHonorsUnequalShares() {
+    @DisplayName("[allocate] Should Keep The Remainder Unallocated - When Shares Are Unequal")
+    void shouldKeepTheRemainderUnallocatedWhenSharesAreUnequal() {
         var properties = new CacheMemoryProperties(CacheMemoryProperties.Mode.WEIGHTED,
                 1003L, 201L, Map.of("tmdbMovieSearchCache", 2));
 
         Map<String, Long> budgets = new CacheBudgetAllocator().allocate(properties);
 
         assertThat(budgets.get("dailyGameMedia")).isEqualTo(201L);
-        assertThat(budgets.get("tmdbMovieSearchCache")).isEqualTo(72L);
-        assertThat(budgets.get("tmdbTvContentRatingsCache")).isEqualTo(36L);
-        assertThat(budgets.values().stream().mapToLong(Long::longValue).sum()).isEqualTo(993L);
+        assertThat(budgets.get("tmdbMovieSearchCache")).isEqualTo(69L);
+        assertThat(budgets.get("tmdbTvContentRatingsCache")).isEqualTo(34L);
+        assertThat(budgets.values().stream().mapToLong(Long::longValue).sum()).isEqualTo(984L);
     }
 
     @Test

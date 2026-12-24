@@ -985,4 +985,88 @@ class TmdbClientTest {
                 new TmdbNetwork(174, "AMC", "/amc.png", "US"));
         mockServer.verify();
     }
+
+    @Test
+    @DisplayName("[getMovieScheduleDetails] Should Fetch Release Dates Only And Warm Card Metadata Cache - When Full Details Are Not Cached")
+    void shouldFetchReleaseDatesOnlyAndWarmCardMetadataCacheWhenFullDetailsAreNotCached() {
+        mockServer.expect(requestTo(
+                        "https://api.themoviedb.org/3/movie/550?append_to_response=release_dates&language=pt-BR"))
+                .andRespond(withSuccess("""
+                        {"id":550,"title":"Clube da Luta","poster_path":"/poster.jpg","backdrop_path":"/backdrop.jpg",
+                         "release_date":"1999-10-15","runtime":139,"status":"Released","vote_average":8.4,
+                         "genres":[{"id":18,"name":"Drama"}],
+                         "release_dates":{"results":[{"iso_3166_1":"BR","release_dates":[{"release_date":"1999-10-29T00:00:00.000Z","type":3}]}]}}
+                        """, MediaType.APPLICATION_JSON));
+
+        var remote = tmdbClient.getMovieScheduleDetails("550", "pt-BR");
+        var cached = tmdbClient.getMovieScheduleDetails("550", "pt-BR");
+        var card = tmdbClient.getCardMetadata(
+                new TmdbCardMetadataKey(TmdbCardMetadataKey.Type.MOVIE, "550", null, null, null), "pt-BR");
+
+        assertThat(remote).isInstanceOfSatisfying(TmdbLookupResult.Found.class, found -> {
+            assertThat(found.origin()).isEqualTo(TmdbLookupOrigin.REMOTE);
+            TmdbMovieScheduleDetails details = (TmdbMovieScheduleDetails) found.value();
+            assertThat(details.status()).isEqualTo("Released");
+            assertThat(details.releaseDates().results()).hasSize(1);
+        });
+        assertThat(cached).isInstanceOfSatisfying(TmdbLookupResult.Found.class,
+                found -> assertThat(found.origin()).isEqualTo(TmdbLookupOrigin.CACHE));
+        assertThat(card).isInstanceOfSatisfying(TmdbLookupResult.Found.class, found -> {
+            assertThat(found.origin()).isEqualTo(TmdbLookupOrigin.CACHE);
+            TmdbCardMetadata metadata = (TmdbCardMetadata) found.value();
+            assertThat(metadata.title()).isEqualTo("Clube da Luta");
+            assertThat(metadata.backdropPath()).isEqualTo("/backdrop.jpg");
+            assertThat(metadata.voteAverage()).isEqualTo(8.4);
+        });
+        mockServer.verify();
+    }
+
+    @Test
+    @DisplayName("[getMovieScheduleDetails] Should Reuse Cached Full Details Without HTTP - When Full Details Are Already Cached")
+    void shouldReuseCachedFullDetailsWithoutHttpWhenFullDetailsAreAlreadyCached() {
+        mockServer.expect(requestTo(startsWith("https://api.themoviedb.org/3/movie/550?")))
+                .andExpect(queryParam("append_to_response",
+                        "credits,watch/providers,alternative_titles,videos,external_ids,release_dates"))
+                .andExpect(queryParam("language", "en-US"))
+                .andRespond(withSuccess("""
+                        {"id":550,"title":"Fight Club","status":"Released",
+                         "release_dates":{"results":[{"iso_3166_1":"US","release_dates":[{"release_date":"1999-10-15T00:00:00.000Z","type":3}]}]}}
+                        """, MediaType.APPLICATION_JSON));
+
+        tmdbClient.getMovieFullDetails("550", "en-US");
+        var schedule = tmdbClient.getMovieScheduleDetails("550", "en-US");
+
+        assertThat(schedule).isInstanceOfSatisfying(TmdbLookupResult.Found.class, found -> {
+            assertThat(found.origin()).isEqualTo(TmdbLookupOrigin.CACHE);
+            assertThat(((TmdbMovieScheduleDetails) found.value()).title()).isEqualTo("Fight Club");
+        });
+        mockServer.verify();
+    }
+
+    @Test
+    @DisplayName("[getCalendarSeasonDetails] Should Warm Episode Card Metadata Cache - When Season Includes Regular Episodes")
+    void shouldWarmEpisodeCardMetadataCacheWhenSeasonIncludesRegularEpisodes() {
+        mockServer.expect(requestTo("https://api.themoviedb.org/3/tv/1396/season/1?language=pt-BR"))
+                .andRespond(withSuccess("""
+                        {"id":3572,"name":"Temporada 1","poster_path":"/s1.jpg","air_date":"2008-01-20","season_number":1,
+                         "vote_average":8.2,"episodes":[
+                           {"episode_number":1,"season_number":1,"name":"Piloto","air_date":"2008-01-20","runtime":58,
+                            "still_path":"/ep1.jpg","vote_average":8.5}]}
+                        """, MediaType.APPLICATION_JSON));
+
+        tmdbClient.getCalendarSeasonDetails("1396", 1, "pt-BR");
+        var episodeCard = tmdbClient.getCardMetadata(
+                new TmdbCardMetadataKey(TmdbCardMetadataKey.Type.EPISODE, null, "1396", 1, 1), "pt-BR");
+
+        assertThat(episodeCard).isInstanceOfSatisfying(TmdbLookupResult.Found.class, found -> {
+            assertThat(found.origin()).isEqualTo(TmdbLookupOrigin.CACHE);
+            TmdbCardMetadata metadata = (TmdbCardMetadata) found.value();
+            assertThat(metadata.title()).isEqualTo("Piloto");
+            assertThat(metadata.posterPath()).isEqualTo("/ep1.jpg");
+            assertThat(metadata.releaseDate()).isEqualTo("2008-01-20");
+            assertThat(metadata.runtimeMinutes()).isEqualTo(58);
+            assertThat(metadata.voteAverage()).isEqualTo(8.5);
+        });
+        mockServer.verify();
+    }
 }

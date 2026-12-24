@@ -13,6 +13,8 @@ public interface ContentScheduleReader {
 
     ContentScheduleLookup readSeries(String seriesTmdbId, String region, String language);
 
+    ContentScheduleLookup readSeriesSummary(String seriesTmdbId, String language);
+
     ContentScheduleLookup readCalendarSeason(String seriesTmdbId, Integer seasonNumber, String region, String language);
 
     ContentScheduleLookup readCalendarSeasonFresh(

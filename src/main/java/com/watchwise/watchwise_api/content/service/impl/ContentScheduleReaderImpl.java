@@ -5,17 +5,19 @@ import com.watchwise.watchwise_api.common.tmdb.TmdbClient;
 import com.watchwise.watchwise_api.common.tmdb.TmdbEpisodeSummary;
 import com.watchwise.watchwise_api.common.tmdb.TmdbLookupOrigin;
 import com.watchwise.watchwise_api.common.tmdb.TmdbLookupResult;
-import com.watchwise.watchwise_api.common.tmdb.TmdbMovieFullDetails;
+import com.watchwise.watchwise_api.common.tmdb.TmdbMovieScheduleDetails;
 import com.watchwise.watchwise_api.common.tmdb.TmdbMovieReleaseDates;
 import com.watchwise.watchwise_api.common.tmdb.TmdbNetwork;
 import com.watchwise.watchwise_api.common.tmdb.TmdbSeasonFullDetails;
 import com.watchwise.watchwise_api.common.tmdb.TmdbSeasonSummary;
+import com.watchwise.watchwise_api.common.tmdb.TmdbTvDisplayDetails;
 import com.watchwise.watchwise_api.common.tmdb.TmdbTvFullDetails;
 import com.watchwise.watchwise_api.content.service.ContentSchedule;
 import com.watchwise.watchwise_api.content.service.ContentScheduleEpisode;
 import com.watchwise.watchwise_api.content.service.ContentScheduleKey;
 import com.watchwise.watchwise_api.content.service.ContentScheduleLookup;
 import com.watchwise.watchwise_api.content.service.ContentScheduleReader;
+import java.util.function.Function;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.stereotype.Service;
 
@@ -46,8 +48,8 @@ public class ContentScheduleReaderImpl implements ContentScheduleReader {
 
     @Override
     public ContentScheduleLookup readMovie(String tmdbId, String region, String language) {
-        TmdbLookupResult<TmdbMovieFullDetails> detailsLookup = tmdbClient.getMovieFullDetails(tmdbId, language);
-        if (!(detailsLookup instanceof TmdbLookupResult.Found<TmdbMovieFullDetails> details)
+        TmdbLookupResult<TmdbMovieScheduleDetails> detailsLookup = tmdbClient.getMovieScheduleDetails(tmdbId, language);
+        if (!(detailsLookup instanceof TmdbLookupResult.Found<TmdbMovieScheduleDetails> details)
                 || details.value() == null) {
             return mapFailure(detailsLookup);
         }
@@ -72,29 +74,21 @@ public class ContentScheduleReaderImpl implements ContentScheduleReader {
 
     @Override
     public ContentScheduleLookup readSeason(String seriesTmdbId, Integer seasonNumber, String region, String language) {
-        return readSeason(seriesTmdbId, seasonNumber, region, language, tmdbClient::getSeasonFullDetails);
+        return readSeason(seriesTmdbId, seasonNumber, region, language,
+                tmdbClient::getSeasonEpisodeDetails, this::readDisplaySeriesSummary);
     }
 
     @Override
     public ContentScheduleLookup readCalendarSeason(String seriesTmdbId, Integer seasonNumber, String region, String language) {
-        return readSeason(seriesTmdbId, seasonNumber, region, language, tmdbClient::getCalendarSeasonDetails);
+        return readSeason(seriesTmdbId, seasonNumber, region, language,
+                tmdbClient::getCalendarSeasonDetails, this::readFullSeriesSummary);
     }
 
     @Override
     public ContentScheduleLookup readCalendarSeasonFresh(
             String seriesTmdbId, Integer seasonNumber, String region, String language) {
         return readSeason(seriesTmdbId, seasonNumber, region, language,
-                tmdbClient::refreshCalendarSeasonDetails, tmdbClient::refreshTvFullDetails);
-    }
-
-    private ContentScheduleLookup readSeason(
-            String seriesTmdbId,
-            Integer seasonNumber,
-            String region,
-            String language,
-            SeasonDetailsReader seasonDetailsReader) {
-        return readSeason(seriesTmdbId, seasonNumber, region, language,
-                seasonDetailsReader, tmdbClient::getTvFullDetails);
+                tmdbClient::refreshCalendarSeasonDetails, this::refreshFullSeriesSummary);
     }
 
     private ContentScheduleLookup readSeason(
@@ -103,7 +97,7 @@ public class ContentScheduleReaderImpl implements ContentScheduleReader {
             String region,
             String language,
             SeasonDetailsReader seasonDetailsReader,
-            TvDetailsReader tvDetailsReader) {
+            SeriesSummaryReader tvDetailsReader) {
         if (seasonNumber == null || seasonNumber <= 0) {
             return new ContentScheduleLookup.NotFound(seasonNumber);
         }
@@ -115,8 +109,8 @@ public class ContentScheduleReaderImpl implements ContentScheduleReader {
             return mapFailure(seasonLookup, seasonNumber);
         }
 
-        TmdbLookupResult<TmdbTvFullDetails> seriesLookup = tvDetailsReader.read(seriesTmdbId, language);
-        return mapSeasonLookups(seriesTmdbId, seasonNumber, region, language, seasonLookup, seriesLookup);
+        TmdbLookupResult<SeriesSummary> seriesLookup = tvDetailsReader.read(seriesTmdbId, language);
+        return mapSeasonLookups(seriesTmdbId, seasonNumber, seasonLookup, seriesLookup);
     }
 
     @Override
@@ -130,21 +124,20 @@ public class ContentScheduleReaderImpl implements ContentScheduleReader {
         if (seasonNumber == null || seasonNumber <= 0) {
             return new ContentScheduleLookup.NotFound(seasonNumber);
         }
-        return mapSeasonLookups(seriesTmdbId, seasonNumber, region, language, seasonLookup, seriesLookup);
+        return mapSeasonLookups(seriesTmdbId, seasonNumber, seasonLookup,
+                seriesLookup == null ? null : mapSeriesSummary(seriesLookup, this::fromFullDetails));
     }
 
     private ContentScheduleLookup mapSeasonLookups(
             String seriesTmdbId,
             Integer seasonNumber,
-            String region,
-            String language,
             TmdbLookupResult<TmdbSeasonFullDetails> seasonLookup,
-            TmdbLookupResult<TmdbTvFullDetails> seriesLookup) {
+            TmdbLookupResult<SeriesSummary> seriesLookup) {
         if (!(seasonLookup instanceof TmdbLookupResult.Found<TmdbSeasonFullDetails> season)
                 || season.value() == null) {
             return mapFailure(seasonLookup, seasonNumber);
         }
-        if (!(seriesLookup instanceof TmdbLookupResult.Found<TmdbTvFullDetails> series)
+        if (!(seriesLookup instanceof TmdbLookupResult.Found<SeriesSummary> series)
                 || series.value() == null) {
             return mapFailure(seriesLookup);
         }
@@ -177,13 +170,35 @@ public class ContentScheduleReaderImpl implements ContentScheduleReader {
     @Override
     public ContentScheduleLookup readSeries(String seriesTmdbId, String region, String language) {
         return readSeries(seriesTmdbId, region, language,
-                tmdbClient::getTvFullDetails, tmdbClient::getSeasonFullDetails);
+                this::readDisplaySeriesSummary, tmdbClient::getSeasonEpisodeDetails);
+    }
+
+    @Override
+    public ContentScheduleLookup readSeriesSummary(String seriesTmdbId, String language) {
+        TmdbLookupResult<SeriesSummary> summaryLookup = readDisplaySeriesSummary(seriesTmdbId, language);
+        if (!(summaryLookup instanceof TmdbLookupResult.Found<SeriesSummary> series) || series.value() == null) {
+            return mapFailure(summaryLookup);
+        }
+        SeriesSummary details = series.value();
+        ContentSchedule schedule = new ContentSchedule(
+                ContentScheduleKey.series(seriesTmdbId),
+                parseDate(details.firstAirDate()),
+                details.status(),
+                List.of(),
+                false,
+                false,
+                nonBlankOr(details.name(), seriesTmdbId),
+                details.posterPath(),
+                null,
+                networkName(details.networks()),
+                Map.of());
+        return new ContentScheduleLookup.Found(schedule, series.origin());
     }
 
     @Override
     public ContentScheduleLookup readCalendarSeries(String seriesTmdbId, String region, String language) {
         return readSeries(seriesTmdbId, region, language,
-                tmdbClient::getTvFullDetails, tmdbClient::getCalendarSeasonDetails);
+                this::readFullSeriesSummary, tmdbClient::getCalendarSeasonDetails);
     }
 
     @Override
@@ -194,21 +209,22 @@ public class ContentScheduleReaderImpl implements ContentScheduleReader {
             TmdbLookupResult<TmdbTvFullDetails> seriesLookup,
             Map<Integer, TmdbLookupResult<TmdbSeasonFullDetails>> preparedSeasonLookups) {
         return readSeries(seriesTmdbId, region, language,
-                tmdbClient::getTvFullDetails, tmdbClient::getCalendarSeasonDetails,
-                seriesLookup, preparedSeasonLookups == null ? Map.of() : preparedSeasonLookups);
+                this::readFullSeriesSummary, tmdbClient::getCalendarSeasonDetails,
+                seriesLookup == null ? null : mapSeriesSummary(seriesLookup, this::fromFullDetails),
+                preparedSeasonLookups == null ? Map.of() : preparedSeasonLookups);
     }
 
     @Override
     public ContentScheduleLookup readCalendarSeriesFresh(String seriesTmdbId, String region, String language) {
         return readSeries(seriesTmdbId, region, language,
-                tmdbClient::refreshTvFullDetails, tmdbClient::refreshCalendarSeasonDetails);
+                this::refreshFullSeriesSummary, tmdbClient::refreshCalendarSeasonDetails);
     }
 
     private ContentScheduleLookup readSeries(
             String seriesTmdbId,
             String region,
             String language,
-            TvDetailsReader tvDetailsReader,
+            SeriesSummaryReader tvDetailsReader,
             SeasonDetailsReader seasonDetailsReader) {
         return readSeries(seriesTmdbId, region, language, tvDetailsReader, seasonDetailsReader, null, Map.of());
     }
@@ -217,19 +233,19 @@ public class ContentScheduleReaderImpl implements ContentScheduleReader {
             String seriesTmdbId,
             String region,
             String language,
-            TvDetailsReader tvDetailsReader,
+            SeriesSummaryReader tvDetailsReader,
             SeasonDetailsReader seasonDetailsReader,
-            TmdbLookupResult<TmdbTvFullDetails> preparedSeriesLookup,
+            TmdbLookupResult<SeriesSummary> preparedSeriesLookup,
             Map<Integer, TmdbLookupResult<TmdbSeasonFullDetails>> preparedSeasonLookups) {
-        TmdbLookupResult<TmdbTvFullDetails> seriesLookup = preparedSeriesLookup == null
+        TmdbLookupResult<SeriesSummary> seriesLookup = preparedSeriesLookup == null
                 ? tvDetailsReader.read(seriesTmdbId, language)
                 : preparedSeriesLookup;
-        if (!(seriesLookup instanceof TmdbLookupResult.Found<TmdbTvFullDetails> series)
+        if (!(seriesLookup instanceof TmdbLookupResult.Found<SeriesSummary> series)
                 || series.value() == null) {
             return mapFailure(seriesLookup);
         }
 
-        TmdbTvFullDetails details = series.value();
+        SeriesSummary details = series.value();
         Map<Integer, Integer> expectedCounts = regularSeasonCounts(details);
         boolean complete = details.seasons() != null
                 && regularSeasonSummariesAreTrustworthy(details);
@@ -281,7 +297,7 @@ public class ContentScheduleReaderImpl implements ContentScheduleReader {
         return new ContentScheduleLookup.Found(schedule, series.origin(), seasonOrigins);
     }
 
-    private Map<Integer, Integer> regularSeasonCounts(TmdbTvFullDetails series) {
+    private Map<Integer, Integer> regularSeasonCounts(SeriesSummary series) {
         Map<Integer, Integer> counts = new LinkedHashMap<>();
         Optional.ofNullable(series.seasons()).orElseGet(List::of).stream()
                 .filter(Objects::nonNull)
@@ -296,7 +312,7 @@ public class ContentScheduleReaderImpl implements ContentScheduleReader {
         return counts;
     }
 
-    private Integer expectedEpisodeCount(TmdbTvFullDetails series, Integer seasonNumber) {
+    private Integer expectedEpisodeCount(SeriesSummary series, Integer seasonNumber) {
         List<TmdbSeasonSummary> matchingSeasons = Optional.ofNullable(series.seasons()).orElseGet(List::of).stream()
                 .filter(Objects::nonNull)
                 .filter(summary -> Objects.equals(summary.seasonNumber(), seasonNumber))
@@ -308,7 +324,7 @@ public class ContentScheduleReaderImpl implements ContentScheduleReader {
         return expectedCount != null && expectedCount >= 0 ? expectedCount : null;
     }
 
-    private boolean regularSeasonSummariesAreTrustworthy(TmdbTvFullDetails series) {
+    private boolean regularSeasonSummariesAreTrustworthy(SeriesSummary series) {
         List<TmdbSeasonSummary> regularSeasons = Optional.ofNullable(series.seasons()).orElseGet(List::of).stream()
                 .filter(Objects::nonNull)
                 .filter(summary -> summary.seasonNumber() != null && summary.seasonNumber() > 0)
@@ -374,7 +390,7 @@ public class ContentScheduleReaderImpl implements ContentScheduleReader {
     private ContentSchedule movieSchedule(
             String tmdbId,
             String region,
-            TmdbMovieFullDetails details,
+            TmdbMovieScheduleDetails details,
             TmdbMovieReleaseDates releaseDates,
             boolean releaseDateLookupUnavailable) {
         CalendarMovieReleaseDateSelector.SelectedRelease selected =
@@ -411,6 +427,47 @@ public class ContentScheduleReaderImpl implements ContentScheduleReader {
         return value == null || value.isBlank() ? fallback : value;
     }
 
+    private record SeriesSummary(
+            String name,
+            String firstAirDate,
+            String status,
+            String posterPath,
+            List<TmdbSeasonSummary> seasons,
+            List<TmdbNetwork> networks) {
+    }
+
+    private TmdbLookupResult<SeriesSummary> readDisplaySeriesSummary(String seriesTmdbId, String language) {
+        return mapSeriesSummary(tmdbClient.getTvDisplayDetails(seriesTmdbId, language), this::fromDisplayDetails);
+    }
+
+    private TmdbLookupResult<SeriesSummary> readFullSeriesSummary(String seriesTmdbId, String language) {
+        return mapSeriesSummary(tmdbClient.getTvFullDetails(seriesTmdbId, language), this::fromFullDetails);
+    }
+
+    private TmdbLookupResult<SeriesSummary> refreshFullSeriesSummary(String seriesTmdbId, String language) {
+        return mapSeriesSummary(tmdbClient.refreshTvFullDetails(seriesTmdbId, language), this::fromFullDetails);
+    }
+
+    private <T> TmdbLookupResult<SeriesSummary> mapSeriesSummary(
+            TmdbLookupResult<T> lookup, Function<T, SeriesSummary> mapper) {
+        if (lookup instanceof TmdbLookupResult.Found<T> found && found.value() != null) {
+            return new TmdbLookupResult.Found<>(mapper.apply(found.value()), found.origin());
+        }
+        return lookup != null && lookup.isNotFound()
+                ? new TmdbLookupResult.NotFound<>()
+                : new TmdbLookupResult.Unavailable<>();
+    }
+
+    private SeriesSummary fromDisplayDetails(TmdbTvDisplayDetails details) {
+        return new SeriesSummary(details.name(), details.firstAirDate(), details.status(),
+                details.posterPath(), details.seasons(), details.networks());
+    }
+
+    private SeriesSummary fromFullDetails(TmdbTvFullDetails details) {
+        return new SeriesSummary(details.name(), details.firstAirDate(), details.status(),
+                details.posterPath(), details.seasons(), details.networks());
+    }
+
     @FunctionalInterface
     private interface SeasonDetailsReader {
 
@@ -418,8 +475,8 @@ public class ContentScheduleReaderImpl implements ContentScheduleReader {
     }
 
     @FunctionalInterface
-    private interface TvDetailsReader {
+    private interface SeriesSummaryReader {
 
-        TmdbLookupResult<TmdbTvFullDetails> read(String seriesTmdbId, String language);
+        TmdbLookupResult<SeriesSummary> read(String seriesTmdbId, String language);
     }
 }

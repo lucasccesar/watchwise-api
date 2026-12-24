@@ -3,6 +3,7 @@ package com.watchwise.watchwise_api.common.tmdb;
 import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
@@ -113,5 +114,38 @@ class TmdbClientDisplayDetailsTest {
 
     private static <T> Cache<TmdbSearchCacheKey, T> searchCache() {
         return Caffeine.newBuilder().build();
+    }
+
+    @Test
+    @DisplayName("[getTvDisplayDetails] Should Parse Schedule Fields And Warm Card Metadata Cache - When Bare Tv Endpoint Responds")
+    void shouldParseScheduleFieldsAndWarmCardMetadataCacheWhenBareTvEndpointResponds() {
+        mockServer.expect(requestTo("https://api.themoviedb.org/3/tv/1396?language=pt-BR"))
+                .andRespond(withSuccess("""
+                        {"id":"1396","name":"Breaking Bad","first_air_date":"2008-01-20",
+                         "poster_path":"/poster.jpg","backdrop_path":"/backdrop.jpg",
+                         "status":"Ended","vote_average":8.9,"number_of_seasons":5,"number_of_episodes":62,
+                         "episode_run_time":[45,47],"genres":[{"id":18,"name":"Drama"}],
+                         "networks":[{"id":174,"name":"AMC"}],
+                         "seasons":[{"season_number":1,"episode_count":7}]}
+                        """, MediaType.APPLICATION_JSON));
+
+        var details = tmdbClient.getTvDisplayDetails("1396", "pt-BR").toOptional().orElseThrow();
+        var card = tmdbClient.getCardMetadata(
+                new TmdbCardMetadataKey(TmdbCardMetadataKey.Type.SERIES, "1396", null, null, null), "pt-BR");
+
+        assertThat(details.status()).isEqualTo("Ended");
+        assertThat(details.networks()).extracting(TmdbNetwork::name).containsExactly("AMC");
+        assertThat(details.numberOfSeasons()).isEqualTo(5);
+        assertThat(details.numberOfEpisodes()).isEqualTo(62);
+        assertThat(card).isInstanceOfSatisfying(TmdbLookupResult.Found.class, found -> {
+            assertThat(found.origin()).isEqualTo(TmdbLookupOrigin.CACHE);
+            TmdbCardMetadata metadata = (TmdbCardMetadata) found.value();
+            assertThat(metadata.title()).isEqualTo("Breaking Bad");
+            assertThat(metadata.genres()).containsExactly("Drama");
+            assertThat(metadata.runtimeMinutes()).isEqualTo(46);
+            assertThat(metadata.numberOfSeasons()).isEqualTo(5);
+            assertThat(metadata.numberOfEpisodes()).isEqualTo(62);
+        });
+        mockServer.verify();
     }
 }

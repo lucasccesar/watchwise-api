@@ -1,6 +1,7 @@
 package com.watchwise.watchwise_api.common.tmdb;
 
 import com.github.benmanes.caffeine.cache.Cache;
+import com.github.benmanes.caffeine.cache.Caffeine;
 import com.watchwise.watchwise_api.common.exception.BadRequestException;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -44,6 +45,15 @@ public class TmdbClient {
     @Autowired
     void setTmdbContentImagesCache(Cache<String, TmdbLookupResult<TmdbContentImages>> tmdbContentImagesCache) {
         this.tmdbContentImagesCache = tmdbContentImagesCache;
+    }
+
+    private Cache<String, TmdbLookupResult<TmdbMovieScheduleDetails>> tmdbMovieScheduleDetailsCache =
+            Caffeine.newBuilder().maximumSize(1000).build();
+
+    @Autowired
+    void setTmdbMovieScheduleDetailsCache(
+            Cache<String, TmdbLookupResult<TmdbMovieScheduleDetails>> tmdbMovieScheduleDetailsCache) {
+        this.tmdbMovieScheduleDetailsCache = tmdbMovieScheduleDetailsCache;
     }
 
     public TmdbLookupResult<TmdbImageBytes> getImageBytes(String storedPath) {
@@ -305,7 +315,19 @@ public class TmdbClient {
     }
 
     public TmdbLookupResult<TmdbTvDisplayDetails> getTvDisplayDetails(String tmdbId, String language) {
-        return cachedLookup(tmdbTvDisplayDetailsCache, tmdbId + "|" + language,
+        String key = tmdbId + "|" + language;
+        TmdbCardMetadataKey cardKey = new TmdbCardMetadataKey(
+                TmdbCardMetadataKey.Type.SERIES, tmdbId, null, null, null);
+        TmdbLookupResult<TmdbTvFullDetails> fullDetails = tmdbTvFullDetailsCache.getIfPresent(key);
+        if (fullDetails instanceof TmdbLookupResult.Found<TmdbTvFullDetails> found && found.value() != null) {
+            TmdbLookupResult<TmdbTvDisplayDetails> mapped = new TmdbLookupResult.Found<>(
+                    toTvDisplayDetails(found.value()), TmdbLookupOrigin.CACHE);
+            return cacheCardMetadata(cardKey, language, mapped, this::tvDisplayCardMetadata);
+        }
+        if (fullDetails instanceof TmdbLookupResult.NotFound<TmdbTvFullDetails>) {
+            return new TmdbLookupResult.NotFound<>();
+        }
+        TmdbLookupResult<TmdbTvDisplayDetails> result = cachedLookup(tmdbTvDisplayDetailsCache, key,
                 () -> callWithRetry(() -> tmdbRestClient.get()
                                 .uri(uriBuilder -> uriBuilder.path("/tv/{id}")
                                         .queryParam("language", language)
@@ -313,6 +335,7 @@ public class TmdbClient {
                                 .retrieve()
                                 .body(TmdbTvDisplayDetails.class),
                         "tv display details " + tmdbId));
+        return cacheCardMetadata(cardKey, language, result, this::tvDisplayCardMetadata);
     }
 
     public Optional<TmdbMovieDetails> getMovieDetails(String tmdbId) {
@@ -416,12 +439,33 @@ public class TmdbClient {
     }
 
     private TmdbCardMetadata movieCardMetadata(TmdbMovieFullDetails details) {
+        return movieScheduleCardMetadata(toMovieScheduleDetails(details));
+    }
+
+    private TmdbCardMetadata tvCardMetadata(TmdbTvFullDetails details) {
+        return tvDisplayCardMetadata(toTvDisplayDetails(details));
+    }
+
+    private TmdbMovieScheduleDetails toMovieScheduleDetails(TmdbMovieFullDetails details) {
+        return new TmdbMovieScheduleDetails(
+                details.id(), details.title(), details.posterPath(), details.backdropPath(), details.releaseDate(),
+                details.runtime(), details.genres(), details.status(), details.releaseDates(), details.voteAverage());
+    }
+
+    private TmdbTvDisplayDetails toTvDisplayDetails(TmdbTvFullDetails details) {
+        return new TmdbTvDisplayDetails(
+                details.id(), details.name(), details.firstAirDate(), details.posterPath(), details.backdropPath(),
+                details.seasons(), details.voteAverage(), details.status(), details.networks(),
+                details.episodeRunTime(), details.genres(), details.numberOfSeasons(), details.numberOfEpisodes());
+    }
+
+    private TmdbCardMetadata movieScheduleCardMetadata(TmdbMovieScheduleDetails details) {
         return new TmdbCardMetadata(
                 details.title(), details.posterPath(), details.releaseDate(), details.runtime(),
                 genreNames(details.genres()), null, details.backdropPath(), details.voteAverage());
     }
 
-    private TmdbCardMetadata tvCardMetadata(TmdbTvFullDetails details) {
+    private TmdbCardMetadata tvDisplayCardMetadata(TmdbTvDisplayDetails details) {
         Integer runtime = details.episodeRunTime() == null || details.episodeRunTime().isEmpty()
                 ? null
                 : (int) Math.round(details.episodeRunTime().stream().mapToInt(Integer::intValue).average().orElse(0));
@@ -429,6 +473,35 @@ public class TmdbClient {
                 details.name(), details.posterPath(), details.firstAirDate(), runtime,
                 genreNames(details.genres()), details.numberOfSeasons(), details.backdropPath(),
                 details.voteAverage(), details.numberOfEpisodes());
+    }
+
+    private TmdbCardMetadata episodeSummaryCardMetadata(TmdbEpisodeSummary episode) {
+        return new TmdbCardMetadata(
+                episode.name(), episode.stillPath(), episode.airDate(), episode.runtime(),
+                null, null, episode.stillPath(), episode.voteAverage());
+    }
+
+    private TmdbLookupResult<TmdbSeasonFullDetails> cacheSeasonAndEpisodeCardMetadata(
+            String seriesTmdbId, Integer seasonNumber, String language, TmdbLookupResult<TmdbSeasonFullDetails> result) {
+        TmdbCardMetadataKey seasonKey = new TmdbCardMetadataKey(
+                TmdbCardMetadataKey.Type.SEASON, null, seriesTmdbId, seasonNumber, null);
+        cacheCardMetadata(seasonKey, language, result, this::seasonCardMetadata);
+        if (result instanceof TmdbLookupResult.Found<TmdbSeasonFullDetails> found
+                && found.value() != null && found.value().episodes() != null) {
+            for (TmdbEpisodeSummary episode : found.value().episodes()) {
+                if (episode == null || episode.episodeNumber() == null || episode.episodeNumber() <= 0) {
+                    continue;
+                }
+                if (episode.seasonNumber() != null && !Objects.equals(seasonNumber, episode.seasonNumber())) {
+                    continue;
+                }
+                TmdbCardMetadataKey episodeKey = new TmdbCardMetadataKey(
+                        TmdbCardMetadataKey.Type.EPISODE, null, seriesTmdbId, seasonNumber, episode.episodeNumber());
+                tmdbCardMetadataCache.put(episodeKey.cacheKey(language),
+                        new TmdbLookupResult.Found<>(episodeSummaryCardMetadata(episode), found.origin()));
+            }
+        }
+        return result;
     }
 
     private TmdbCardMetadata seasonCardMetadata(TmdbSeasonFullDetails details) {
@@ -590,8 +663,6 @@ public class TmdbClient {
     }
 
     public TmdbLookupResult<TmdbSeasonFullDetails> getSeasonFullDetails(String seriesTmdbId, Integer seasonNumber, String language) {
-        TmdbCardMetadataKey key = new TmdbCardMetadataKey(
-                TmdbCardMetadataKey.Type.SEASON, null, seriesTmdbId, seasonNumber, null);
         TmdbLookupResult<TmdbSeasonFullDetails> result = cachedLookup(tmdbSeasonFullDetailsCache, seriesTmdbId + "|" + seasonNumber + "|" + language,
                 () -> callWithRetry(() -> tmdbRestClient.get()
                                 .uri(uriBuilder -> uriBuilder
@@ -602,7 +673,33 @@ public class TmdbClient {
                                 .retrieve()
                                 .body(TmdbSeasonFullDetails.class),
                         "season full details " + seriesTmdbId + "/" + seasonNumber));
-        return cacheCardMetadata(key, language, result, this::seasonCardMetadata);
+        return cacheSeasonAndEpisodeCardMetadata(seriesTmdbId, seasonNumber, language, result);
+    }
+
+    public TmdbLookupResult<TmdbMovieScheduleDetails> getMovieScheduleDetails(String tmdbId, String language) {
+        String key = tmdbId + "|" + language;
+        TmdbCardMetadataKey cardKey = new TmdbCardMetadataKey(
+                TmdbCardMetadataKey.Type.MOVIE, tmdbId, null, null, null);
+        TmdbLookupResult<TmdbMovieFullDetails> fullDetails = tmdbMovieFullDetailsCache.getIfPresent(key);
+        if (fullDetails instanceof TmdbLookupResult.Found<TmdbMovieFullDetails> found && found.value() != null) {
+            TmdbLookupResult<TmdbMovieScheduleDetails> mapped = new TmdbLookupResult.Found<>(
+                    toMovieScheduleDetails(found.value()), TmdbLookupOrigin.CACHE);
+            return cacheCardMetadata(cardKey, language, mapped, this::movieScheduleCardMetadata);
+        }
+        if (fullDetails instanceof TmdbLookupResult.NotFound<TmdbMovieFullDetails>) {
+            return new TmdbLookupResult.NotFound<>();
+        }
+        TmdbLookupResult<TmdbMovieScheduleDetails> result = cachedLookup(tmdbMovieScheduleDetailsCache, key,
+                () -> callWithRetry(() -> tmdbRestClient.get()
+                                .uri(uriBuilder -> uriBuilder
+                                        .path("/movie/{id}")
+                                        .queryParam("append_to_response", "release_dates")
+                                        .queryParam("language", language)
+                                        .build(tmdbId))
+                                .retrieve()
+                                .body(TmdbMovieScheduleDetails.class),
+                        "movie schedule details " + tmdbId));
+        return cacheCardMetadata(cardKey, language, result, this::movieScheduleCardMetadata);
     }
 
     public TmdbLookupResult<TmdbMovieReleaseDates> getMovieReleaseDates(String tmdbId, String language) {
@@ -618,8 +715,6 @@ public class TmdbClient {
 
     public TmdbLookupResult<TmdbSeasonFullDetails> getCalendarSeasonDetails(
             String seriesTmdbId, Integer seasonNumber, String language) {
-        TmdbCardMetadataKey key = new TmdbCardMetadataKey(
-                TmdbCardMetadataKey.Type.SEASON, null, seriesTmdbId, seasonNumber, null);
         TmdbLookupResult<TmdbSeasonFullDetails> result = cachedLookup(tmdbCalendarSeasonDetailsCache, seriesTmdbId + "|" + seasonNumber + "|" + language,
                 () -> callWithRetry(() -> tmdbRestClient.get()
                                 .uri(uriBuilder -> uriBuilder.path("/tv/{seriesId}/season/{seasonNumber}")
@@ -628,7 +723,7 @@ public class TmdbClient {
                                 .retrieve()
                                 .body(TmdbSeasonFullDetails.class),
                         "calendar season details " + seriesTmdbId + "/" + seasonNumber));
-        return cacheCardMetadata(key, language, result, this::seasonCardMetadata);
+        return cacheSeasonAndEpisodeCardMetadata(seriesTmdbId, seasonNumber, language, result);
     }
 
     public TmdbLookupResult<TmdbSeasonFullDetails> refreshCalendarSeasonDetails(
