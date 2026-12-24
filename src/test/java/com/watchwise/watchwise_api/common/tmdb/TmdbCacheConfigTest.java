@@ -154,4 +154,42 @@ class TmdbCacheConfigTest {
             Thread.currentThread().interrupt();
         }
     }
+
+    @Test
+    @DisplayName("[listContentStateScheduleExecutor] Should Bound Workers And Queue And Signal Shutdown Rejection - When Executor Is Stopped")
+    void shouldBoundListContentStateScheduleExecutorAndSignalShutdownRejectionWhenExecutorIsStopped() {
+        TmdbCacheConfig config = new TmdbCacheConfig(TestCacheFactory.entries());
+        ExecutorService executor = config.listContentStateScheduleExecutor();
+        ExecutorService seasonExecutor = config.tmdbSeasonFetchExecutor();
+        AtomicBoolean rejectedOnShutdown = new AtomicBoolean();
+        try {
+            assertThat(executor).isNotSameAs(seasonExecutor).isInstanceOf(ThreadPoolExecutor.class);
+            ThreadPoolExecutor pool = (ThreadPoolExecutor) executor;
+            assertThat(pool.getCorePoolSize()).isEqualTo(8);
+            assertThat(pool.getMaximumPoolSize()).isEqualTo(8);
+            assertThat(pool.getQueue().remainingCapacity()).isEqualTo(200);
+
+            pool.shutdown();
+            pool.execute(new ShutdownAwareRunnable() {
+                @Override
+                public void run() {
+                }
+
+                @Override
+                public boolean hasStarted() {
+                    return false;
+                }
+
+                @Override
+                public void onShutdownRejection() {
+                    rejectedOnShutdown.set(true);
+                }
+            });
+
+            assertThat(rejectedOnShutdown).isTrue();
+        } finally {
+            executor.shutdownNow();
+            seasonExecutor.shutdownNow();
+        }
+    }
 }

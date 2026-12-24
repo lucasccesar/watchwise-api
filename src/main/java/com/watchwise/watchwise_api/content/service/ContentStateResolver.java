@@ -29,10 +29,24 @@ public class ContentStateResolver {
 
         WatchProgress watchProgress = resolveWatchProgress(
                 content, schedule, watchedDirectContentIds, watchedEpisodeCoordinates, clock);
-        ReleaseStatus releaseStatus = resolveReleaseStatus(schedule.releaseDate(), clock);
+        return resolveWithKnownWatchProgress(content, watchProgress, schedule, clock);
+    }
+
+    public ContentStateDTO resolveWithKnownWatchProgress(
+            Content content,
+            WatchProgress watchProgress,
+            ContentSchedule summarySchedule,
+            Clock clock) {
+        Objects.requireNonNull(content, "content is required");
+        Objects.requireNonNull(watchProgress, "watchProgress is required");
+        Objects.requireNonNull(clock, "clock is required");
+
+        LocalDate releaseDate = summarySchedule == null ? null : summarySchedule.releaseDate();
+        String externalStatus = summarySchedule == null ? null : summarySchedule.externalStatus();
+        ReleaseStatus releaseStatus = resolveReleaseStatus(releaseDate, clock);
         ContentProductionStatus productionStatus = content.getType() == ContentType.EPISODE
                 ? null
-                : normalizeProductionStatus(schedule.externalStatus());
+                : normalizeProductionStatus(externalStatus);
 
         return new ContentStateDTO(
                 watchProgress.status(),

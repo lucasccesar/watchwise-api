@@ -24,6 +24,8 @@ public class TmdbCacheConfig {
         this.cacheFactory = cacheFactory;
     }
 
+    private static final int LIST_CONTENT_STATE_SCHEDULE_THREAD_POOL_SIZE = 8;
+    private static final int LIST_CONTENT_STATE_SCHEDULE_QUEUE_CAPACITY = 200;
     private static final int SEASON_FETCH_THREAD_POOL_SIZE = 8;
     private static final int CALENDAR_SCHEDULE_REFRESH_THREAD_POOL_SIZE = 4;
     private static final int CONTENT_RELEASE_DATE_SNAPSHOT_REFRESH_THREAD_POOL_SIZE = 4;
@@ -239,6 +241,17 @@ public class TmdbCacheConfig {
                 0L,
                 TimeUnit.MILLISECONDS,
                 new ArrayBlockingQueue<>(CONTENT_CARD_METADATA_RESOLUTION_QUEUE_CAPACITY),
+                shutdownAwareCallerRunsPolicy());
+    }
+
+    @Bean(defaultCandidate = false, destroyMethod = "shutdown")
+    public ExecutorService listContentStateScheduleExecutor() {
+        return new ThreadPoolExecutor(
+                LIST_CONTENT_STATE_SCHEDULE_THREAD_POOL_SIZE,
+                LIST_CONTENT_STATE_SCHEDULE_THREAD_POOL_SIZE,
+                0L,
+                TimeUnit.MILLISECONDS,
+                new ArrayBlockingQueue<>(LIST_CONTENT_STATE_SCHEDULE_QUEUE_CAPACITY),
                 shutdownAwareCallerRunsPolicy());
     }
 

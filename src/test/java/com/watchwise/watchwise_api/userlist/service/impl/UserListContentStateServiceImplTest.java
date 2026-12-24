@@ -1,12 +1,16 @@
 package com.watchwise.watchwise_api.userlist.service.impl;
 
+import com.watchwise.watchwise_api.common.cache.TestCacheFactory;
 import com.watchwise.watchwise_api.common.exception.NotFoundException;
+import com.watchwise.watchwise_api.common.tmdb.TmdbCacheConfig;
 import com.watchwise.watchwise_api.content.dto.ContentProductionStatus;
 import com.watchwise.watchwise_api.content.dto.ContentStateDTO;
 import com.watchwise.watchwise_api.content.dto.ReleaseStatus;
 import com.watchwise.watchwise_api.content.dto.WatchStatus;
 import com.watchwise.watchwise_api.content.entity.Content;
 import com.watchwise.watchwise_api.content.entity.ContentType;
+import com.watchwise.watchwise_api.content.repository.ContentWatchProgressRepository;
+import com.watchwise.watchwise_api.content.service.ContentCoordinate;
 import com.watchwise.watchwise_api.content.service.ContentSchedule;
 import com.watchwise.watchwise_api.content.service.ContentScheduleEpisode;
 import com.watchwise.watchwise_api.content.service.ContentScheduleKey;
@@ -21,6 +25,10 @@ import com.watchwise.watchwise_api.userlist.entity.UserList;
 import com.watchwise.watchwise_api.userlist.entity.UserListItem;
 import com.watchwise.watchwise_api.userlist.service.UserListContentStateResult;
 import com.watchwise.watchwise_api.userlist.service.UserListContentStateService;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -45,6 +53,8 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anySet;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.same;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -55,6 +65,8 @@ class UserListContentStateServiceImplTest {
     private static final String MOVIE_TMDB_ID = "550";
     private static final String SERIES_TMDB_ID = "1396";
     private static final int SEASON_NUMBER = 1;
+
+    private static final Clock CLOCK = Clock.fixed(Instant.parse("2026-12-23T00:00:00Z"), ZoneOffset.UTC);
 
     @Mock
     private UserRepository userRepository;
@@ -328,6 +340,183 @@ class UserListContentStateServiceImplTest {
         assertThatThrownBy(() -> service.resolve(viewerId, List.of()))
                 .isInstanceOf(NotFoundException.class);
         verifyNoInteractions(diaryEntryRepository, contentScheduleReader, contentStateResolver);
+    }
+
+    @Test
+    @DisplayName("[resolve] Should Skip TMDB For Off Page Movies Episodes And Unstarted Series - When Resolving A Scoped Page")
+    void shouldSkipTmdbForOffPageMoviesEpisodesAndUnstartedSeriesWhenResolvingAScopedPage() {
+        service = new UserListContentStateServiceImpl(
+                userRepository, diaryEntryRepository, contentScheduleReader, null, new ContentStateResolver(), Runnable::run, CLOCK);
+        when(userRepository.findById(viewerId)).thenReturn(Optional.of(viewer));
+        UserList list = list();
+        Content onPageMovie = content(ContentType.MOVIE, "101", null, null, null);
+        Content offPageMovie = content(ContentType.MOVIE, "102", null, null, null);
+        Content onPageEpisode = content(ContentType.EPISODE, null, "201", 1, 1);
+        Content offPageEpisode = content(ContentType.EPISODE, null, "202", 1, 1);
+        Content onPageSeries = content(ContentType.SERIES, "301", null, null, null);
+        Content offPageSeries = content(ContentType.SERIES, "302", null, null, null);
+        UserListItem i1 = contentItem(list, onPageMovie, 1);
+        UserListItem i2 = contentItem(list, offPageMovie, 2);
+        UserListItem i3 = contentItem(list, onPageEpisode, 3);
+        UserListItem i4 = contentItem(list, offPageEpisode, 4);
+        UserListItem i5 = contentItem(list, onPageSeries, 5);
+        UserListItem i6 = contentItem(list, offPageSeries, 6);
+        when(diaryEntryRepository.findWatchedDirectContentIds(eq(viewerId), anySet()))
+                .thenReturn(Set.of(offPageMovie.getId(), offPageEpisode.getId()));
+        when(diaryEntryRepository.findWatchedEpisodeCoordinates(eq(viewerId), anySet())).thenReturn(Set.of());
+        when(contentScheduleReader.readMovie("101", "BR", "pt-BR")).thenReturn(new ContentScheduleLookup.Found(
+                new ContentSchedule(ContentScheduleKey.movie("101"), LocalDate.of(2020, 1, 1), "Released", List.of(), true, false)));
+        when(contentScheduleReader.readSeason("201", 1, "BR", "pt-BR")).thenReturn(new ContentScheduleLookup.Found(
+                new ContentSchedule(ContentScheduleKey.season("201", 1), LocalDate.of(2020, 1, 1), "Ended",
+                        List.of(new ContentScheduleEpisode("201", 1, 1, LocalDate.of(2020, 1, 1))), true, false)));
+        when(contentScheduleReader.readSeries("301", "BR", "pt-BR")).thenReturn(new ContentScheduleLookup.Found(
+                new ContentSchedule(ContentScheduleKey.series("301"), LocalDate.of(2020, 1, 1), "Ended",
+                        List.of(new ContentScheduleEpisode("301", 1, 1, LocalDate.of(2020, 1, 1))), true, false)));
+
+        UserListContentStateResult result = service.resolve(
+                viewerId, List.of(i1, i2, i3, i4, i5, i6), Set.of(i1.getId(), i3.getId(), i5.getId()), Set.of(), null);
+
+        assertThat(result.watchedPercentageByListId().get(list.getId())).isEqualTo(2 * 100.0 / 6);
+        assertThat(result.stateByItemId().get(i1.getId()).releaseStatus()).isEqualTo(ReleaseStatus.RELEASED);
+        verify(contentScheduleReader).readMovie("101", "BR", "pt-BR");
+        verify(contentScheduleReader, never()).readMovie("102", "BR", "pt-BR");
+        verify(contentScheduleReader).readSeason("201", 1, "BR", "pt-BR");
+        verify(contentScheduleReader, never()).readSeason("202", 1, "BR", "pt-BR");
+        verify(contentScheduleReader).readSeries("301", "BR", "pt-BR");
+        verify(contentScheduleReader, never()).readSeries("302", "BR", "pt-BR");
+    }
+
+    @Test
+    @DisplayName("[resolve] Should Reuse Persisted Watch Progress And Skip Season Fetches - When Fresh Snapshots Exist")
+    void shouldReusePersistedWatchProgressAndSkipSeasonFetchesWhenFreshSnapshotsExist() {
+        ContentWatchProgressRepository progressRepository = mock(ContentWatchProgressRepository.class);
+        service = new UserListContentStateServiceImpl(
+                userRepository, diaryEntryRepository, contentScheduleReader, progressRepository,
+                new ContentStateResolver(), Runnable::run, CLOCK);
+        when(userRepository.findById(viewerId)).thenReturn(Optional.of(viewer));
+        UserList list = list();
+        Content onPageSeries = content(ContentType.SERIES, "401", null, null, null);
+        Content offPageStartedSeries = content(ContentType.SERIES, "402", null, null, null);
+        UserListItem i1 = contentItem(list, onPageSeries, 1);
+        UserListItem i2 = contentItem(list, offPageStartedSeries, 2);
+        when(diaryEntryRepository.findWatchedEpisodeCoordinates(eq(viewerId), anySet())).thenReturn(Set.of(
+                new WatchedEpisodeCoordinate("401", 1, 1),
+                new WatchedEpisodeCoordinate("402", 1, 1)));
+        when(progressRepository.findCurrentProgress(eq(viewerId), any(), eq(CLOCK.instant()))).thenReturn(Map.of(
+                new ContentCoordinate(ContentType.SERIES, "401", null, null, null),
+                new ContentStateResolver.WatchProgress(WatchStatus.PARTIALLY_WATCHED, 1, 10),
+                new ContentCoordinate(ContentType.SERIES, "402", null, null, null),
+                new ContentStateResolver.WatchProgress(WatchStatus.WATCHED, 5, 5)));
+        when(contentScheduleReader.readSeriesSummary("401", "pt-BR")).thenReturn(new ContentScheduleLookup.Found(
+                new ContentSchedule(ContentScheduleKey.series("401"), LocalDate.of(2020, 1, 1), "Ended", List.of(), false, false)));
+
+        UserListContentStateResult result = service.resolve(
+                viewerId, List.of(i1, i2), Set.of(i1.getId()), Set.of(), null);
+
+        assertThat(result.stateByItemId().get(i1.getId())).isEqualTo(new ContentStateDTO(
+                WatchStatus.PARTIALLY_WATCHED, ReleaseStatus.RELEASED, ContentProductionStatus.FINISHED, 1, 10));
+        assertThat(result.watchedPercentageByListId().get(list.getId())).isEqualTo(50.0);
+        verify(contentScheduleReader).readSeriesSummary("401", "pt-BR");
+        verify(contentScheduleReader, never()).readSeries(any(), any(), any());
+        verify(contentScheduleReader, never()).readSeriesSummary(eq("402"), any());
+    }
+
+    @Test
+    @DisplayName("[resolve] Should Execute Distinct Schedule Lookups Concurrently - When Multiple Items Need TMDB")
+    void shouldExecuteDistinctScheduleLookupsConcurrentlyWhenMultipleItemsNeedTmdb() {
+        ExecutorService pool = Executors.newFixedThreadPool(4);
+        try {
+            service = new UserListContentStateServiceImpl(
+                    userRepository, diaryEntryRepository, contentScheduleReader, null, new ContentStateResolver(), pool, CLOCK);
+            when(userRepository.findById(viewerId)).thenReturn(Optional.of(viewer));
+            when(diaryEntryRepository.findWatchedDirectContentIds(eq(viewerId), anySet())).thenReturn(Set.of());
+            UserList list = list();
+            List<UserListItem> items = List.of(
+                    contentItem(list, content(ContentType.MOVIE, "1", null, null, null), 1),
+                    contentItem(list, content(ContentType.MOVIE, "2", null, null, null), 2),
+                    contentItem(list, content(ContentType.MOVIE, "3", null, null, null), 3),
+                    contentItem(list, content(ContentType.MOVIE, "4", null, null, null), 4));
+            CountDownLatch entered = new CountDownLatch(4);
+            when(contentScheduleReader.readMovie(any(), eq("BR"), eq("pt-BR"))).thenAnswer(invocation -> {
+                String id = invocation.getArgument(0);
+                entered.countDown();
+                assertThat(entered.await(2, TimeUnit.SECONDS)).isTrue();
+                return new ContentScheduleLookup.Found(new ContentSchedule(
+                        ContentScheduleKey.movie(id), LocalDate.of(2020, 1, 1), "Released", List.of(), true, false));
+            });
+
+            UserListContentStateResult result = service.resolve(viewerId, items);
+
+            assertThat(result.stateByItemId()).hasSize(4);
+            assertThat(result.stateByItemId().values()).allMatch(s -> s.releaseStatus() == ReleaseStatus.RELEASED);
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
+    @Test
+    @DisplayName("[resolve] Should Degrade Gracefully To Unknown - When Schedule Executor Is Shut Down")
+    void shouldDegradeGracefullyToUnknownWhenScheduleExecutorIsShutDown() {
+        ExecutorService pool = new TmdbCacheConfig(TestCacheFactory.entries()).listContentStateScheduleExecutor();
+        pool.shutdown();
+        service = new UserListContentStateServiceImpl(
+                userRepository, diaryEntryRepository, contentScheduleReader, null, new ContentStateResolver(), pool, CLOCK);
+        when(userRepository.findById(viewerId)).thenReturn(Optional.of(viewer));
+        UserList list = list();
+        Content movie = content(ContentType.MOVIE, "501", null, null, null);
+        Content series = content(ContentType.SERIES, "502", null, null, null);
+        UserListItem movieItem = contentItem(list, movie, 1);
+        UserListItem seriesItem = contentItem(list, series, 2);
+        when(diaryEntryRepository.findWatchedDirectContentIds(eq(viewerId), anySet())).thenReturn(Set.of(movie.getId()));
+        when(diaryEntryRepository.findWatchedEpisodeCoordinates(eq(viewerId), anySet())).thenReturn(Set.of());
+
+        UserListContentStateResult result = service.resolve(viewerId, List.of(movieItem, seriesItem));
+
+        assertThat(result.stateByItemId().get(movieItem.getId()).watchStatus()).isEqualTo(WatchStatus.WATCHED);
+        assertThat(result.stateByItemId().get(movieItem.getId()).releaseStatus()).isEqualTo(ReleaseStatus.UNKNOWN);
+        assertThat(result.stateByItemId().get(seriesItem.getId()).watchStatus()).isEqualTo(WatchStatus.UNKNOWN);
+    }
+
+    @Test
+    @DisplayName("[resolveWatchedPercentages] Should Skip TMDB - When List Contains Movies Episodes And Unstarted Series")
+    void shouldSkipTmdbWhenSummaryContainsMoviesEpisodesAndUnstartedSeries() {
+        service = new UserListContentStateServiceImpl(
+                userRepository, diaryEntryRepository, contentScheduleReader, null, new ContentStateResolver(), Runnable::run, CLOCK);
+        when(userRepository.findById(viewerId)).thenReturn(Optional.of(viewer));
+        UserList list = list();
+        Content movie = content(ContentType.MOVIE, "601", null, null, null);
+        Content series = content(ContentType.SERIES, "602", null, null, null);
+        when(diaryEntryRepository.findWatchedDirectContentIds(eq(viewerId), anySet())).thenReturn(Set.of(movie.getId()));
+        when(diaryEntryRepository.findWatchedEpisodeCoordinates(eq(viewerId), anySet())).thenReturn(Set.of());
+
+        Map<UUID, Double> percentages = service.resolveWatchedPercentages(
+                viewerId, List.of(contentItem(list, movie, 1), contentItem(list, series, 2)));
+
+        assertThat(percentages).containsEntry(list.getId(), 50.0);
+        verifyNoInteractions(contentScheduleReader);
+    }
+
+    @Test
+    @DisplayName("[resolve] Should Query TMDB Only For Filter Candidates - When Unknown Status Must Be Distinguished")
+    void shouldQueryTmdbOnlyForFilterCandidatesWhenUnknownStatusMustBeDistinguished() {
+        service = new UserListContentStateServiceImpl(
+                userRepository, diaryEntryRepository, contentScheduleReader, null, new ContentStateResolver(), Runnable::run, CLOCK);
+        when(userRepository.findById(viewerId)).thenReturn(Optional.of(viewer));
+        when(diaryEntryRepository.findWatchedEpisodeCoordinates(eq(viewerId), anySet())).thenReturn(Set.of());
+        UserList list = list();
+        UserListItem candidate = contentItem(list, content(ContentType.SERIES, "701", null, null, null), 1);
+        UserListItem nonCandidate = contentItem(list, content(ContentType.SERIES, "702", null, null, null), 2);
+
+        service.resolve(viewerId, List.of(candidate, nonCandidate), Set.of(), Set.of(candidate.getId()), WatchStatus.WATCHED);
+        verifyNoInteractions(contentScheduleReader);
+
+        when(contentScheduleReader.readSeries("701", "BR", "pt-BR")).thenReturn(new ContentScheduleLookup.Unavailable());
+        UserListContentStateResult result = service.resolve(
+                viewerId, List.of(candidate, nonCandidate), Set.of(), Set.of(candidate.getId()), WatchStatus.UNKNOWN);
+
+        assertThat(result.stateByItemId().get(candidate.getId()).watchStatus()).isEqualTo(WatchStatus.UNKNOWN);
+        verify(contentScheduleReader).readSeries("701", "BR", "pt-BR");
+        verify(contentScheduleReader, never()).readSeries("702", "BR", "pt-BR");
     }
 
     private UserList list() {

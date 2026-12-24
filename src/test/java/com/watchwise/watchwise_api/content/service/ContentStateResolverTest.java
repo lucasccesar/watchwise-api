@@ -7,6 +7,7 @@ import com.watchwise.watchwise_api.content.dto.WatchStatus;
 import com.watchwise.watchwise_api.content.entity.Content;
 import com.watchwise.watchwise_api.content.entity.ContentType;
 import com.watchwise.watchwise_api.diaryentry.repository.WatchedEpisodeCoordinate;
+import java.time.ZoneOffset;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -389,5 +390,21 @@ class ContentStateResolverTest {
 
     private WatchedEpisodeCoordinate coordinate(Integer seasonNumber, Integer episodeNumber) {
         return new WatchedEpisodeCoordinate(SERIES_ID, seasonNumber, episodeNumber);
+    }
+
+    @Test
+    @DisplayName("[resolveWithKnownWatchProgress] Should Combine Persisted Watch Progress With Summary Release And Production Status - When Summary Exists")
+    void shouldCombinePersistedWatchProgressWithSummaryReleaseAndProductionStatusWhenSummaryExists() {
+        Clock fixed = Clock.fixed(Instant.parse("2026-12-23T00:00:00Z"), ZoneOffset.UTC);
+        Content series = Content.builder().id(UUID.randomUUID()).type(ContentType.SERIES).tmdbId("1396").build();
+        ContentSchedule summary = new ContentSchedule(
+                ContentScheduleKey.series("1396"), LocalDate.of(2008, 1, 20), "Ended", List.of(), false, false);
+        ContentStateResolver.WatchProgress persisted = new ContentStateResolver.WatchProgress(
+                WatchStatus.PARTIALLY_WATCHED, 10, 62);
+
+        ContentStateDTO state = new ContentStateResolver().resolveWithKnownWatchProgress(series, persisted, summary, fixed);
+
+        assertThat(state).isEqualTo(new ContentStateDTO(
+                WatchStatus.PARTIALLY_WATCHED, ReleaseStatus.RELEASED, ContentProductionStatus.FINISHED, 10, 62));
     }
 }
