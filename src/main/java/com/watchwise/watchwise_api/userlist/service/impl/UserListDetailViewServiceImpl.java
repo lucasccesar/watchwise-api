@@ -35,7 +35,6 @@ import com.watchwise.watchwise_api.userlist.service.UserListItemPageReader;
 import com.watchwise.watchwise_api.userlist.service.UserListItemService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
 
 import java.util.Collection;
 import java.util.LinkedHashMap;
@@ -66,7 +65,6 @@ public class UserListDetailViewServiceImpl implements UserListDetailViewService 
     private final TmdbCardMetadataResolver tmdbCardMetadataResolver;
 
     @Override
-    @Transactional(readOnly = true)
     public UserListDetailViewResponseDTO getView(UserListItemPageRequest request) {
         if (request == null || request.mode() != UserListItemPageMode.VISUAL) {
             throw new BadRequestException("List detail view requires VISUAL mode");

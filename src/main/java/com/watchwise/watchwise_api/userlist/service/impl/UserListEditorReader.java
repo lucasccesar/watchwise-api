@@ -22,7 +22,6 @@ import com.watchwise.watchwise_api.userlist.repository.UserListRepository;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
 
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -42,7 +41,6 @@ public class UserListEditorReader {
     private final UserContentPosterService posters;
     private final ContentCardAssembler cards;
 
-    @Transactional(readOnly = true)
     public UserListEditorDTO read(UUID viewerId, UUID listId) {
         UserList list = lists.findByIdWithUser(listId)
                 .orElseThrow(() -> new NotFoundException("List not found"));

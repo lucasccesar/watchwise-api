@@ -13,6 +13,7 @@ import org.springframework.stereotype.Repository;
 
 import java.util.LinkedHashMap;
 import java.util.Map;
+import org.springframework.transaction.annotation.Transactional;
 
 @Repository
 @RequiredArgsConstructor
@@ -20,6 +21,7 @@ public class UserListViewRepositoryImpl implements UserListViewRepository {
     private final EntityManager entityManager;
 
     @Override
+    @Transactional(readOnly = true)
     @SuppressWarnings("unchecked")
     public Page<UserList> findPage(UserListViewQuery request) {
         validate(request);

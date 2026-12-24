@@ -32,7 +32,6 @@ import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Sort;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
 
 import java.util.*;
 import java.util.stream.Collectors;
@@ -55,7 +54,6 @@ public class UserListViewServiceImpl implements UserListViewService {
     private final UserBlockAccessService userBlockAccessService;
 
     @Override
-    @Transactional(readOnly = true)
     public Page<UserListCardDTO> getView(UserListViewRequest request) {
         UserListViewQuery query = validateAndBuild(request);
         if (query.mode() == UserListViewQueryMode.USER) assertProfileVisible(query);

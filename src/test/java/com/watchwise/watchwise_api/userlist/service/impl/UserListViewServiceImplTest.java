@@ -23,12 +23,13 @@ import com.watchwise.watchwise_api.userlist.repository.UserListItemRepository;
 import com.watchwise.watchwise_api.userlist.repository.UserListViewRepository;
 import com.watchwise.watchwise_api.userlist.service.UserListItemService;
 import org.junit.jupiter.api.BeforeEach;
-import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.core.annotation.AnnotatedElementUtils;
 import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Sort;
@@ -40,6 +41,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.Collection;
 import java.util.Optional;
+import org.springframework.transaction.annotation.Transactional;
 
 import static org.assertj.core.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
@@ -287,5 +289,13 @@ class UserListViewServiceImplTest {
             String query, String sortBy, String direction, Integer page, Integer size) {
         return new UserListViewRequest(viewer, owner, mode, source, query, null, null,
                 sortBy, direction, page, size);
+    }
+
+    @Test
+    @DisplayName("[getView] Should Leave TMDB Assembly Outside A Database Transaction - When Invoked")
+    void shouldLeaveTmdbAssemblyOutsideADatabaseTransactionWhenInvoked() throws NoSuchMethodException {
+        var viewMethod = UserListViewServiceImpl.class.getMethod("getView", UserListViewRequest.class);
+        assertThat(AnnotatedElementUtils.hasAnnotation(viewMethod, Transactional.class)).isFalse();
+        assertThat(AnnotatedElementUtils.hasAnnotation(UserListViewServiceImpl.class, Transactional.class)).isFalse();
     }
 }

@@ -259,6 +259,7 @@ public interface UserListItemRepository extends JpaRepository<UserListItem, UUID
                 LIMIT 5
             ) preview ON true
             JOIN UserListItem uli ON uli.id = preview.id
+            JOIN FETCH uli.userList
             JOIN FETCH uli.content
             WHERE ownerList.id IN :userListIds
             ORDER BY uli.userList.id ASC, uli.position ASC

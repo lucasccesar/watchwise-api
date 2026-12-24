@@ -16,6 +16,7 @@ import com.watchwise.watchwise_api.userlist.entity.UserListItem;
 import com.watchwise.watchwise_api.userlist.entity.UserListVisibility;
 import com.watchwise.watchwise_api.userlist.repository.UserListItemRepository;
 import com.watchwise.watchwise_api.userlist.repository.UserListRepository;
+import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -23,6 +24,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.core.annotation.AnnotatedElementUtils;
 import org.springframework.data.domain.PageRequest;
 
 import java.util.List;
@@ -30,6 +32,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.stream.IntStream;
+import org.springframework.transaction.annotation.Transactional;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -142,6 +145,14 @@ class UserListEditorReaderTest {
                 .position(i).userList(list).content(Content.builder().id(UUID.randomUUID())
                         .tmdbId(Integer.toString(i)).type(i % 2 == 0 ? ContentType.SERIES : ContentType.MOVIE).build())
                 .build()).toList();
+    }
+
+    @Test
+    @DisplayName("[read] Should Leave TMDB Assembly Outside A Database Transaction - When Invoked")
+    void shouldLeaveTmdbAssemblyOutsideADatabaseTransactionWhenInvoked() throws NoSuchMethodException {
+        var viewMethod = UserListEditorReader.class.getMethod("read", UUID.class, UUID.class);
+        assertThat(AnnotatedElementUtils.hasAnnotation(viewMethod, Transactional.class)).isFalse();
+        assertThat(AnnotatedElementUtils.hasAnnotation(UserListEditorReader.class, Transactional.class)).isFalse();
     }
 }
 

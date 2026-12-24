@@ -50,7 +50,10 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import org.springframework.core.annotation.AnnotatedElementUtils;
+import org.springframework.transaction.annotation.Transactional;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
@@ -296,5 +299,13 @@ class UserListDetailViewServiceImplTest {
                 .content(com.watchwise.watchwise_api.content.entity.Content.builder().id(UUID.randomUUID())
                         .tmdbId(tmdbId).type(ContentType.MOVIE).runtimeMinutes(90).genres(List.of("Drama")).build())
                 .position(position).build();
+    }
+
+    @Test
+    @DisplayName("[getView] Should Leave TMDB Assembly Outside A Database Transaction - When Invoked")
+    void shouldLeaveTmdbAssemblyOutsideADatabaseTransactionWhenInvoked() throws NoSuchMethodException {
+        var viewMethod = UserListDetailViewServiceImpl.class.getMethod("getView", UserListItemPageRequest.class);
+        assertThat(AnnotatedElementUtils.hasAnnotation(viewMethod, Transactional.class)).isFalse();
+        assertThat(AnnotatedElementUtils.hasAnnotation(UserListDetailViewServiceImpl.class, Transactional.class)).isFalse();
     }
 }
